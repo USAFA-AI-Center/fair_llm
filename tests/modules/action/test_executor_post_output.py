@@ -7,7 +7,7 @@ observation text.
 """
 
 import asyncio
-from typing import Any, ClassVar, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 
 import pytest
 from pydantic import BaseModel
@@ -162,8 +162,8 @@ def test_the_output_is_whole_when_the_observation_is_cut():
     assert posts[0].output.items == list(range(50))
 
 
-def _result(**overrides) -> ToolCallResult:
-    fields = dict(
+def _result(**overrides: Any) -> ToolCallResult:
+    fields: Dict[str, Any] = dict(
         tool_name="count",
         observation="counted 0: ",
         succeeded=True,

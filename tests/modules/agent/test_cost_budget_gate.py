@@ -16,6 +16,7 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelDescription
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.planning.react_planner import ReActPlanner
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.fake_adapter import FakeAdapter
@@ -225,7 +226,10 @@ def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch)
     )
     manager = factory.from_document(doc)
     assert manager.budget is not None
+    assert manager.planner.tool_registry is not None
     helper = manager.planner.tool_registry.get_all_tools()["helper"]
+    assert isinstance(helper, WorkerAgentTool)
+    assert isinstance(helper.worker, SimpleAgent)
     assert helper.worker.budget is manager.budget
 
 
@@ -247,6 +251,6 @@ def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_attached():
             llm,
             ReActPlanner(llm, registry),
             tool_executor=ToolExecutor(registry),
-            budget=duck,  # type: ignore[arg-type]
+            budget=duck,  # pyright: ignore[reportArgumentType]
         )
     assert duck.attached == []

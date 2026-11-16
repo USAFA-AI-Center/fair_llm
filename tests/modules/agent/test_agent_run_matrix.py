@@ -27,7 +27,7 @@ import dataclasses
 import itertools
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NoReturn, Optional, Sequence, Tuple
 
 import pytest
 
@@ -95,7 +95,7 @@ from fairlib.core.session_records import InputResponse, NeedsInput, ResumeInput
 from fairlib.core.sqlite_session_store import SqliteSessionStore
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import Document, JobStatus
+from fairlib.core.types import Document, JobStatus, ToolCallContext
 from fairlib.core.work_queue import WorkQueue
 from fairlib.modules.action.tools.rag_tool import RAGQueryTool
 from fairlib.modules.agent.simple_agent import SimpleAgent
@@ -318,7 +318,7 @@ def _model(
     return ChatModel(adapter)
 
 
-async def _dies(*_: Any) -> Any:
+async def _dies(tool_input: Any, context: ToolCallContext) -> NoReturn:
     """A crash: the call it stands in for raises CancelledError."""
     raise asyncio.CancelledError()
 
@@ -475,6 +475,7 @@ def test_every_cell_runs_as_its_script_says(
     assert len(of(AgentRunStartEvent)) == len(of(AgentRunEndEvent)) == len(outcomes)
     assert of(CompactionFailedEvent) == of(LoopGuardTrippedEvent) == []
     if scenario == "long_session_compacts" and row[1] != "none":
+        assert agent is not None and agent.compactor is not None
         assert {e.compactor_id for e in of(MemorySummarizedEvent)} == {
             agent.compactor.id
         }
@@ -651,14 +652,13 @@ def _same_session(
     assert records == records_i
     if row[4].startswith("rag"):
         # Each passage a run retrieved holds one marker of its own, read back alike.
-        sources, sources_i = (
-            [
-                (s.marker, s.content)
-                for s in a.tool_executor.tool_registry.get(
-                    RAGQueryTool
-                ).grounded_context.sources
-            ]
+        context, context_i = (
+            a.tool_executor.tool_registry.get(RAGQueryTool).grounded_context
             for a in (agent, agent_i)
+        )
+        assert context is not None and context_i is not None
+        sources, sources_i = (
+            [(s.marker, s.content) for s in c.sources] for c in (context, context_i)
         )
         assert sources == sources_i
         assert (
@@ -885,21 +885,25 @@ def test_a_job_runner_carries_a_crash_and_a_pause_on_its_stores(
                 _agent(row, _model(row[2], _replies(row, steps), [], at))
                 for steps, at in scripts
             ]
-        for n, agent in enumerate(agents):
+        record = None
+        for n, each in enumerate(agents):
             runner = JobRunner(queue, worker_id=f"w{n}", sessions=store)
             try:
-                record = await asyncio.wait_for(runner.run_one(agent), 10)
+                record = await asyncio.wait_for(runner.run_one(each), 10)
             except asyncio.CancelledError:
                 # The worker died, and its lease runs out.
                 held = await job_store.get("j")
+                assert held is not None
                 ran_out = dataclasses.replace(
                     held, lease_expires_at=0.0, revision=held.revision + 1
                 )
                 await job_store.swap(ran_out, revision=held.revision)
                 continue
+            assert record is not None
             if record.status is JobStatus.WAITING:
                 answers = [InputResponse(r.request_id, True) for r in record.requests]
                 await queue.resume("j", answers)
+        agent = agents[-1]
         agent.session_log = await SessionLog.open(store, "j")
         if path == "minimal_agent":
             return record, agent, None

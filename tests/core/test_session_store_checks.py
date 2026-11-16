@@ -94,12 +94,12 @@ def test_an_expected_position_that_is_not_an_int_is_refused(bad: Any):
 
 def test_a_batch_holding_something_that_is_not_a_record_is_refused():
     with pytest.raises(ConfigurationError, match="session record"):
-        checked_batch((_commits("s1", 0, 1)[0], "not a record"), "s1", 0)
+        checked_batch((_commits("s1", 0, 1)[0], "not a record"), "s1", 0)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_batch_that_is_a_str_is_refused():
     with pytest.raises(ConfigurationError):
-        checked_batch("records", "s1", 0)
+        checked_batch("records", "s1", 0)  # pyright: ignore[reportArgumentType]
 
 
 # checked_start

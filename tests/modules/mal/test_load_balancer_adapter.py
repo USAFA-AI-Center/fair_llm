@@ -456,6 +456,7 @@ class TestStream:
         text, closing = collected(adapter.astream([Message.user("hi")]))
         assert text.text == "full response"
         assert closing.text == ""
+        assert closing.usage is not None
         assert closing.usage.done_reason is DoneReason.OTHER
 
 
@@ -562,6 +563,7 @@ class TestOneRequest:
         transport.post.side_effect = [mock_503]
         with pytest.raises(DegradedResponse) as ei:
             asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert ei.value.raw_output is not None
         assert len(ei.value.raw_output) <= RAW_OUTPUT_CHARS
         assert len(str(ei.value)) < 2 * RAW_OUTPUT_CHARS
 
@@ -786,6 +788,7 @@ class TestGenerationOptionDeclaration:
     def test_narrowed_options_exclude_the_private_defaults(self):
         adapter = self._build(generation_options=["top_p"])
         prepared = adapter.prepare(ModelRequest((Message.user("hi"),)), stream=False)
+        assert isinstance(prepared.payload, dict)
         assert set(prepared.payload["request"]) == {"model", "messages"}
 
 

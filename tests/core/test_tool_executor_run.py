@@ -545,7 +545,9 @@ def test_a_nested_run_on_a_shared_model_and_bus_leaves_the_outer_run_reported() 
         async def acall(
             self, tool_input: _Input, context: ToolCallContext
         ) -> ToolOutput:
-            return TextResult(result=await inner.arun("inner task"))
+            answer = await inner.arun("inner task")
+            assert isinstance(answer, str)
+            return TextResult(result=answer)
 
     outer = _agent(model, _executor(_Nest("nest")), events=bus)
     assert asyncio.run(outer.arun("outer task")) == "outer done"

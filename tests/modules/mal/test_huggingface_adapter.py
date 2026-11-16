@@ -15,6 +15,7 @@ import queue
 import threading
 import time
 from collections.abc import Mapping
+from typing import Any, Dict, List, Optional
 from unittest.mock import DEFAULT, MagicMock, patch
 
 import pytest
@@ -119,7 +120,7 @@ def _make_adapter(overrides=None, tokenizer=None, **init_kwargs):
         mock_model.generate.side_effect = _whole_generate(mock_whole)
         mock_model_cls.from_pretrained.return_value = mock_model
 
-        defaults = {"verbose": False}
+        defaults: Dict[str, Any] = {"verbose": False}
         defaults.update(init_kwargs)
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
@@ -972,8 +973,10 @@ def _refuses(messages):
 class _ProbeTokenizer:
     """A tokenizer whose chat template renders through a given function."""
 
-    chat_template = "{{ messages }}"
+    chat_template: Optional[str] = "{{ messages }}"
     model_max_length = 4096
+    all_special_tokens: List[str]
+    added_tokens_decoder: Dict[int, Any]
 
     def __init__(self, render):
         self._render = render
@@ -1934,7 +1937,7 @@ def test_hostile_generation_exception_becomes_degraded_response():
 
 class _HostileClassGenerationException(Exception):
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         raise RuntimeError("hostile __class__")
 
 
@@ -1994,9 +1997,9 @@ class TestGreedyDecoding:
 
         adapter, _ = _make_adapter(do_sample=False)
         request = ModelRequest((Message.user("hi"),))
-        sent = GenerationConfig(
-            **adapter.prepare(request, stream=False).payload["generation"]
-        )
+        payload = adapter.prepare(request, stream=False).payload
+        assert isinstance(payload, dict)
+        sent = GenerationConfig(**payload["generation"])
         model_defaults = GenerationConfig(
             do_sample=True, temperature=0.7, top_p=0.8, top_k=20, typical_p=0.9
         )
@@ -2160,6 +2163,7 @@ class TestCompletionCountFromGeneratedIds:
         mocks["whole"].side_effect = _generating(3, 3, "a b\n")
         reply = _bounded(model.ainvoke([Message.user("hi")]))
         assert reply.text == "a b\n"
+        assert reply.usage is not None
         assert reply.usage.completion_tokens == 3
         assert reply.usage.prompt_tokens == 3
         assert reply.usage.done_reason is DoneReason.LENGTH
@@ -2169,6 +2173,7 @@ class TestCompletionCountFromGeneratedIds:
         # Re-tokenizing the text would count four; five ids were generated.
         mocks["whole"].side_effect = _generating(3, 5, "one two three four")
         reply = _bounded(model.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.completion_tokens == 5
         assert reply.usage.done_reason is DoneReason.STOP
 
@@ -2178,6 +2183,7 @@ class TestCompletionCountFromGeneratedIds:
         mocks["tokenizer"].eos_token_id = 2
         mocks["whole"].side_effect = _generating(3, 3, "a b", last_id=2)
         reply = _bounded(model.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.completion_tokens == 3
         assert reply.usage.done_reason is DoneReason.STOP
 
@@ -2186,6 +2192,7 @@ class TestCompletionCountFromGeneratedIds:
         mocks["tokenizer"].eos_token_id = 2
         mocks["whole"].side_effect = _generating(3, 3, "a b c", last_id=5)
         reply = _bounded(model.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.done_reason is DoneReason.LENGTH
 
     def test_a_generation_that_reports_no_ids_has_no_completion_count(self):
@@ -2193,6 +2200,7 @@ class TestCompletionCountFromGeneratedIds:
         model, mocks = self._model(max_new_tokens=2)
         mocks["whole"].return_value = "a b"
         reply = _bounded(model.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.completion_tokens is None
         assert reply.usage.done_reason is DoneReason.OTHER
         assert reply.usage.prompt_tokens == 3
@@ -2302,6 +2310,8 @@ class TestStopStrings:
             ChatModel(adapter).ainvoke([Message.user("hi")], stop=["\n<observation"])
         )
         assert reply.text == "Thought: add\nAction: calc"
+        assert reply.usage is not None
+        assert reply.usage.done_reason is not None
         assert reply.usage.done_reason.value == "stop"
         criteria = mocks["whole"].call_args.kwargs["stopping_criteria"]
         assert [c.stops for c in criteria if hasattr(c, "stops")] == [
@@ -2711,7 +2721,9 @@ _CODE_LINE = "if ' ' in text and unit == 'm' and a != b:"
 
 def _tokenizer_is_cached(repo: str) -> bool:
     try:
-        from transformers.utils import try_to_load_from_cache
+        from transformers.utils import (
+            try_to_load_from_cache,  # pyright: ignore[reportPrivateImportUsage]
+        )
     except ImportError:
         return False
     return isinstance(try_to_load_from_cache(repo, "tokenizer_config.json"), str)
@@ -2769,9 +2781,11 @@ def test_a_whole_reply_and_a_stream_of_the_same_ids_agree(stop):
     assert whole.usage == usage
 
 
-def _payload(adapter, messages=None, *, stream=False, **fields):
+def _payload(adapter, messages=None, *, stream=False, **fields) -> Dict[str, Any]:
     request = ModelRequest(tuple(messages or (Message.user("hi"),)), **fields)
-    return adapter.prepare(request, stream=stream).payload
+    payload = adapter.prepare(request, stream=stream).payload
+    assert isinstance(payload, dict)
+    return payload
 
 
 async def _events(adapter, payload):

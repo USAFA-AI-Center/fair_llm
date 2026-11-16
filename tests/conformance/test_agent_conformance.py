@@ -179,6 +179,7 @@ class _Numbers(_Silent):
         self.steps = steps
 
     async def arun(self, user_input: object, *, resume: bool = False) -> str:
+        assert self.events is not None
         for step in self.steps:
             self.events.emit(AgentStepEvent(step=step, max_steps=3, history_length=1))
         return "An answer."
@@ -199,6 +200,7 @@ class _NeverLogs(_Silent):
 
     async def arun(self, user_input: object, *, resume: bool = False) -> str:
         message, _ = normalize_user_input(user_input)
+        assert self.llm is not None
         return (await self.llm.ainvoke([message])).text
 
 
@@ -224,6 +226,7 @@ class _RefusalWrites(MinimalAgent):
         try:
             return await super().arun(user_input)
         except PauseRefused:
+            assert self.session_log is not None
             await self.session_log.append([Status(SessionStatus.FAILED)])
             raise
 
@@ -239,6 +242,7 @@ class _KeepsItsModelBound(_NeverLogs):
     """Binds its bus to its model in a run and never unbinds it."""
 
     async def arun(self, user_input: object, *, resume: bool = False) -> str:
+        assert self.llm is not None and self.events is not None
         self.llm.bind_event_bus(self.events)
         return await super().arun(user_input)
 
@@ -253,6 +257,7 @@ class _SkipsTheLoopDuties(_Silent):
         self.tool_executor = ToolExecutor(registry)
 
     async def arun(self, user_input: object, *, resume: bool = False) -> str:
+        assert self.tool_executor is not None and self.events is not None
         async with self.tool_executor.run():
             for step in (0, 1):
                 self.events.emit(

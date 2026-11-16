@@ -143,7 +143,7 @@ class FakeAdapter(AbstractModelAdapter):
         if inspect.isasyncgen(reply):
             async with aclosing(reply):
                 async for event in reply:
-                    yield event
+                    yield event  # pyright: ignore[reportReturnType]
             return
         if isinstance(reply, Exception):
             raise reply

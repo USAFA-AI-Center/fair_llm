@@ -16,7 +16,11 @@ from fairlib import (
     check_conformance,
 )
 from fairlib.conformance import CheckStatus
-from fairlib.conformance.partners import MinimalRetriever
+from fairlib.conformance.partners import (
+    MinimalEmbedder,
+    MinimalRetriever,
+    MinimalVectorStore,
+)
 from fairlib.conformance.retrievers import RETRIEVER_SUITE as SUITE
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.metadata_filter import checked_metadata_filter, metadata_matches
@@ -259,8 +263,9 @@ def test_a_filters_keyword_is_refused_by_python() -> None:
 
 
 def test_the_reranker_declares_what_its_base_declares() -> None:
-    off = CrossEncoderRerankingRetriever(MinimalRetriever(None), _ByLength())
-    on = CrossEncoderRerankingRetriever(SimpleRetriever(None), _ByLength())
+    store = MinimalVectorStore(MinimalEmbedder())
+    off = CrossEncoderRerankingRetriever(MinimalRetriever(store), _ByLength())
+    on = CrossEncoderRerankingRetriever(SimpleRetriever(store), _ByLength())
     assert off.supports_metadata_filter is False
     assert on.supports_metadata_filter is True
 
@@ -280,12 +285,12 @@ class _OneScoreShort(_ByLength):
 
 
 class _Strings(_ByLength):
-    def predict(self, pairs, /):
+    def predict(self, pairs, /):  # pyright: ignore[reportIncompatibleMethodOverride]
         return [str(score) for score in super().predict(pairs)]
 
 
 class _Bools(_ByLength):
-    def predict(self, pairs, /):
+    def predict(self, pairs, /):  # pyright: ignore[reportIncompatibleMethodOverride]
         return [True for _ in pairs]
 
 

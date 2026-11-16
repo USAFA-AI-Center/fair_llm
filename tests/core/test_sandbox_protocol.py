@@ -243,6 +243,7 @@ class TestRequest:
             arguments={"value": [1, "two"]},
             collect_artifacts=False,
         )
+        assert isinstance(parsed, WorkerRequest)
         assert type(parsed.terms.cpu_seconds) is float
 
     def test_a_launchers_request_carries_the_same_terms_as_one_value(self):

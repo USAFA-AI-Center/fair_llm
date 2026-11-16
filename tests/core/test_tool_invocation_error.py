@@ -367,7 +367,9 @@ def test_with_tool_name_keeps_the_limit() -> None:
     assert relabeled.tool_name == "outer_tool"
     assert relabeled.bound is Bound.CPU
     assert relabeled.limit == 8.0
-    assert ToolInvocationError.wrap("outer_tool", inner).limit == 8.0
+    wrapped = ToolInvocationError.wrap("outer_tool", inner)
+    assert isinstance(wrapped, ResourceExhaustedError)
+    assert wrapped.limit == 8.0
 
 
 def test_sandbox_errors_are_exported_from_the_package() -> None:

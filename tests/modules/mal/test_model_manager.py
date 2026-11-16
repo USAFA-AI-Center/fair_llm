@@ -6,14 +6,19 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from inspect import Signature
 from threading import Event
-from types import SimpleNamespace
+from typing import Any, Dict, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
-from fairlib.core.config_schemas import APIKeys, ModelSettings
+from fairlib.core.config_schemas import (
+    APIKeys,
+    AppSettings,
+    LLMSettings,
+    ModelSettings,
+)
 from fairlib.core.errors import (
     AdapterError,
     ConfigurationError,
@@ -41,14 +46,20 @@ _SHIPPED_PROVIDERS = (
 )
 
 
-def _settings(models, llm_timeout=120, default_model=None, **api_keys):
+def _settings(
+    models: Dict[str, ModelSettings],
+    llm_timeout: Optional[int] = 120,
+    default_model: Optional[str] = None,
+    **api_keys: Any,
+) -> AppSettings:
+    """Unvalidated settings, so a row may hold what a loaded file would refuse."""
     if default_model is None and models:
         default_model = next(iter(models))
-    return SimpleNamespace(
+    return AppSettings.model_construct(
         models=models,
         default_model=default_model,
         api_keys=APIKeys(**api_keys),
-        llm=SimpleNamespace(timeout=llm_timeout, max_retries=0),
+        llm=LLMSettings.model_construct(timeout=llm_timeout, max_retries=0),
     )
 
 
@@ -596,7 +607,7 @@ def test_rejects_adapter_kwargs_that_do_not_bind(config, message):
 
 @pytest.mark.parametrize("provider", _SHIPPED_PROVIDERS)
 def test_rejects_misspelled_kwarg_for_every_production_adapter(provider):
-    kwargs = {"temperture": 0.2}
+    kwargs: Dict[str, Any] = {"temperture": 0.2}
     if provider in {"load_balancer", "loadbalancer"}:
         kwargs["manager_ip"] = "model-host"
     manager = ModelManager(
@@ -886,7 +897,7 @@ def test_an_unbindable_configuration_message_holds_no_raw_exception_text():
     def factory(model_name):
         return _carrying_adapter()
 
-    factory.__signature__ = _Signature()
+    factory.__signature__ = _Signature()  # pyright: ignore[reportFunctionMemberAccess]
     manager = ModelManager(
         _settings({"local": ModelSettings(provider="ollama", model_name="qwen:7b")}),
         providers={"ollama": factory},
@@ -904,7 +915,9 @@ class _Named(ScriptedAdapter):
         self.model_name = model_name
 
 
-def _row_settings(provider="mine", llm_timeout=17, llm_retries=3, **row):
+def _row_settings(
+    provider: str = "mine", llm_timeout: int = 17, llm_retries: int = 3, **row: Any
+) -> AppSettings:
     settings = _settings(
         {"row": ModelSettings(provider=provider, model_name="m", **row)},
         llm_timeout=llm_timeout,
@@ -979,11 +992,14 @@ class TestProviders:
     def test_a_key_claiming_to_be_a_str_is_refused(self):
         class _Claims:
             @property
-            def __class__(self):
+            def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
                 return str
 
         with pytest.raises(ConfigurationError, match="providers.*_Claims"):
-            ModelManager(_row_settings(), providers={_Claims(): _Named})
+            ModelManager(
+                _row_settings(),
+                providers={_Claims(): _Named},  # pyright: ignore[reportArgumentType]
+            )
 
     def test_a_map_whose_reading_raises_is_refused(self):
         class _Hostile(dict):
@@ -1001,7 +1017,7 @@ class TestOnePath:
         def factory(model_name):
             return ChatModel(ScriptedAdapter(["x"]))
 
-        manager = ModelManager(_row_settings(), providers={"mine": factory})
+        manager = ModelManager(_row_settings(), providers={"mine": factory})  # pyright: ignore[reportArgumentType]
         with pytest.raises(
             ConfigurationError, match="row.*built a value of type ChatModel"
         ):
@@ -1014,7 +1030,7 @@ class TestOnePath:
             calls.append(model_name)
             return object()
 
-        manager = ModelManager(_row_settings(), providers={"mine": factory})
+        manager = ModelManager(_row_settings(), providers={"mine": factory})  # pyright: ignore[reportArgumentType]
         for _ in range(2):
             with pytest.raises(
                 ConfigurationError, match="row.*built a value of type object"
@@ -1025,11 +1041,12 @@ class TestOnePath:
     def test_an_object_claiming_to_be_an_adapter_is_refused(self):
         class _Claims:
             @property
-            def __class__(self):
+            def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
                 return AbstractModelAdapter
 
         manager = ModelManager(
-            _row_settings(), providers={"mine": lambda model_name: _Claims()}
+            _row_settings(),
+            providers={"mine": lambda model_name: _Claims()},  # pyright: ignore[reportArgumentType]
         )
         with pytest.raises(
             ConfigurationError, match="row.*built a value of type _Claims"
@@ -1092,7 +1109,7 @@ class TestOnePath:
             def get_model_capabilities(self):
                 return fake_capabilities(generation_options=frozenset({"stop"}))
 
-        row = {"kwargs": {"options": {"stop": ["END"]}}}
+        row: Dict[str, Any] = {"kwargs": {"options": {"stop": ["END"]}}}
         manager = ModelManager(_row_settings(**row), providers={"mine": _TakesOptions})
         model = manager.get_model("row")
         assert adapter_of(model).held is None
@@ -1109,7 +1126,9 @@ class TestOnePath:
             built.append(model_name)
             return _Named(model_name)
 
-        row = {"kwargs": {"capture_rendered_prompt": True, "temprature": 1}}
+        row: Dict[str, Any] = {
+            "kwargs": {"capture_rendered_prompt": True, "temprature": 1}
+        }
         manager = ModelManager(_row_settings(**row), providers={"mine": factory})
         with pytest.raises(ConfigurationError, match="row.*temprature"):
             manager.get_model("row")
@@ -1122,7 +1141,7 @@ class TestOnePath:
             taken.append(capture_rendered_prompt)
             return _Named(model_name)
 
-        row = {"kwargs": {"capture_rendered_prompt": True}}
+        row: Dict[str, Any] = {"kwargs": {"capture_rendered_prompt": True}}
         manager = ModelManager(_row_settings(**row), providers={"mine": factory})
         assert manager.get_model("row").capture_rendered_prompt is True
         assert taken == [False]
@@ -1134,7 +1153,7 @@ class TestOnePath:
             taken.append(rest)
             return _Named(model_name)
 
-        row = {"kwargs": {"capture_rendered_prompt": True}}
+        row: Dict[str, Any] = {"kwargs": {"capture_rendered_prompt": True}}
         manager = ModelManager(_row_settings(**row), providers={"mine": factory})
         assert manager.get_model("row").capture_rendered_prompt is True
         assert taken == [{}]
@@ -1142,7 +1161,7 @@ class TestOnePath:
     def test_capture_reaches_the_chat_model_around_a_function_that_does_not_take_it(
         self,
     ):
-        row = {"kwargs": {"capture_rendered_prompt": True}}
+        row: Dict[str, Any] = {"kwargs": {"capture_rendered_prompt": True}}
         manager = ModelManager(
             _row_settings(**row),
             providers={"mine": lambda model_name: _Named(model_name)},
@@ -1200,7 +1219,7 @@ class TestRefusedBeforeTheBuild:
             built.append(model_name)
             return _Named(model_name)
 
-        row = {"kwargs": {"options": {"bogus": 1}}}
+        row: Dict[str, Any] = {"kwargs": {"options": {"bogus": 1}}}
         manager = ModelManager(_row_settings(**row), providers={"mine": factory})
         with pytest.raises(ConfigurationError, match="row.*bogus"):
             manager.get_model("row")
@@ -1243,6 +1262,7 @@ class TestAFailureOfAFactory:
         with pytest.raises(ConfigurationError) as caught:
             self._failing(failure).get_model("row")
         assert type(caught.value) is ConfigurationError
+        assert caught.value.__cause__ is not None
         assert caught.value.__cause__.__cause__ is failure
         assert "'row'" in str(caught.value)
         assert "ValueError" in str(caught.value)
@@ -1288,7 +1308,7 @@ class TestAFailureOfAFactory:
             def get_model_capabilities(self):
                 raise failure
 
-        row = {"kwargs": {"options": {"temperature": 0.2}}}
+        row: Dict[str, Any] = {"kwargs": {"options": {"temperature": 0.2}}}
         manager = ModelManager(_row_settings(**row), providers={"mine": _Declares})
         with pytest.raises(AdapterError) as caught:
             manager.get_model("row")
@@ -1336,13 +1356,13 @@ class TestAFailureOfAFactory:
         assert calls == ["m", "m"]
 
     def test_a_row_key_named_like_the_binding_arguments_is_only_a_row_key(self):
-        row = {"kwargs": {"what": 1, "rule": 2, "accepted": 3}}
+        row: Dict[str, Any] = {"kwargs": {"what": 1, "rule": 2, "accepted": 3}}
         manager = ModelManager(_row_settings(**row), providers={"mine": _Named})
         with pytest.raises(ConfigurationError, match="row.*unexpected keyword"):
             manager.get_model("row")
 
     def test_a_callable_with_no_readable_signature_is_refused(self):
-        manager = ModelManager(_row_settings(), providers={"mine": dict})
+        manager = ModelManager(_row_settings(), providers={"mine": dict})  # pyright: ignore[reportArgumentType]
         with pytest.raises(ConfigurationError, match="row.*signature"):
             manager.get_model("row")
 

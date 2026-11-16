@@ -741,6 +741,7 @@ class TestTheDeclarationIsABackstop:
             )
         )
         assert len(results) == 1 and results[0].succeeded is False
+        assert results[0].error is not None
         assert type(results[0].error.__cause__) is SandboxUnavailableError
         assert tool.calls == []
 
@@ -870,6 +871,7 @@ class TestAnInstanceWeakerThanItsClass:
             )
         )
         assert len(results) == 1 and results[0].succeeded is False
+        assert results[0].error is not None
         assert type(results[0].error.__cause__) is SandboxUnavailableError
         assert tool.calls == []
 

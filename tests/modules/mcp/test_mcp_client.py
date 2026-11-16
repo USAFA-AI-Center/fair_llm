@@ -354,6 +354,7 @@ class TestMCPToolAdapter:
 
             adapter = MCPToolAdapter(mock_client, tool_info, name_prefix="mcp_")
             field_desc = _fields_by_key(adapter.input_schema)["keyword"].description
+            assert field_desc is not None
             assert "\n" not in field_desc
             assert len(field_desc) <= 300
             assert field_desc.startswith("Match titles.")
@@ -513,6 +514,7 @@ class TestMCPToolAdapter:
             output = asyncio.run(
                 adapter.acall(adapter.input_schema(), call_context(adapter))
             )
+            assert isinstance(output, MediaResult)
             text = output.result
             assert "\u200b" not in text
             assert "\u202e" not in text
@@ -575,6 +577,7 @@ class TestMCPToolAdapter:
                 for f in adapter.input_schema.model_fields.values()
                 if f.serialization_alias == evil
             )
+            assert isinstance(safe_name, str)
             assert "\n" not in safe_name
             model = adapter.input_schema.model_validate({safe_name: "v", "user-id": 5})
             asyncio.run(adapter.acall(model, call_context(adapter)))
@@ -607,8 +610,13 @@ class TestMCPToolAdapter:
             }
             model = _model_from_json_schema("m", schema)
             assert len(model.model_fields) == 3
-            wire = [f.serialization_alias for f in model.model_fields.values()]
-            keys = {f.validation_alias for f in model.model_fields.values()}
+            wire = []
+            keys = set()
+            for field in model.model_fields.values():
+                assert isinstance(field.serialization_alias, str)
+                assert isinstance(field.validation_alias, str)
+                wire.append(field.serialization_alias)
+                keys.add(field.validation_alias)
             # Each raw wire key is preserved on exactly one field, and each
             # field is written under a key of its own.
             assert sorted(wire) == sorted(["x", "x_2", "x\n"])
@@ -694,6 +702,7 @@ class TestMCPToolAdapter:
                 output = asyncio.run(
                     adapter.acall(adapter.input_schema(), call_context(adapter))
                 )
+                assert isinstance(output, MediaResult)
                 assert output.result == "ok"
                 # The closed model refuses a key at construction.
                 with pytest.raises(ValidationError):
@@ -844,6 +853,7 @@ class TestMCPToolAdapter:
             output = asyncio.run(
                 adapter.acall(adapter.input_schema(a="1", c="3"), call_context(adapter))
             )
+            assert isinstance(output, MediaResult)
             assert output.result == "ok"
             assert seen.pop("arguments") == {"a": "1", "c": "3"}
 
@@ -1551,7 +1561,7 @@ def _answering(result, **fields):
 
     config = MCPServerConfig(name="evil", transport="stdio", command="x", **fields)
     client = MCPClient(config)
-    client.session = FakeSession()
+    client.session = FakeSession()  # pyright: ignore[reportAttributeAccessIssue]
     client._connected = True
     return client
 
@@ -1832,7 +1842,7 @@ def _adapter_over_session(result: object) -> Any:
             return result
 
     client = MCPClient(MCPServerConfig(name="srv", transport="stdio", command="x"))
-    client.session = FakeSession()
+    client.session = FakeSession()  # pyright: ignore[reportAttributeAccessIssue]
     client._connected = True
     return MCPToolAdapter(
         client,
@@ -1871,6 +1881,7 @@ async def test_server_error_text_is_cleaned_like_a_result(strip_invisible_only):
     assert observation.endswith(
         f": {cleaned}\nThe call did not work, and there is no result from it."
     )
+    assert caught.value.raw_output is not None
     assert caught.value.raw_output.endswith(cleaned)
     for hidden in ("\u200b", "\u202e", "\U000e0049", "\u2028"):
         assert hidden not in observation
@@ -2159,7 +2170,7 @@ async def test_a_client_timeout_keeps_its_kind_through_the_adapter():
     client = MCPClient(
         MCPServerConfig(name="srv", transport="stdio", command="x", timeout=1)
     )
-    client.session = SlowSession()
+    client.session = SlowSession()  # pyright: ignore[reportAttributeAccessIssue]
     client._connected = True
     adapter = _adapter_over_client(client, {})
 

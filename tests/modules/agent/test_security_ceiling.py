@@ -605,7 +605,9 @@ def test_a_nested_agent_without_a_manager_leaves_the_outer_external_count() -> N
                 planner=ReActPlanner(inner_llm, registry),
                 tool_executor=ToolExecutor(registry),
             )
-            return TextResult(result=await inner.arun("go"))
+            answer = await inner.arun("go")
+            assert isinstance(answer, str)
+            return TextResult(result=answer)
 
     llm = gated_script_model(
         _turn(("ext", {"input": "1"})),

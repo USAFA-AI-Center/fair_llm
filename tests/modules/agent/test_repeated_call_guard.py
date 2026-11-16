@@ -51,6 +51,7 @@ from fairlib.core.message import (
     observation_text,
     tool_turn_violation,
 )
+from fairlib.core.sandbox import JsonValue
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import NeedsInput, Pending, RunState
@@ -90,7 +91,7 @@ class _StepsPlanner(AbstractPlanner):
     def __init__(self, steps) -> None:
         self._steps = list(steps) + [FinalAnswer(text="done")]
 
-    async def aplan(self, history, request, *, step, generation_options):
+    async def aplan(self, messages, request, *, step, generation_options):
         planned = self._steps.pop(0)
         if isinstance(planned, Exception):
             raise planned
@@ -609,6 +610,7 @@ def test_the_loop_keeps_every_counter_on_its_run_state():
     """A name that outlives a step and changes is the RunState or the request."""
     loop_fn = ast.parse(textwrap.dedent(inspect.getsource(SimpleAgent._arun_loop)))
     func = loop_fn.body[0]
+    assert isinstance(func, ast.AsyncFunctionDef)
     steps = next(node for node in func.body if isinstance(node, ast.For))
 
     def bound(nodes) -> set:
@@ -664,7 +666,7 @@ class _KeptTool(_LookupTool):
         self.runs += 1
         return TextResult(result="kept")
 
-    async def run_state(self):
+    async def run_state(self) -> JsonValue:
         return {"runs": self.runs}
 
 

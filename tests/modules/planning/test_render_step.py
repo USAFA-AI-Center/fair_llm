@@ -226,9 +226,9 @@ def test_a_thought_the_kv_form_carries_keeps_the_kv_shape():
     )
     message = planner.render_step(step)
     assert message.text.startswith("Thought: two lines\nof reasoning\nAction:")
-    assert planner._parse_response(message.text).thought.text == (
-        "two lines\nof reasoning"
-    )
+    parsed = planner._parse_response(message.text)
+    assert parsed.thought is not None
+    assert parsed.thought.text == "two lines\nof reasoning"
 
 
 @pytest.mark.parametrize("make", [_make_json_planner, _make_batch_planner])

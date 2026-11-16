@@ -95,6 +95,7 @@ async def test_arun_with_trace_returns_append_only_event_trace():
     recorder = TraceRecorder(agent.events)
     answer = await recorder.arun(agent, "explain it", metadata={"demo": True})
     trace = recorder.trace
+    assert trace is not None
 
     assert answer == "done"
 
@@ -160,6 +161,7 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     recorder = TraceRecorder(agent.events)
     await recorder.arun(agent, "go")
     trace = recorder.trace
+    assert trace is not None
 
     tool_events = [
         e
@@ -204,9 +206,10 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
 
 
 class _StuckAgent(AbstractAgent):
-    async def arun(self, user_input):
+    async def arun(self, user_input, *, resume=False):
         from fairlib.core.events import AgentStepEvent
 
+        assert self.events is not None
         self.events.emit(AgentStepEvent(step=0, max_steps=3, history_length=0))
         await asyncio.sleep(60)
         return "never"

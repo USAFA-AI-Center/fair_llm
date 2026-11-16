@@ -123,7 +123,7 @@ class TestToolCallBatchConstruction:
         from fairlib.core.message import Action, Thought, ToolCallBatch
 
         source = [Action(tool_name="a", tool_input="x")]
-        batch = ToolCallBatch(thought=Thought(text="t"), actions=source)
+        batch = ToolCallBatch(thought=Thought(text="t"), actions=source)  # pyright: ignore[reportArgumentType]
         assert isinstance(batch.actions, tuple)
         source.clear()
         assert len(batch.actions) == 1
@@ -133,7 +133,7 @@ class TestToolCallBatchConstruction:
         from fairlib.core.message import Thought, ToolCallBatch
 
         with pytest.raises(PlannerParseError):
-            ToolCallBatch(thought=Thought(text="t"), actions=[])
+            ToolCallBatch(thought=Thought(text="t"), actions=[])  # pyright: ignore[reportArgumentType]
 
 
 class TestMessageImages:
@@ -371,7 +371,7 @@ class TestUsageType:
 
         usage = Usage(prompt_tokens=10)
         with pytest.raises(dataclasses.FrozenInstanceError):
-            usage.prompt_tokens = 20
+            usage.prompt_tokens = 20  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_usage_round_trips_through_to_dict_and_from_dict(self):
         from fairlib.core.message import DoneReason, Usage
@@ -409,7 +409,7 @@ class TestUsageType:
         from fairlib.core.message import Usage
 
         with pytest.raises(ConfigurationError, match="usage"):
-            Usage.from_dict(["not", "a", "mapping"])
+            Usage.from_dict(["not", "a", "mapping"])  # pyright: ignore[reportArgumentType]
 
 
 class TestMessageUsageCarriage:
@@ -534,7 +534,7 @@ class TestMessageImmutability:
 
         msg = Message.user("hi")
         with pytest.raises(dataclasses.FrozenInstanceError):
-            msg.content = "changed"
+            msg.content = "changed"  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_the_loop_value_types_are_frozen(self):
         import dataclasses
@@ -557,7 +557,7 @@ class TestMessageImmutability:
         source["source"] = "changed"
         assert msg.metadata == {"source": "test"}
         with pytest.raises(TypeError):
-            msg.metadata["source"] = "changed"
+            msg.metadata["source"] = "changed"  # pyright: ignore[reportIndexIssue]
 
     def test_a_changed_copy_is_built_with_replace(self):
         import dataclasses
@@ -569,12 +569,12 @@ class TestMessageImmutability:
         assert (msg.text, dict(msg.metadata)) == ("hi", {"a": 1})
         assert (changed.text, dict(changed.metadata)) == ("bye", {"a": 1, "b": 2})
         with pytest.raises(TypeError):
-            changed.metadata["c"] = 3
+            changed.metadata["c"] = 3  # pyright: ignore[reportIndexIssue]
 
     def test_list_fields_are_stored_as_tuples(self):
         msg = Message(
             role="assistant",
-            content=[MediaBlock("image/png", b"png")],
+            content=[MediaBlock("image/png", b"png")],  # pyright: ignore[reportArgumentType]
         )
         assert msg.content == (MediaBlock("image/png", b"png"),)
         assert media_bytes(msg) == (b"png",)
@@ -623,7 +623,7 @@ class TestMessageImmutability:
         ):
             assert clone == msg
             with pytest.raises(TypeError):
-                clone.metadata["k"] = 2
+                clone.metadata["k"] = 2  # pyright: ignore[reportIndexIssue]
 
 
 class TestMessageContainerRefusals:
@@ -655,7 +655,7 @@ class TestMessageContainerRefusals:
                 raise RuntimeError("broken iteration")
 
         with pytest.raises(ConfigurationError, match="content could not be read"):
-            Message(role="assistant", content=_BrokenList([TextBlock("x")]))
+            Message(role="assistant", content=_BrokenList([TextBlock("x")]))  # pyright: ignore[reportArgumentType]
 
 
 class TestMessageToDictExpansion:
@@ -808,6 +808,11 @@ class TestToolTurnViolation:
 
         return tool_turn_violation(messages)
 
+    def _violation(self, messages) -> str:
+        found = self._check(messages)
+        assert found is not None
+        return found
+
     def test_a_paired_sequence_is_none(self):
         assert (
             self._check(
@@ -823,14 +828,14 @@ class TestToolTurnViolation:
         )
 
     def test_an_unkeyed_tool_message_names_its_index(self):
-        found = self._check(
+        found = self._violation(
             [_assistant(_call()), Message(role="tool", content=(TextBlock("r"),))]
         )
         assert found.startswith("message 1:")
         assert "no tool_call_id" in found
 
     def test_an_id_that_matches_no_entry_is_refused(self):
-        found = self._check(
+        found = self._violation(
             [
                 _assistant(_call("c1")),
                 Message.tool_result("zz", "r"),
@@ -840,7 +845,7 @@ class TestToolTurnViolation:
         assert "matches no tool_calls entry" in found
 
     def test_a_tool_message_after_a_user_turn_is_unpaired(self):
-        found = self._check(
+        found = self._violation(
             [
                 _assistant(_call("c1")),
                 Message.user("u"),
@@ -853,16 +858,16 @@ class TestToolTurnViolation:
         "entry",
         [
             _call(call_id=""),
-            _call(call_id=7),
+            _call(call_id=7),  # pyright: ignore[reportArgumentType]
             {"id": "c1", "type": "function", "function": {"name": "", "arguments": {}}},
         ],
         ids=["empty-id", "int-id", "empty-name"],
     )
     def test_a_malformed_entry_is_refused(self, entry):
-        assert self._check([_assistant(entry)]).startswith("message 0:")
+        assert self._violation([_assistant(entry)]).startswith("message 0:")
 
     def test_string_arguments_are_refused(self):
-        found = self._check([_assistant(_call(arguments='{"x": 1}'))])
+        found = self._violation([_assistant(_call(arguments='{"x": 1}'))])
         assert "arguments are not a mapping" in found
 
 
@@ -1319,10 +1324,10 @@ class TestStepDocuments:
         from fairlib.core.message import MediaBlock, Observation
 
         image = MediaBlock("image/png", b"\x89P")
-        assert Observation("x", "y", media=[image]).media == (image,)
+        assert Observation("x", "y", media=[image]).media == (image,)  # pyright: ignore[reportArgumentType]
         assert Observation("x", "y").media == ()
         with pytest.raises(ConfigurationError, match="media"):
-            Observation("x", "y", media=("text",))
+            Observation("x", "y", media=("text",))  # pyright: ignore[reportArgumentType]
 
     def test_thinking_is_a_tuple_of_thinking_blocks_on_both_steps(self):
         from fairlib.core.errors import ConfigurationError
@@ -1335,7 +1340,7 @@ class TestStepDocuments:
         )
 
         blocks = [ThinkingBlock("a")]
-        answer = FinalAnswer("x", thinking=blocks)
+        answer = FinalAnswer("x", thinking=blocks)  # pyright: ignore[reportArgumentType]
         blocks.clear()
         assert answer.thinking == (ThinkingBlock("a"),)
         assert FinalAnswer("x").thinking == ()
@@ -1343,6 +1348,6 @@ class TestStepDocuments:
         assert batch.thinking == ()
         assert FinalAnswer("x", thinking=(ThinkingBlock("a"),)) != FinalAnswer("x")
         with pytest.raises(ConfigurationError, match="thinking"):
-            FinalAnswer("x", thinking=("text",))
+            FinalAnswer("x", thinking=("text",))  # pyright: ignore[reportArgumentType]
         with pytest.raises(ConfigurationError, match="thinking"):
-            ToolCallBatch(Thought("t"), (Action("a", {}),), thinking="text")
+            ToolCallBatch(Thought("t"), (Action("a", {}),), thinking="text")  # pyright: ignore[reportArgumentType]

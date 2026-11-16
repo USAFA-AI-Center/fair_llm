@@ -29,6 +29,7 @@ from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_log import TranscriptView
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
+    NeedsInput,
     Range,
     record_from_dict,
 )
@@ -258,10 +259,10 @@ def test_a_trace_without_its_start_view_does_not_replay(tmp_path):
     assert _first_mismatch(rows) == ("planner", 0)
 
 
-def _summarizing(llm: Any, **limits: int) -> SummarizingCompactor:
-    return SummarizingCompactor(
-        llm, **{"max_history_length": 4, "messages_to_keep_at_end": 2, **limits}
-    )
+def _summarizing(
+    llm: Any, max_history_length: int = 4, messages_to_keep_at_end: int = 2
+) -> SummarizingCompactor:
+    return SummarizingCompactor(llm, max_history_length, messages_to_keep_at_end)
 
 
 async def _record_a_summarized_run(path: Any) -> None:
@@ -401,6 +402,7 @@ async def _record_a_resumed_run(path: Any) -> None:
     )
     agent = build(llm, security_manager=manager)
     waiting = await asyncio.wait_for(agent.arun("a question"), 5)
+    assert isinstance(waiting, NeedsInput)
     recorder = TraceRecorder(agent.events)
     try:
         await asyncio.wait_for(recorder.arun(agent, _yes_to(waiting)), 5)

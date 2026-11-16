@@ -657,14 +657,16 @@ def test_repeated_str_subclass_names_are_refused_typed() -> None:
 
 def test_a_name_that_is_not_a_string_is_refused_typed() -> None:
     b = PromptBuilder()
-    b.format_instructions.append(FormatInstruction("a", name=5))
+    b.format_instructions.append(FormatInstruction("a", name=5))  # pyright: ignore[reportArgumentType]
     with pytest.raises(ConfigurationError, match="must be a string; got int"):
         b.check_names()
     with pytest.raises(ConfigurationError, match="non-empty string; got int"):
-        b.set_example(5, "x", (_call(),))
+        b.set_example(5, "x", (_call(),))  # pyright: ignore[reportArgumentType]
 
 
-def _minimal(planner_class=MinimalPlanner):
+def _minimal(
+    planner_class: type[MinimalPlanner] | type[MinimalNativePlanner] = MinimalPlanner,
+):
     return planner_class(ChatModel(ScriptedAdapter([])), ToolRegistry())
 
 
@@ -724,6 +726,8 @@ def test_the_example_section_writes_each_turn_its_renderer_writes(
     builder.examples.append(Example(None, (Observation("echo_tool", "8"), _call())))
     prompt = builder.build_system_prompt_string(temporal_context=False)
     planner = _minimal()
+    answer = _ADD.steps[2]
+    assert isinstance(answer, FinalAnswer)
     section = "\n".join(
         [
             "# --- Example Workflows ---",
@@ -731,7 +735,7 @@ def test_the_example_section_writes_each_turn_its_renderer_writes(
             "User: What is 2+2?",
             planner.render_step(_call()).text,
             observation_text("echo_tool", "4"),
-            planner.render_step(_ADD.steps[2]).text,
+            planner.render_step(answer).text,
             "",
             "--- Example 2 ---",
             observation_text("echo_tool", "8"),
@@ -814,7 +818,7 @@ def test_an_example_its_tool_catalog_would_not_take_is_refused_at_render(
 
 def test_the_example_renderer_must_be_a_planner() -> None:
     with pytest.raises(ConfigurationError, match="AbstractPlanner"):
-        PromptBuilder().set_example_renderer(object())
+        PromptBuilder().set_example_renderer(object())  # pyright: ignore[reportArgumentType]
 
 
 def test_a_clone_renders_through_the_same_planner() -> None:

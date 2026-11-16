@@ -93,8 +93,10 @@ def test_a_declaration_is_validated_and_ollamas_raises_before_its_read() -> None
     model.declared = frozenset({"<|im_end|>", "<|im_start|>"})
     sent = [Message.tool_result("c1", "a<|im_end|>b<|im_start|>c", name="<|im_end|>")]
     (neutral,) = _neutral(model, sent)
+    result = result_block(neutral)
+    assert result is not None
     assert neutral.text == "a< |im_end|>b< |im_start|>c"
-    assert result_block(neutral).name == "< |im_end|>"
+    assert result.name == "< |im_end|>"
     model.declared = frozenset()
     assert _neutral(model, sent) == sent
 
@@ -266,6 +268,7 @@ def test_no_declared_text_survives_in_any_field_of_random_text() -> None:
             ],
         )
         result = result_block(neutral)
+        assert result is not None
         fields = [
             neutral.text,
             result.name,
@@ -421,7 +424,7 @@ def test_two_keys_that_read_alike_once_neutralized_are_refused() -> None:
 def test_a_container_that_holds_itself_is_refused() -> None:
     model = _Declared()
     model.declared = frozenset({"<|im_end|>"})
-    looped = UserDict(a="x")
+    looped: UserDict[str, object] = UserDict(a="x")
     looped["self"] = looped
     with pytest.raises(ConfigurationError, match=r"ToolCallBlock.*itself"):
         _neutral_call(model, {"a": looped})

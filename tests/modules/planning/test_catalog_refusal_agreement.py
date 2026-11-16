@@ -129,7 +129,7 @@ def _format(config: str, path: str) -> ReplyFormat:
 
 
 def _system_prompt(planner: ReActPlanner) -> str:
-    return planner._prepare_and_build_messages([], "go")[0].text
+    return planner._prepare_and_build_messages([], Message.user("go"))[0].text
 
 
 def _entry(prompt: str, name: str) -> str:

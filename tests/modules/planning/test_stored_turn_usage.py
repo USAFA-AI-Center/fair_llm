@@ -195,12 +195,12 @@ class _RaisingUsage(Message):
         raise ValueError("hostile usage read")
 
     @usage.setter
-    def usage(self, value: object) -> None:
+    def usage(self, value: object) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
         pass
 
 
 def test_the_stored_turn_never_carries_a_usage_the_reply_cannot_vouch_for():
-    reply = Message.assistant(_JSON_FINAL, usage="not-a-usage")
+    reply = Message.assistant(_JSON_FINAL, usage="not-a-usage")  # pyright: ignore[reportArgumentType]
     planner = ReActPlanner(
         llm=ChatModel(
             FakeAdapter(reply, capabilities=fake_capabilities(streaming=False))
@@ -249,7 +249,7 @@ def test_a_stream_chunk_with_a_usage_it_cannot_vouch_for_keeps_the_text_only():
     bus.subscribe(ModelInvocationEvent, records.append)
     model = ChatModel(
         FakeAdapter(
-            Message.assistant("hello", usage="not-a-usage"),
+            Message.assistant("hello", usage="not-a-usage"),  # pyright: ignore[reportArgumentType]
             capabilities=fake_capabilities(streaming=False),
         )
     )

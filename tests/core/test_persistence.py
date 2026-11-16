@@ -217,6 +217,7 @@ def test_a_stored_turn_whose_tool_call_holds_a_list_is_read_back(
     _append(store, "s1", [turn])
     (back,) = asyncio.run(store.read("s1"))
     assert isinstance(back, Commit) and back.content == turn.content
+    assert isinstance(back.content, ToolCallBatch)
     assert back.content.actions[0].tool_input["xs"][1]["y"] == (2,)
 
 

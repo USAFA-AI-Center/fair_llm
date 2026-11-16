@@ -30,7 +30,11 @@ def _passed(task: TaskSpec, answer: str, root: Path) -> bool:
     trace = AgentRunTrace(
         run_id="r", status="ok", started_at="s", ended_at="e", input="i", output=answer
     )
-    return asyncio.run(task.check(CheckContext(answer, root, trace))).passed
+
+    async def check() -> CheckResult:
+        return await task.check(CheckContext(answer, root, trace))
+
+    return asyncio.run(check()).passed
 
 
 def _read(root: Path, relative: object) -> Optional[str]:
@@ -227,13 +231,16 @@ def test_no_fixture_file_is_ignored_by_git() -> None:
     [(), ("no_such_tool",), ("read_file", "read_file")],
     ids=["empty", "unknown", "duplicate"],
 )
-def test_the_grid_refuses_a_tool_list_it_cannot_build(tools, tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_the_grid_refuses_a_tool_list_it_cannot_build(
+    tools, tmp_path: Path
+) -> None:
     from tests.evaluation.conftest import scripted_chat_model
 
     task = TaskSpec(task_id="T99", prompt="prompt", check=_passes, tools=tools)
     builder = grid_builder(scripted_chat_model([]), "json_action")
     with pytest.raises(ConfigurationError, match="advanced_calculus_tool, edit_file"):
-        asyncio.run(builder(task, tmp_path))
+        await builder(task, tmp_path)
 
 
 def test_a_checker_reading_a_file_the_agent_replaced_is_a_miss(tmp_path: Path) -> None:

@@ -707,8 +707,8 @@ def test_an_unknown_tool_refusal_quotes_the_model_written_name_bounded(
 class _ClaimsToBeTextResult:
     """A return value whose __class__ claims TextResult; its real type is not a ToolOutput."""
 
-    @property  # type: ignore[misc]
-    def __class__(self):
+    @property
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return TextResult
 
 
@@ -858,8 +858,8 @@ def test_a_result_whose_text_methods_raise_is_named_by_its_type() -> None:
 class _OtherResultClaimingTextResult(_OtherResult):
     """A ToolOutput whose __class__ claims TextResult; its real type is not one."""
 
-    @property  # type: ignore[misc]
-    def __class__(self):
+    @property
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return TextResult
 
 

@@ -377,8 +377,8 @@ class _Reading(AbstractPlanner):
     def __init__(self) -> None:
         self.reads: List[List[Message]] = []
 
-    async def aplan(self, history, request, *, step, generation_options):
-        self.reads.append(list(history))
+    async def aplan(self, messages, request, *, step, generation_options):
+        self.reads.append(list(messages))
         return FinalAnswer(text="done")
 
     def render_step(self, step) -> Message:

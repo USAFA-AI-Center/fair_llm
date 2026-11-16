@@ -64,6 +64,7 @@ def test_generation_options_reach_the_planner_call(mock_components, build_agent)
 
     asyncio.run(agent.arun("hi", generation_options={"max_tokens": 64, "seed": 7}))
 
+    assert planner.aplan.await_args is not None
     kwargs = planner.aplan.await_args.kwargs
     assert kwargs["generation_options"] == {"max_tokens": 64, "seed": 7}
     assert kwargs["step"] == 0
@@ -73,6 +74,7 @@ def test_no_generation_options_forwards_an_empty_mapping(mock_components, build_
     planner = mock_components["planner"]
     planner.aplan = AsyncMock(return_value=_final())
     asyncio.run(_agent(mock_components, build_agent).arun("hi"))
+    assert planner.aplan.await_args is not None
     assert planner.aplan.await_args.kwargs["generation_options"] == {}
 
 

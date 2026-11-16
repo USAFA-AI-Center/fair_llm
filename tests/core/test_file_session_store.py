@@ -22,6 +22,8 @@ from fairlib.conformance.session_stores import SessionStoreCase
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.file_session_store import FileSessionStore
 from fairlib.core.interfaces.session_store import AbstractSessionStore
+from fairlib.core.message import Message
+from fairlib.core.session_records import Commit
 from tests.core.session_store_children import (
     BATCH,
     appeared,
@@ -203,10 +205,11 @@ async def test_a_writer_killed_mid_write_leaves_the_session_whole_and_a_peer_wai
     )
     assert await store.list_sessions() == ("s1",)
     await store.append("s1", commits("s1", BATCH, 2), expected_position=BATCH)
-    back = await store.read("s1")
-    assert [dict(r.content.metadata)["batch"] for r in back] == [0] * BATCH + [
-        2
-    ] * BATCH
+    batches = []
+    for record in await store.read("s1"):
+        assert isinstance(record, Commit) and isinstance(record.content, Message)
+        batches.append(dict(record.content.metadata)["batch"])
+    assert batches == [0] * BATCH + [2] * BATCH
 
 
 def test_two_processes_racing_one_position_leave_one_whole_batch(

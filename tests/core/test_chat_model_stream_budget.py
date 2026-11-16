@@ -80,11 +80,13 @@ def _reply() -> Tuple[Any, ...]:
 class _Counted(CostBudget):
     """A budget that counts each step it takes on a reservation."""
 
-    def __init__(self, ledger: Optional[Path] = None, **ceilings: float) -> None:
+    def __init__(
+        self, ledger: Optional[Path] = None, *, session_usd_ceiling: float = 0.0
+    ) -> None:
         super().__init__(
+            session_usd_ceiling=session_usd_ceiling,
             pricing=RATES,
             ledger=FileCostLedger(ledger) if ledger is not None else None,
-            **ceilings,
         )
         self.reserves = 0
         self.charges = 0
@@ -1084,10 +1086,12 @@ class TestAStreamItsCallerEnds:
             deadline.reschedule(asyncio.get_running_loop().time())
 
         async def run() -> None:
+            expiring: Optional[asyncio.Task[None]] = None
             with cost_budget_scope(budget), pytest.raises(TimeoutError):
                 async with asyncio.timeout(None) as deadline:
                     expiring = asyncio.create_task(expire(deadline))
                     await _drain(ChatModel(adapter))
+            assert expiring is not None
             await expiring
 
         asyncio.run(asyncio.wait_for(run(), BOUND_SECONDS))

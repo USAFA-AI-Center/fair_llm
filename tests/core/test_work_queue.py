@@ -58,6 +58,13 @@ def _yes(request: InputRequest) -> InputResponse:
     return InputResponse(request.request_id, allowed=True)
 
 
+async def _stored(queue: WorkQueue, job_id: str) -> JobRecord:
+    """The record the queue holds under job_id, which the row knows exists."""
+    record = await queue.get(job_id)
+    assert record is not None
+    return record
+
+
 @pytest.fixture(params=["minimal", "file"])
 def store(request: pytest.FixtureRequest, tmp_path: Path) -> AbstractJobStore:
     """Each driver row runs over the dict partner and over FileJobStore."""
@@ -165,7 +172,7 @@ async def test_a_supplied_job_id_is_kept_and_a_held_one_refused(store):
     assert job.job_id == "job-7"
     with pytest.raises(DuplicateJobError):
         await queue.enqueue({"goal": "b"}, job_id="job-7")
-    assert (await queue.get("job-7")).payload == {"goal": "a"}
+    assert (await _stored(queue, "job-7")).payload == {"goal": "a"}
 
 
 @pytest.mark.asyncio
@@ -202,7 +209,7 @@ async def test_enqueue_holds_a_copy_of_the_payload(store):
     job = await queue.enqueue(payload)
     payload["steps"].append(3)
     assert job.payload == {"goal": "a", "steps": [1, 2]}
-    assert (await queue.get(job.job_id)).payload == {"goal": "a", "steps": [1, 2]}
+    assert (await _stored(queue, job.job_id)).payload == {"goal": "a", "steps": [1, 2]}
 
 
 # Claim
@@ -284,7 +291,7 @@ async def test_a_claim_moves_past_a_job_another_worker_took():
     second = await queue.enqueue({"goal": "b"}, job_id="b")
     claimed = await queue.claim(worker_id=_W1)
     assert claimed is not None and claimed.job_id == second.job_id
-    assert (await queue.get(first.job_id)).worker_id == "thief"
+    assert (await _stored(queue, first.job_id)).worker_id == "thief"
 
 
 class _ListsBackwards(MinimalJobStore):
@@ -470,7 +477,7 @@ async def test_renew_moves_the_lease_on(store, clock):
     job = await _claimed(queue)
     clock.now = CLOCK_START + _LEASE - 1
     await queue.renew(job.job_id, **_lease_of(job))
-    held = await queue.get(job.job_id)
+    held = await _stored(queue, job.job_id)
     assert held.lease_expires_at == clock.now + _LEASE
     assert held.revision == job.revision + 1
     clock.now = CLOCK_START + _LEASE + 1
@@ -518,7 +525,7 @@ async def test_a_settle_that_loses_its_race_to_a_reclaim_is_refused():
     with pytest.raises(LeaseLostError):
         await queue.complete(job.job_id, succeeded=True, **_lease_of(job))
     assert seen.events == []
-    assert (await queue.get(job.job_id)).status is JobStatus.PENDING
+    assert (await _stored(queue, job.job_id)).status is JobStatus.PENDING
 
 
 @pytest.mark.asyncio
@@ -663,7 +670,7 @@ async def test_a_reclaim_with_its_attempts_spent_dead_letters_the_job(store, clo
     clock.now = CLOCK_START + _LEASE + 1
     seen.events.clear()
     assert await queue.claim(worker_id=_W2) is None
-    dead = await queue.get(job.job_id)
+    dead = await _stored(queue, job.job_id)
     assert dead.status is JobStatus.FAILED
     assert dead.last_error == "max_attempts (1) exceeded"
     assert seen.kinds() == ["JobReclaimedEvent", "JobDeadLetterEvent"]
@@ -714,7 +721,7 @@ async def test_the_result_reaches_the_record_and_the_event(store):
     completed = seen.events[-1]
     assert isinstance(completed, JobCompletedEvent)
     assert completed.result == "42" and completed.worker_id == _W1
-    assert (await queue.get(job.job_id)).result == "42"
+    assert (await _stored(queue, job.job_id)).result == "42"
 
 
 @pytest.mark.asyncio
@@ -814,7 +821,7 @@ async def test_a_waiting_job_is_never_claimed_or_reclaimed(store, clock):
     await queue.park(job.job_id, requests=[_ASK], **_lease_of(job))
     clock.now = CLOCK_START + 10 * _LEASE
     assert await queue.claim(worker_id=_W2) is None
-    assert (await queue.get(job.job_id)).status is JobStatus.WAITING
+    assert (await _stored(queue, job.job_id)).status is JobStatus.WAITING
 
 
 @pytest.mark.asyncio
@@ -887,13 +894,15 @@ async def test_a_crashed_resumed_job_is_charged(store, clock):
     await queue.resume(job.job_id, [_yes(_ASK)])
     resumed = await queue.claim(worker_id=_W2)
     assert resumed is not None and resumed.attempt == 1
+    assert resumed.lease_expires_at is not None
     clock.now = resumed.lease_expires_at + 1
     charged = await queue.claim(worker_id=_W1)
     assert charged is not None
     assert charged.attempt == 2 and charged.resumed is False
+    assert charged.lease_expires_at is not None
     clock.now = charged.lease_expires_at + 1
     assert await queue.claim(worker_id=_W1) is None
-    assert (await queue.get(job.job_id)).status is JobStatus.FAILED
+    assert (await _stored(queue, job.job_id)).status is JobStatus.FAILED
 
 
 @pytest.mark.asyncio

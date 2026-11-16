@@ -824,11 +824,11 @@ class _NativePlanner(AbstractPlanner):
     def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
             return Message.assistant(step.text, usage=step.usage)
-        blocks = tuple(
-            ToolCallBlock(a.provider_call_id, a.tool_name, a.tool_input)
-            for a in step.actions
-        )
-        return Message(role="assistant", content=blocks, usage=step.usage)
+        blocks = []
+        for a in step.actions:
+            assert a.provider_call_id is not None
+            blocks.append(ToolCallBlock(a.provider_call_id, a.tool_name, a.tool_input))
+        return Message(role="assistant", content=tuple(blocks), usage=step.usage)
 
     def render_observation(self, tool_name, observation, call_id=None):
         return Message.tool_result(call_id, observation)
@@ -1673,7 +1673,8 @@ def _unanswered_inputs(
             if before[i][3] == histories[i] and not compacted:
                 assert got == expected
                 continue
-            tail = expected[expected.index(users[t]) :] if users[t] else []
+            user = users[t]
+            tail = expected[expected.index(user) :] if user else []
             head = got[: len(got) - len(tail)]
             assert got[len(head) :] == tail
             if users[t] not in noted:

@@ -17,6 +17,7 @@ from fairlib.conformance.partners import (
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ContextContributedEvent, FairlibEvent
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import Message
 from fairlib.core.tool_executor import ToolExecutor
@@ -36,7 +37,7 @@ from fairlib.modules.memory.long_term import (
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
 
 
-def _context(tool: object, taint: Taint = Taint.UNTRUSTED) -> ToolCallContext:
+def _context(tool: AbstractTool, taint: Taint = Taint.UNTRUSTED) -> ToolCallContext:
     return ToolCallContext(
         "run-1", "c1", ManagedWorkspace(None, tool), None, taint, (), None
     )

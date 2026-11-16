@@ -122,7 +122,7 @@ def _report(case: ToolCase):
 
 
 def _case(tool: AbstractTool, **overrides) -> ToolCase:
-    fields = dict(
+    fields: dict[str, Any] = dict(
         make=_fresh(tool),
         example_input=StringInput(input="hello"),
         expected_fragment="echo: hello",
@@ -654,6 +654,7 @@ class _LyingRenderTool(EchoTool):
         self, tool_input: StringInput, context: ToolCallContext
     ) -> ToolOutput:
         result = await super().acall(tool_input, context)
+        assert isinstance(result, TextResult)
         result.result = _LyingStr("not the expected text " * 200)
         return result
 
@@ -1043,7 +1044,7 @@ def test_tool_authored_text_renders_without_control_bytes():
 
 class _SpoofedNotStr:
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return str
 
 
@@ -1219,9 +1220,9 @@ class _WhenInput(BaseModel):
 class _WhenTool(EchoTool):
     input_schema = _WhenInput
 
-    async def acall(
+    async def acall(  # pyright: ignore[reportIncompatibleMethodOverride]
         self, tool_input: _WhenInput, context: ToolCallContext
-    ) -> ToolOutput:  # type: ignore[override]
+    ) -> ToolOutput:
         await asyncio.sleep(0.06)
         if tool_input.text == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
@@ -1240,9 +1241,9 @@ class _SpeedInput(BaseModel):
 class _SpeedTool(EchoTool):
     input_schema = _SpeedInput
 
-    async def acall(
+    async def acall(  # pyright: ignore[reportIncompatibleMethodOverride]
         self, tool_input: _SpeedInput, context: ToolCallContext
-    ) -> ToolOutput:  # type: ignore[override]
+    ) -> ToolOutput:
         await asyncio.sleep(0.06)
         if tool_input.speed is _Speed.FAIL:
             raise ToolInvocationError("asked to fail", tool_name=self.name)
@@ -1435,11 +1436,11 @@ class _BoundedEchoTool(EchoTool):
 
 
 class _BadIsolationTool(EchoTool):
-    isolation = "bounded"
+    isolation = "bounded"  # pyright: ignore[reportAssignmentType]
 
 
 class _BadConstructionTool(EchoTool):
-    def bounded_construction(self):
+    def bounded_construction(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return {"root": object()}
 
 
@@ -1609,7 +1610,7 @@ def _isolated_selftest() -> SelftestTool:
 
 
 def _isolated_case(manager, **overrides) -> ToolCase:
-    fields = dict(
+    fields: dict[str, Any] = dict(
         make=_isolated_selftest,
         example_input=StringInput(input=f"echo:{_ECHOED}"),
         expected_fragment=_ECHOED,
@@ -2331,9 +2332,9 @@ class _WireKeyInput(BaseModel):
 class _WireKeyEchoTool(EchoTool):
     input_schema = _WireKeyInput
 
-    async def acall(
+    async def acall(  # pyright: ignore[reportIncompatibleMethodOverride]
         self, tool_input: _WireKeyInput, context: ToolCallContext
-    ) -> ToolOutput:  # type: ignore[override]
+    ) -> ToolOutput:
         await asyncio.sleep(0.06)
         if tool_input.query == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
@@ -2345,8 +2346,8 @@ def test_the_backstop_sends_the_sample_under_its_wire_keys():
     report = _report(
         _case(
             _WireKeyEchoTool(),
-            example_input=_WireKeyInput(q="hello"),
-            failing_input=_WireKeyInput(q="fail"),
+            example_input=_WireKeyInput.model_validate({"q": "hello"}),
+            failing_input=_WireKeyInput.model_validate({"q": "fail"}),
         )
     )
     assert _status(report, "observation_backstop") is CheckStatus.PASSED, (
@@ -2498,7 +2499,7 @@ def test_a_malformed_path_grants_declaration_fails_the_check(tmp_path):
 
     def failure(value: object) -> str:
         tool = _IsolatedEchoTool()
-        tool.path_grants = value
+        tool.path_grants = value  # pyright: ignore[reportAttributeAccessIssue]
         report = _report(_case(tool))
         assert _status(report, "path_grants_well_formed") is CheckStatus.FAILED
         return _detail(report, "path_grants_well_formed")
@@ -2576,7 +2577,9 @@ def test_the_name_check_states_the_registrys_reason(name, fragment):
     report = _report(_case(_NamedEcho(name)))
     assert _status(report, "name") is CheckStatus.FAILED
     assert fragment in _detail(report, "name")
-    assert tool_name_refusal(name) in _detail(report, "name")
+    refusal = tool_name_refusal(name)
+    assert refusal is not None
+    assert refusal in _detail(report, "name")
 
 
 @pytest.mark.parametrize(
@@ -3174,7 +3177,7 @@ def test_a_driver_emitting_nothing_fails_the_event_row_alone(monkeypatch, route)
 class _HandsOutItsBackend(SecurityManager):
     """A manager that gives a call its backend in place of a driver."""
 
-    def workspace_for(self, tool, *, tool_name=None, events=None):
+    def workspace_for(self, tool, *, tool_name=None, events=None):  # pyright: ignore[reportIncompatibleMethodOverride]
         return self.workspace
 
 
@@ -3201,7 +3204,9 @@ def test_an_executor_building_another_driver_fails_the_context_row_alone(
 
 def _event_row_alone(case: ToolCase, seconds: float):
     row = next(check for check in SUITE.checks if check.name == _EVENT_ROW)
-    return asyncio.run(asyncio.wait_for(row.run(case, case.make()), seconds))
+    tool = case.make()
+    assert isinstance(tool, AbstractTool)
+    return asyncio.run(asyncio.wait_for(row.run(case, tool), seconds))
 
 
 def test_a_workspace_whose_exec_is_already_shadowed_is_not_observed_and_kept():
@@ -3259,7 +3264,9 @@ def test_the_watch_on_the_workspace_ends_when_the_row_is_cancelled():
     row = next(check for check in SUITE.checks if check.name == _EVENT_ROW)
 
     async def cancelled_mid_run() -> bool:
-        task = asyncio.ensure_future(row.run(case, case.make()))
+        tool = case.make()
+        assert isinstance(tool, AbstractTool)
+        task = asyncio.ensure_future(row.run(case, tool))
         for _ in range(1200):
             if started:
                 break
@@ -3374,7 +3381,9 @@ def test_runs_others_start_on_a_shared_workspace_are_not_counted():
         seen.append(counted)
         foreign = asyncio.ensure_future(foreign_runs(stop, counted))
         try:
-            return await row.run(case, case.make())
+            tool = case.make()
+            assert isinstance(tool, AbstractTool)
+            return await row.run(case, tool)
         finally:
             stop.set()
             await asyncio.wait_for(foreign, 30)
@@ -3568,7 +3577,7 @@ def test_the_pause_rows_close_the_table_and_pass_for_a_conforming_tool():
 
 
 class _KeepsBytes(EchoTool):
-    async def run_state(self):
+    async def run_state(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return b"not json"
 
 
@@ -3578,7 +3587,7 @@ class _SyncRunState(EchoTool):
 
 
 class _RestoreAnswers(EchoTool):
-    async def restore_run_state(self, state):
+    async def restore_run_state(self, state):  # pyright: ignore[reportIncompatibleMethodOverride]
         return "restored"
 
 
@@ -3591,7 +3600,7 @@ class _ForgetsOnRestore(EchoTool):
     async def on_run_start(self, context) -> None:
         self.count = 1
 
-    async def run_state(self):
+    async def run_state(self) -> JsonValue:
         return {"count": self.count}
 
     async def restore_run_state(self, state) -> None:

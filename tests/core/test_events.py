@@ -7,6 +7,7 @@ subscription API.
 """
 
 import dataclasses
+from typing import Literal
 
 import pytest
 
@@ -19,12 +20,17 @@ from fairlib.core.events import (
 )
 from fairlib.core.message import (
     Message,
+    Role,
     TextBlock,
 )
 from fairlib.core.types import SideEffect
 
 
-def _msg(role="user", content="x", importance="normal"):
+def _msg(
+    role: Role = "user",
+    content: str = "x",
+    importance: Literal["pinned", "normal"] = "normal",
+) -> Message:
     return Message(role=role, content=(TextBlock(content),), importance=importance)
 
 
@@ -249,7 +255,7 @@ class TestToolCallEventStepAndCallIndex:
         from fairlib.core.events import ToolCallPreEvent
 
         with pytest.raises(TypeError):
-            ToolCallPreEvent(
+            ToolCallPreEvent(  # pyright: ignore[reportCallIssue]
                 run_id="run-0", call_id="call-0", step=0, tool_name="t", tool_input="x"
             )
 
@@ -257,7 +263,7 @@ class TestToolCallEventStepAndCallIndex:
         from fairlib.core.events import ToolCallPostEvent
 
         with pytest.raises(TypeError):
-            ToolCallPostEvent(
+            ToolCallPostEvent(  # pyright: ignore[reportCallIssue]
                 run_id="run-0",
                 call_id="call-0",
                 step=0,
@@ -327,18 +333,16 @@ class TestModelInvocationEventConstruction:
         assert event.outcome is ModelInvocationOutcome.FAILED
         assert event.error_type == "DegradedResponse"
         assert event.usage is None
-        assert (
-            ModelInvocationEvent(
-                model_name="m",
-                provider="p",
-                duration_ms=0.0,
-                outcome=ModelInvocationOutcome.COMPLETED,
-                request_digest="00" * 16,
-                message_count=1,
-                usage=Usage(prompt_tokens=1),
-            ).usage.prompt_tokens
-            == 1
-        )
+        usage = ModelInvocationEvent(
+            model_name="m",
+            provider="p",
+            duration_ms=0.0,
+            outcome=ModelInvocationOutcome.COMPLETED,
+            request_digest="00" * 16,
+            message_count=1,
+            usage=Usage(prompt_tokens=1),
+        ).usage
+        assert usage is not None and usage.prompt_tokens == 1
 
 
 class TestModelInvocationEventImmutability:
@@ -354,7 +358,7 @@ class TestModelInvocationEventImmutability:
             message_count=1,
         )
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.model_name = "TAMPERED"
+            event.model_name = "TAMPERED"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestModelInvocationEventPublicAPI:
@@ -396,7 +400,7 @@ class TestBoundedRunEvent:
         assert isinstance(event, FairlibEvent)
         assert dataclasses.is_dataclass(BoundedRunEvent)
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.entry_point = "TAMPERED"
+            event.entry_point = "TAMPERED"  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_outcome_is_a_nested_plain_enum(self):
         import enum
@@ -495,14 +499,14 @@ class TestBoundedRunEventToolName:
         from fairlib.core.events import BoundedRunEvent
         from fairlib.core.sandbox import ComputeBounds, IsolationLevel
 
-        fields = dict(
-            entry_point="pkg.mod:fn",
-            required=IsolationLevel.BOUNDED,
-            achieved=IsolationLevel.BOUNDED,
-            bounds=ComputeBounds(),
-            outcome=BoundedRunEvent.Outcome.COMPLETED,
-            duration_seconds=0.1,
-        )
+        fields = {
+            "entry_point": "pkg.mod:fn",
+            "required": IsolationLevel.BOUNDED,
+            "achieved": IsolationLevel.BOUNDED,
+            "bounds": ComputeBounds(),
+            "outcome": BoundedRunEvent.Outcome.COMPLETED,
+            "duration_seconds": 0.1,
+        }
         fields.update(overrides)
         return BoundedRunEvent(**fields)
 
@@ -746,16 +750,16 @@ class TestToolCallPostEventOutput:
     def _post(self, **overrides):
         from fairlib.core.events import ToolCallPostEvent
 
-        fields = dict(
-            run_id="run-0",
-            call_id="call-0",
-            step=0,
-            tool_name="t",
-            tool_input="x",
-            succeeded=True,
-            observation="obs",
-            call_index=0,
-        )
+        fields = {
+            "run_id": "run-0",
+            "call_id": "call-0",
+            "step": 0,
+            "tool_name": "t",
+            "tool_input": "x",
+            "succeeded": True,
+            "observation": "obs",
+            "call_index": 0,
+        }
         fields.update(overrides)
         return ToolCallPostEvent(**fields)
 

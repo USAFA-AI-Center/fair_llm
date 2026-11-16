@@ -64,6 +64,7 @@ class TestOpenAI:
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
         reply = asyncio.run(adapter.ainvoke(_MESSAGES))
+        assert reply.usage is not None
         assert reply.usage.prompt_tokens == 5
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert len(seen) == 1
@@ -76,6 +77,7 @@ class TestOpenAI:
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
         reply = asyncio.run(adapter.ainvoke(_MESSAGES))
+        assert reply.usage is not None
         assert reply.usage.completion_tokens == 2
         assert len(seen) == 1
         assert seen[0].outcome is ModelInvocationOutcome.COMPLETED
@@ -116,6 +118,7 @@ class TestAnthropic:
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
         reply = asyncio.run(adapter.ainvoke(_MESSAGES))
+        assert reply.usage is not None
         assert reply.usage.prompt_tokens == 7
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert reply.usage.raw_done_reason == "max_tokens"
@@ -127,6 +130,7 @@ class TestAnthropic:
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
         reply = asyncio.run(adapter.ainvoke(_MESSAGES))
+        assert reply.usage is not None
         assert reply.usage.completion_tokens == 3
         assert len(seen) == 1
 
@@ -171,6 +175,7 @@ class TestGemini:
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
         reply = asyncio.run(adapter.ainvoke(_MESSAGES))
+        assert reply.usage is not None
         assert reply.usage.prompt_tokens == 7
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert reply.usage.raw_done_reason == "MAX_TOKENS"
@@ -183,6 +188,7 @@ class TestGemini:
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
         reply = asyncio.run(adapter.ainvoke(_MESSAGES))
+        assert reply.usage is not None
         assert reply.usage.completion_tokens == 3
         assert len(seen) == 1
         assert seen[0].outcome is ModelInvocationOutcome.COMPLETED
@@ -249,6 +255,7 @@ class TestHuggingFace:
             model = ChatModel(adapter)
             model.bind_event_bus(bus)
             reply = asyncio.run(asyncio.wait_for(model.ainvoke(_MESSAGES), 30))
+        assert reply.usage is not None
         assert reply.usage.prompt_tokens == 3
         assert reply.usage.completion_tokens == 2
         assert reply.usage.done_reason is DoneReason.STOP
@@ -260,6 +267,7 @@ class TestHuggingFace:
         with _hf_adapter() as adapter:
             model = ChatModel(adapter, options={"max_tokens": 2})
             reply = asyncio.run(asyncio.wait_for(model.ainvoke(_MESSAGES), 30))
+        assert reply.usage is not None
         assert reply.usage.done_reason is DoneReason.LENGTH
 
     def test_the_async_wrapper_emits_one_event_not_two(self):
@@ -268,6 +276,7 @@ class TestHuggingFace:
             model = ChatModel(adapter)
             model.bind_event_bus(bus)
             reply = asyncio.run(asyncio.wait_for(model.ainvoke(_MESSAGES), 30))
+        assert reply.usage is not None
         assert reply.usage.prompt_tokens == 3
         assert len(seen) == 1
 
@@ -311,6 +320,7 @@ class TestLoadBalancer:
             bus, seen = _bus()
             adapter.bind_event_bus(bus)
             reply = asyncio.run(adapter.ainvoke(_MESSAGES))
+        assert reply.usage is not None
         assert reply.usage.prompt_tokens == 4
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert len(seen) == 1
@@ -324,6 +334,7 @@ class TestLoadBalancer:
             assert len(seen) == 1
             chunks = collected(adapter.astream(_MESSAGES))
             assert len(seen) == 2
+            assert chunks[-1].usage is not None
             assert chunks[-1].usage.completion_tokens == 1
             assert seen[1].usage == chunks[-1].usage
 
@@ -375,6 +386,7 @@ class TestOllama:
         bus, seen = _bus()
         adapter.bind_event_bus(bus)
         reply = asyncio.run(adapter.ainvoke(_MESSAGES))
+        assert reply.usage is not None
         assert reply.usage.prompt_tokens == 9
         assert len(seen) == 1
         assert seen[0].usage == reply.usage
@@ -402,6 +414,7 @@ class TestOllama:
         chunks = asyncio.run(_collect())
         assert [c.text for c in chunks] == ["rea", "dy.", ""]
         assert chunks[0].usage is None
+        assert chunks[-1].usage is not None
         assert chunks[-1].usage.done_reason is DoneReason.LENGTH
         assert chunks[-1].usage.total_duration_ms == 5.0
 
@@ -414,6 +427,7 @@ class TestOllama:
         chunks = asyncio.run(_collect())
         assert [c.text for c in chunks] == ["ready.", ""]
         assert chunks[0].usage is None
+        assert chunks[-1].usage is not None
         assert chunks[-1].usage.prompt_tokens is None
         assert chunks[-1].usage.completion_tokens is None
 

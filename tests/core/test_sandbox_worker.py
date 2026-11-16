@@ -2215,6 +2215,7 @@ class TestAnImportErrorForARefusedMapping:
     ):
         module = self._module_raising(tmp_path, monkeypatch, _THE_LOADERS_ERROR)
         reply = protocol.resolve_entry_point(module, "f", f"{module}:f", True, 0)
+        assert isinstance(reply, protocol.Reply)
         assert reply.status == protocol.STATUS_MEMORY
         assert reply.text == protocol._MEMORY_TEXT
 
@@ -2223,6 +2224,7 @@ class TestAnImportErrorForARefusedMapping:
     ):
         module = self._module_raising(tmp_path, monkeypatch, _THE_LOADERS_ERROR)
         reply = protocol.resolve_entry_point(module, "f", f"{module}:f", False, 0)
+        assert isinstance(reply, protocol.Reply)
         assert reply.status == protocol.STATUS_NOT_IMPORTABLE
         assert "failed to map segment" in reply.text
 
@@ -2246,6 +2248,7 @@ class TestAnImportErrorForARefusedMapping:
     ):
         module = self._module_raising(tmp_path, monkeypatch, raised)
         reply = protocol.resolve_entry_point(module, "f", f"{module}:f", True, 0)
+        assert isinstance(reply, protocol.Reply)
         assert reply.status == protocol.STATUS_NOT_IMPORTABLE
 
     def test_a_subclass_of_import_error_never_counts(self, tmp_path, monkeypatch):
@@ -2256,6 +2259,7 @@ class TestAnImportErrorForARefusedMapping:
             f"path={_EXTENSION!r})",
         )
         reply = protocol.resolve_entry_point(module, "f", f"{module}:f", True, 0)
+        assert isinstance(reply, protocol.Reply)
         assert reply.status == protocol.STATUS_NOT_IMPORTABLE
 
     def test_raised_by_the_entry_point_it_is_the_memory_status_under_a_bound_only(
@@ -2311,6 +2315,7 @@ class TestAnImportErrorForARefusedMapping:
             tmp_path, monkeypatch, f"ImportError({words!r}, path={_EXTENSION!r})"
         )
         reply = protocol.resolve_entry_point(module, "f", f"{module}:f", True, 0)
+        assert isinstance(reply, protocol.Reply)
         assert reply.status == protocol.STATUS_MEMORY
 
 

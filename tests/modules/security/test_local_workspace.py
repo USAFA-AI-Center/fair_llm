@@ -243,7 +243,7 @@ class TestTheContract:
         declared = Isolation(levels=levels, fairlib_inside=False)
 
         class WithAttribute(AbstractWorkspace):
-            isolation = declared
+            isolation = declared  # pyright: ignore[reportIncompatibleMethodOverride, reportAssignmentType]
 
             async def exec(
                 self, command, *, cwd, stdin, limits, required, confinement, label
@@ -266,10 +266,10 @@ class TestTheContract:
 
     def test_a_backend_with_no_exec_cannot_be_built(self):
         class NoExec(AbstractWorkspace):
-            isolation = Isolation(levels=frozenset(), fairlib_inside=False)
+            isolation = Isolation(levels=frozenset(), fairlib_inside=False)  # pyright: ignore[reportIncompatibleMethodOverride, reportAssignmentType]
 
         with pytest.raises(TypeError):
-            NoExec()
+            NoExec()  # pyright: ignore[reportAbstractUsage]
 
     def test_a_backend_with_no_isolation_cannot_be_built(self):
         class NoIsolation(AbstractWorkspace):
@@ -279,14 +279,14 @@ class TestTheContract:
                 raise NotImplementedError
 
         with pytest.raises(TypeError, match="isolation"):
-            NoIsolation()
+            NoIsolation()  # pyright: ignore[reportAbstractUsage]
 
     def test_a_backend_with_neither_cannot_be_built(self):
         class Neither(AbstractWorkspace):
             pass
 
         with pytest.raises(TypeError, match="exec.*isolation|isolation.*exec"):
-            Neither()
+            Neither()  # pyright: ignore[reportAbstractUsage]
 
     def test_the_docstring_says_a_backend_that_lies_cannot_be_caught(self):
         text = " ".join((AbstractWorkspace.__doc__ or "").split())
@@ -1500,7 +1500,11 @@ class TestALevelNotReached:
 
     def test_a_level_that_is_no_level_is_refused(self, workspace):
         with pytest.raises(ConfigurationError, match="IsolationLevel"):
-            _run(workspace, ["sh", "-c", "true"], required="isolated")
+            _run(
+                workspace,
+                ["sh", "-c", "true"],
+                required="isolated",  # pyright: ignore[reportArgumentType]
+            )
 
     def test_an_exec_inside_a_bounded_child_is_refused(self, workspace, real_tmp):
         marker = real_tmp / "ran"
@@ -1616,11 +1620,19 @@ class TestAnArgumentOfTheWrongType:
 
     def test_limits_are_compute_bounds(self, workspace):
         with pytest.raises(ConfigurationError, match="ComputeBounds"):
-            _run(workspace, ["sh", "-c", "true"], limits={"wall_seconds": 3})
+            _run(
+                workspace,
+                ["sh", "-c", "true"],
+                limits={"wall_seconds": 3},  # pyright: ignore[reportArgumentType]
+            )
 
     def test_confinement_is_an_exec_confinement(self, workspace):
         with pytest.raises(ConfigurationError, match="ExecConfinement"):
-            _run(workspace, ["sh", "-c", "true"], confinement_value={"programs": ()})
+            _run(
+                workspace,
+                ["sh", "-c", "true"],
+                confinement_value={"programs": ()},  # pyright: ignore[reportArgumentType]
+            )
 
 
 @isolation_supported

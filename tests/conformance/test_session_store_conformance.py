@@ -28,7 +28,8 @@ from fairlib.conformance.partners import MinimalSessionStore
 from fairlib.conformance.session_stores import SUITE
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.limits import exact_int
-from fairlib.core.session_records import Pending, record_from_dict
+from fairlib.core.message import Message
+from fairlib.core.session_records import Commit, Pending, Status, record_from_dict
 
 # The longest a whole suite run may take; a call under test has its own bound.
 _RUN_BOUND_S = 240.0
@@ -284,7 +285,7 @@ class _ReadsPastTheStart(MinimalSessionStore):
 
 
 class _ReadsNoneForUnknown(MinimalSessionStore):
-    async def read(self, session_id, *, start=0):
+    async def read(self, session_id, *, start=0):  # pyright: ignore[reportIncompatibleMethodOverride]
         if session_id not in self._held:
             return None
         return await super().read(session_id, start=start)
@@ -429,9 +430,13 @@ class _ListsUnsorted(MinimalSessionStore):
         return tuple(reversed(await super().list_sessions()))
 
 
-def _is_user(record):
-    """Whether record is a user Commit, the only kind the search row writes."""
-    return type(record).__name__ == "Commit" and record.kind == "user"
+def _user_texts(records) -> list[str]:
+    """The texts of the user Commits in records, the only kind the search row writes."""
+    return [
+        r.content.text
+        for r in records
+        if isinstance(r, Commit) and r.kind == "user" and isinstance(r.content, Message)
+    ]
 
 
 class _SearchIsCaseSensitive(MinimalSessionStore):
@@ -441,11 +446,9 @@ class _SearchIsCaseSensitive(MinimalSessionStore):
         kept = []
         for session_id in found:
             records = await super().read(session_id)
-            texts = [r.content.text for r in records if _is_user(r)]
+            texts = _user_texts(records)
             texts += [
-                json.dumps(dict(r.metadata))
-                for r in records
-                if type(r).__name__ == "Status"
+                json.dumps(dict(r.metadata)) for r in records if isinstance(r, Status)
             ]
             if any(query in text for text in texts):
                 kept.append(session_id)
@@ -459,9 +462,7 @@ class _SearchIgnoresStatus(MinimalSessionStore):
         kept = []
         for session_id in found:
             records = await super().read(session_id)
-            if any(
-                query.lower() in r.content.text.lower() for r in records if _is_user(r)
-            ):
+            if any(query.lower() in text.lower() for text in _user_texts(records)):
                 kept.append(session_id)
         return tuple(kept[:limit])
 

@@ -91,7 +91,7 @@ class _TrackedWorker(AbstractAgent):
         self.delay = delay
         self.in_flight_at_start = None
 
-    async def arun(self, user_input):
+    async def arun(self, user_input, *, resume=False):
         self.in_flight_at_start = self.tracker["now"]
         self.tracker["now"] += 1
         self.tracker["max"] = max(self.tracker["max"], self.tracker["now"])
@@ -103,7 +103,7 @@ class _TrackedWorker(AbstractAgent):
 
 
 class _FailingWorker(AbstractAgent):
-    async def arun(self, user_input):
+    async def arun(self, user_input, *, resume=False):
         raise ConfigurationError("worker exploded")
 
 
@@ -363,7 +363,7 @@ def test_helper_owned_kwargs_rejected_with_typed_error():
     # TypeError from an internal frame.
     llm = ChatModel(ScriptedAdapter([]))
     with pytest.raises(ConfigurationError, match="AbstractPlanner"):
-        build_worker_manager(llm, [_ro_tool("alpha")], planner=object())
+        build_worker_manager(llm, [_ro_tool("alpha")], planner=object())  # pyright: ignore[reportArgumentType]
     with pytest.raises(ConfigurationError, match="tool_executor"):
         build_worker_manager(llm, [_ro_tool("alpha")], tool_executor=object())
 
@@ -484,7 +484,8 @@ class _CustomWorker(AbstractAgent):
     def __init__(self, llm, events):
         self.llm, self.events = llm, events
 
-    async def arun(self, user_input):
+    async def arun(self, user_input, *, resume=False):
+        assert self.llm is not None
         return (
             await self.llm.ainvoke([Message.user(f"ROLE-custom {user_input}")])
         ).text

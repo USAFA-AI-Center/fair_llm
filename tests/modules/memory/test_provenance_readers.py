@@ -68,5 +68,6 @@ async def test_the_summary_exchange_is_stamped_and_the_event_holds_its_body():
     held = [m for m in event.messages if m.provenance is Provenance.SUMMARY]
     assert held and all(m in summary for m in held)
     assert any("short summary" in m.text for m in held)
-    assert current_request_index(history) is not None
-    assert history[current_request_index(history)].text == "u4"
+    index = current_request_index(history)
+    assert index is not None
+    assert history[index].text == "u4"

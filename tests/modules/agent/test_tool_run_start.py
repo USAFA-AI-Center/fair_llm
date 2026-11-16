@@ -12,6 +12,7 @@ from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.events import LoopGuardTrippedEvent
+from fairlib.core.interfaces.memory import AbstractRetriever
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Message
 from fairlib.core.model_events import ModelRequest
@@ -87,7 +88,7 @@ def _agent(model, *tools: AbstractTool) -> SimpleAgent:
 
 
 def test_two_runs_on_one_rag_tool_each_start_at_s1():
-    class _Retriever:
+    class _Retriever(AbstractRetriever):
         async def aretrieve(self, query: str, top_k: int = 2, **kwargs):
             return [Document(page_content=f"passage about {query}")]
 
@@ -111,7 +112,7 @@ def test_two_runs_on_one_rag_tool_each_start_at_s1():
 
 
 def test_the_same_search_repeated_in_a_run_trips_the_loop_guard_and_the_model_reads_the_note():
-    class _Retriever:
+    class _Retriever(AbstractRetriever):
         async def aretrieve(self, query: str, top_k: int = 2, **kwargs):
             return [Document("snow falls"), Document("ice melts")]
 
@@ -196,6 +197,7 @@ def test_a_tool_whose_run_start_raises_fails_the_run_before_the_first_model_call
         with pytest.raises(expected) as caught:
             asyncio.run(agent.arun("go"))
         if expected is ToolInvocationError:
+            assert isinstance(caught.value, ToolInvocationError)
             assert caught.value.tool_name == "failing"
             assert "state store unreachable" in str(caught.value)
         else:

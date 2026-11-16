@@ -10,7 +10,7 @@ terminal outcome.
 """
 
 import asyncio
-from typing import Any, AsyncGenerator, List, Optional
+from typing import Any, AsyncGenerator, List, Optional, Sequence, Union
 
 import pytest
 
@@ -48,7 +48,7 @@ KV_COMPLETION = (
 
 def stream_stub(
     *,
-    scripts: Optional[List[List[object]]] = None,
+    scripts: Optional[Sequence[Sequence[Union[str, Exception]]]] = None,
     astream_error: Optional[Exception] = None,
     response_text: str = KV_COMPLETION,
     hang_after_first: bool = False,
@@ -90,7 +90,12 @@ def stream_stub_model(**script: Any) -> ChatModel:
     return ChatModel(stream_stub(**script))
 
 
-def make_planner(llm, *, stream=True, bus=None):
+def make_planner(
+    llm: ChatModel,
+    *,
+    stream: Optional[bool] = True,
+    bus: Optional[AgentEventBus] = None,
+) -> ReActPlanner:
     planner = ReActPlanner(
         llm, ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE, stream=stream
     )
@@ -176,6 +181,7 @@ async def test_stream_accumulates_and_parses_identically():
     )
 
     assert isinstance(streamed, FinalAnswer)
+    assert isinstance(baseline, FinalAnswer)
     assert streamed.text == baseline.text
     assert adapter.streamed.count(True) == 1
     assert adapter.streamed.count(False) == 0

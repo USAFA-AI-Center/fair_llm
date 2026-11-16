@@ -7,6 +7,7 @@ import pytest
 
 import fairlib.modules.memory.vector_inmemory as vector_inmemory_module
 from fairlib.conformance.partners import MinimalEmbedder
+from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.types import Document
 from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
@@ -17,12 +18,12 @@ def _docs(*texts):
     return [Document(page_content=t) for t in texts]
 
 
-class _FakeEmbedder:
-    async def aembed_documents(self, documents):
+class _FakeEmbedder(AbstractEmbedder):
+    async def aembed_documents(self, texts):
         # embeddings: [[0.0], [1.0], ...]
-        return [[float(i)] for i, _ in enumerate(documents)]
+        return [[float(i)] for i, _ in enumerate(texts)]
 
-    async def aembed_query(self, query):
+    async def aembed_query(self, text):
         return [99.0]
 
 
@@ -98,9 +99,9 @@ def test_inmemory_search_that_matches_nothing_costs_no_embedding():
     class _CountsQueries(_FakeEmbedder):
         queries = 0
 
-        async def aembed_query(self, query):
+        async def aembed_query(self, text):
             type(self).queries += 1
-            return await super().aembed_query(query)
+            return await super().aembed_query(text)
 
     store = InMemoryVectorStore(_CountsQueries())
 

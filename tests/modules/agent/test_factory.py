@@ -19,6 +19,9 @@ from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.modules.agent.factory import AgentFactory, load_agent, load_multi_agent
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.agent.worker_tool import WorkerAgentTool
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 
 def _build_tool_registry(agent_spec: dict):
@@ -65,6 +68,7 @@ async def test_load_agent_partial_config_replaces_not_merges(tmp_path) -> None:
 
     agent = await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
+    assert isinstance(agent.planner, ReActPlanner)
     builder = agent.planner.prompt_builder
     assert builder.role_definition is None
     assert len(builder.format_instructions) == 1  # the configured content did land
@@ -86,7 +90,10 @@ async def test_load_agent_full_config_applies_role(tmp_path) -> None:
 
     agent = await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
-    assert agent.planner.prompt_builder.role_definition.text == "Configured role."
+    assert isinstance(agent.planner, ReActPlanner)
+    role = agent.planner.prompt_builder.role_definition
+    assert role is not None
+    assert role.text == "Configured role."
     assert agent.role_description == "Configured role."
 
 
@@ -107,6 +114,7 @@ async def test_a_role_change_after_a_load_reaches_role_description(tmp_path) -> 
     )
     agent = await load_agent(str(config), ChatModel(ScriptedAdapter([])))
 
+    assert isinstance(agent.planner, ReActPlanner)
     agent.planner.prompt_builder.role_definition = RoleDefinition("Changed role.")
 
     assert agent.role_description == "Changed role."
@@ -138,6 +146,7 @@ async def test_a_manager_role_change_after_a_load_reaches_role_description(
     manager = await load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
     assert manager.role_description == "Coordinates the team."
 
+    assert isinstance(manager.planner, ReActPlanner)
     manager.planner.prompt_builder.role_definition = RoleDefinition("Leads.")
 
     assert manager.role_description == "Leads."
@@ -169,8 +178,14 @@ async def test_load_multi_agent_partial_worker_prompts_replace(tmp_path) -> None
     manager = await load_multi_agent(str(config), ChatModel(ScriptedAdapter([])))
 
     # The orchestrator is a plain SimpleAgent whose tools wrap the workers.
-    researcher_tool = manager.planner.tool_registry.get_by_name("Researcher")
-    worker_builder = researcher_tool.worker.planner.prompt_builder
+    registry = manager.planner.tool_registry
+    assert registry is not None
+    researcher_tool = registry.get_by_name("Researcher")
+    assert isinstance(researcher_tool, WorkerAgentTool)
+    worker = researcher_tool.worker
+    assert isinstance(worker, SimpleAgent)
+    assert isinstance(worker.planner, ReActPlanner)
+    worker_builder = worker.planner.prompt_builder
     assert worker_builder.role_definition is None
     assert [fi.text for fi in worker_builder.format_instructions] == ["Answer tersely."]
     assert manager.role_description == "Coordinates the team."
@@ -238,8 +253,6 @@ async def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) 
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.agent.factory import load_prompts_into_agent
-    from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.planning.react_planner import ReActPlanner
 
     registry = ToolRegistry()
     llm = ChatModel(ScriptedAdapter([]))
@@ -250,7 +263,7 @@ async def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) 
         tool_executor=ToolExecutor(registry),
     )
     history = [Message.user("hi")]
-    planner._prepare_and_build_messages(history, "go")  # primes the cache
+    planner._prepare_and_build_messages(history, Message.user("go"))  # primes the cache
 
     config = tmp_path / "prompts.json"
     config.write_text(
@@ -264,7 +277,7 @@ async def test_load_prompts_into_agent_reaches_model_after_first_plan(tmp_path) 
     )
     await load_prompts_into_agent(str(config), agent)
 
-    prompt = planner._prepare_and_build_messages(history, "go")[0].text
+    prompt = planner._prepare_and_build_messages(history, Message.user("go"))[0].text
     assert "Hot-reloaded optimizer role." in prompt
 
 
@@ -381,7 +394,7 @@ def test_a_removed_planner_name_is_refused_naming_the_supported_values(name) -> 
 async def test_a_document_with_no_planner_record_builds_the_default_planner(
     tmp_path,
 ) -> None:
-    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
+    from fairlib.modules.planning.react_planner import ReplyFormat
 
     config = tmp_path / "agent.json"
     config.write_text(
@@ -482,8 +495,6 @@ def test_the_default_tool_map_is_every_exported_tool_that_builds_with_no_argumen
 def _worker(tool):
     from fairlib.core.tool_executor import ToolExecutor
     from fairlib.core.tool_registry import ToolRegistry
-    from fairlib.modules.agent.simple_agent import SimpleAgent
-    from fairlib.modules.planning.react_planner import ReActPlanner
 
     llm = ChatModel(ScriptedAdapter([]))
     registry = ToolRegistry()
@@ -507,7 +518,6 @@ async def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
     )
     from fairlib.modules.agent.factory import save_multi_agent_config
     from fairlib.modules.agent.worker_manager import build_worker_manager
-    from fairlib.modules.agent.worker_tool import WorkerAgentTool
 
     manager = build_worker_manager(
         ChatModel(ScriptedAdapter([])),
@@ -528,8 +538,15 @@ async def test_a_saved_calculator_and_calculus_team_loads_with_the_default_map(
     team = await load_multi_agent(str(path), ChatModel(ScriptedAdapter([])))
 
     registry = team.planner.tool_registry
-    calculator = registry.get_by_name("Calculator").worker
-    calculus = registry.get_by_name("Calculus").worker
+    assert registry is not None
+    calculator_tool = registry.get_by_name("Calculator")
+    calculus_tool = registry.get_by_name("Calculus")
+    assert isinstance(calculator_tool, WorkerAgentTool)
+    assert isinstance(calculus_tool, WorkerAgentTool)
+    calculator = calculator_tool.worker
+    calculus = calculus_tool.worker
+    assert calculator.tool_executor is not None
+    assert calculus.tool_executor is not None
     assert [
         type(t) for t in calculator.tool_executor.tool_registry.get_all_tools().values()
     ] == [SimpleCalculatorTool]

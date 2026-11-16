@@ -11,15 +11,15 @@ import pytest
 
 import fairlib.modules.memory.retriever_rerank as rr_mod
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.memory import AbstractRetriever
+from fairlib.core.types import Document
 
 
-class _Doc:
-    def __init__(self, page_content, metadata=None):
-        self.page_content = page_content
-        self.metadata = metadata or {}
+class _Doc(Document):
+    """The document type the reranker builds while the test patches it in."""
 
 
-class _FakeBaseRetriever:
+class _FakeBaseRetriever(AbstractRetriever):
     supports_metadata_filter = True
 
     def __init__(self, docs=None):
@@ -167,10 +167,16 @@ def test_construction_refuses_a_rerank_k_that_is_not_an_int_and_a_scorer_without
     for refused in ("20", True, 2.0):
         with pytest.raises(ConfigurationError, match="rerank_k"):
             rr_mod.CrossEncoderRerankingRetriever(
-                base, _FakeCrossEncoder([]), rerank_k=refused
+                base,
+                _FakeCrossEncoder([]),
+                rerank_k=refused,  # pyright: ignore[reportArgumentType]
             )
     with pytest.raises(ConfigurationError, match="predict"):
-        rr_mod.CrossEncoderRerankingRetriever(base, object(), rerank_k=5)
+        rr_mod.CrossEncoderRerankingRetriever(
+            base,
+            object(),  # pyright: ignore[reportArgumentType]
+            rerank_k=5,
+        )
 
 
 def test_construction_refuses_a_rerank_k_below_one(monkeypatch):

@@ -22,7 +22,7 @@ from fairlib.core.session_records import Commit, Compaction, Range
 from fairlib.modules.memory.compactors import SummarizingCompactor, WindowCompactor
 from tests.core.compacting_log import summarizing_log
 from tests.core.log_view import TEXT, observation_of, step_of
-from tests.fake_adapter import FakeAdapter
+from tests.fake_adapter import FakeAdapter, Reply
 
 
 def _user(text: str, importance: str = "normal") -> Commit:
@@ -163,7 +163,7 @@ def _pinned_step(action: str, result: str) -> Tuple[Message, ...]:
     )
 
 
-def _summarizer(*replies: object) -> ChatModel:
+def _summarizer(*replies: Reply) -> ChatModel:
     return ChatModel(FakeAdapter(list(replies) or ["the summary"]))
 
 
@@ -246,9 +246,9 @@ class TestTheSummarizingCompactor:
             await compactor.compact(TranscriptView(log, TEXT))
         assert await log.compact(compactor, TranscriptView(log, TEXT)) is None
         assert _texts(log) == before
-        assert [(type(e), e.error_type) for e in events] == [
-            (CompactionFailedEvent, "DegradedResponse")
-        ]
+        (failed,) = events
+        assert type(failed) is CompactionFailedEvent
+        assert failed.error_type == "DegradedResponse"
 
     @pytest.mark.asyncio
     async def test_bind_event_bus_routes_its_model_calls_and_none_detaches(self):

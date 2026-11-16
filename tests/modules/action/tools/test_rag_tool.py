@@ -423,7 +423,7 @@ class TestACustomGrounder:
 
     def test_a_grounder_that_is_not_callable_is_refused_at_wiring(self):
         with pytest.raises(ConfigurationError, match="grounder"):
-            RAGQueryTool(_FakeRetriever(), grounder="numbered")
+            RAGQueryTool(_FakeRetriever(), grounder="numbered")  # pyright: ignore[reportArgumentType]
 
     def test_a_grounders_raw_failure_is_typed_and_names_the_tool(self):
         async def broken(documents, start_index):
@@ -438,7 +438,7 @@ class TestACustomGrounder:
         async def text_only(documents, start_index):
             return "a block"
 
-        tool = RAGQueryTool(_FakeRetriever(), grounder=text_only)
+        tool = RAGQueryTool(_FakeRetriever(), grounder=text_only)  # pyright: ignore[reportArgumentType]
         with pytest.raises(ToolInvocationError, match="GroundedContext") as caught:
             _use(tool, "q")
         assert caught.value.tool_name == tool.name
@@ -464,7 +464,7 @@ class TestACustomGrounder:
         assert calls == [1, 3, 1]
         context = tool.grounded_context
         assert context is not None
-        assert [s.marker for s in context.sources] == ["<<3>>", "<<1>>", "<<2>>"]
+        assert [s.marker for s in context.sources] == ["<<3>>", "<<1>>", "<<2>>"]  # pyright: ignore[reportGeneralTypeIssues]
 
     @pytest.mark.parametrize(
         "answered_for",
@@ -499,6 +499,7 @@ class TestACustomGrounder:
         retriever = _FakeRetriever(answer=lambda query: [Document(query)])
         tool = RAGQueryTool(retriever, top_k=1, grounder=grounder)
         _use(tool, "x")
+        assert tool.grounded_context is not None
         held = [(s.marker, s.content) for s in tool.grounded_context.sources]
         with pytest.raises(ToolInvocationError) as caught:
             _use(tool, second)

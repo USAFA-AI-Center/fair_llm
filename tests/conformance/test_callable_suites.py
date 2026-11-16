@@ -1344,7 +1344,7 @@ async def _answers_no_documents(path: str) -> Sequence[Document]:
     return []
 
 
-async def _answers_a_str(path: str) -> Any:
+async def _extracts_a_str(path: str) -> Any:
     await minimal_text_extractor(path)
     return "Some text."
 
@@ -1386,7 +1386,7 @@ async def _removes_the_file(path: str) -> Sequence[Document]:
     [
         (_bytes_as_content, "answers_documents_with_str_content"),
         (_answers_no_documents, "answers_documents_with_str_content"),
-        (_answers_a_str, "answers_documents_with_str_content"),
+        (_extracts_a_str, "answers_documents_with_str_content"),
         (_answers_dicts_of_text_and_metadata, "answers_documents_with_str_content"),
         (_a_list_in_metadata, "metadata_is_scalars"),
         (_differs_on_a_repeat, "a_repeated_call_is_equal"),

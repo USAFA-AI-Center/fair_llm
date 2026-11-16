@@ -361,6 +361,7 @@ class TestRenderedPrompt:
         with pytest.raises(DegradedResponse) as caught:
             asyncio.run(asyncio.wait_for(adapter.ainvoke(CONVERSATION), 5))
         assert caught.value.kind is DegradedResponse.Kind.TIMEOUT
+        assert requests[0].rendered is not None
         assert _WHAT_IS_ASKED in requests[0].rendered
 
     def test_ollama_without_render_support_is_asked_once(self, caplog):
@@ -377,7 +378,9 @@ class TestRenderedPrompt:
         asyncio.run(adapter.ainvoke(CONVERSATION))
         asyncio.run(adapter.ainvoke(CONVERSATION))
         assert len(_chat_posts(client)) == 3
-        assert all(_WHAT_IS_ASKED in event.rendered for event in requests)
+        for event in requests:
+            assert event.rendered is not None
+            assert _WHAT_IS_ASKED in event.rendered
         assert caplog.text.count("without the rendered prompt text") == 1
 
     def test_ollama_capture_without_a_bus_sends_no_render_request(self):
@@ -403,7 +406,10 @@ class TestRenderedPrompt:
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         with pytest.raises(ConfigurationError, match="capture_rendered_prompt"):
-            ChatModel(OllamaAdapter(model_name="m"), capture_rendered_prompt="yes")
+            ChatModel(
+                OllamaAdapter(model_name="m"),
+                capture_rendered_prompt="yes",  # pyright: ignore[reportArgumentType]
+            )
 
 
 class TestEmitRequestSafety:
@@ -561,6 +567,7 @@ class TestOllamaRenderUnderTheBreaker:
             asyncio.run(model.ainvoke(CONVERSATION))
         assert client.post.await_count == 0
         assert len(requests) == 1
+        assert requests[0].rendered is not None
         assert _WHAT_IS_ASKED in requests[0].rendered
 
     def test_an_open_breaker_before_the_first_read_sends_nothing(

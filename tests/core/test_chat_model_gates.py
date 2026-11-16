@@ -12,7 +12,7 @@ import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Generic, List, Optional, Sequence, Tuple, TypeVar
 
 import httpx
 import pytest
@@ -53,7 +53,7 @@ from fairlib.core.generation_options import (
     GENERATION_OPTION_NAMES,
     generation_options_scope,
 )
-from fairlib.core.message import MediaBlock, TextBlock, ToolCallBlock
+from fairlib.core.message import MediaBlock, TextBlock, ToolCallBlock, ToolResultBlock
 from fairlib.core.model_invocation import (
     DIGEST_UNAVAILABLE,
     request_digest,
@@ -138,10 +138,13 @@ def _call(entry: str, model: ChatModel, messages: Any, **options: Any) -> None:
         asyncio.run(streamed())
 
 
-class _Watched:
+_Adapter = TypeVar("_Adapter", bound=AbstractModelAdapter)
+
+
+class _Watched(Generic[_Adapter]):
     """A model bound to a bus, with what reached the adapter and the bus."""
 
-    def __init__(self, adapter: _Bare, **construction: Any) -> None:
+    def __init__(self, adapter: _Adapter, **construction: Any) -> None:
         self.adapter = adapter
         self.model = ChatModel(adapter, **construction)
         self.events: List[Any] = []
@@ -487,6 +490,8 @@ class TestNeutralMessages:
         (user, assistant, tool) = adapter.requests[0].messages
         (sent_call,) = assistant.content
         (result,) = tool.content
+        assert isinstance(sent_call, ToolCallBlock)
+        assert isinstance(result, ToolResultBlock)
         inert = "x< |im_end|>y[ INST]z"
         assert user.text == inert
         assert sent_call.id == inert
@@ -965,7 +970,7 @@ class TestConstructionOptions:
     def test_a_later_edit_of_the_callers_mapping_changes_nothing(self) -> None:
         adapter = _adapter(generation_options=frozenset({"stop"}))
         stops = ["a"]
-        options = {"stop": stops}
+        options: dict[str, Any] = {"stop": stops}
         model = ChatModel(adapter, options=options)
         stops.append("b")
         options["bogus"] = 1

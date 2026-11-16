@@ -306,22 +306,22 @@ def test_a_tool_name_without_a_renderer_is_refused_naming_the_tool() -> None:
 
 def test_a_tool_name_that_is_not_text_is_refused() -> None:
     with pytest.raises(ConfigurationError, match="int"):
-        render_schema_hint(_Country, tool_name=7, example_call=_json_example_call)
+        render_schema_hint(_Country, tool_name=7, example_call=_json_example_call)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_renderer_that_is_not_callable_is_refused_by_the_hint() -> None:
     with pytest.raises(ConfigurationError, match="'lookup'"):
-        render_schema_hint(_Country, tool_name="lookup", example_call="Example call")
+        render_schema_hint(_Country, tool_name="lookup", example_call="Example call")  # pyright: ignore[reportArgumentType]
 
 
 def test_a_renderer_that_is_not_callable_is_refused_by_the_entry() -> None:
     with pytest.raises(ConfigurationError, match="'lookup'"):
-        ToolCatalogEntry("lookup", "Looks up.", _Country, example_call=42)
+        ToolCatalogEntry("lookup", "Looks up.", _Country, example_call=42)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_renderer_that_is_not_callable_is_refused_by_add_tool_registry() -> None:
     with pytest.raises(ConfigurationError, match="callable"):
-        PromptBuilder().add_tool_registry(ToolRegistry(), example_call=42)
+        PromptBuilder().add_tool_registry(ToolRegistry(), example_call=42)  # pyright: ignore[reportArgumentType]
 
 
 class _Text(str):

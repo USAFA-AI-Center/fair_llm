@@ -959,7 +959,7 @@ def test_no_fairlib_module_defines_calls_or_imports_a_removed_reader():
 
 def test_a_positional_argument_after_the_builder_is_a_type_error():
     with pytest.raises(TypeError):
-        ReActPlanner(reply_model("x"), _registry(), None, None)
+        ReActPlanner(reply_model("x"), _registry(), None, None)  # pyright: ignore[reportCallIssue]
 
 
 # The packaged settings read the text path strictly: each shape is refused

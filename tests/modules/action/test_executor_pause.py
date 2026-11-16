@@ -99,6 +99,7 @@ class _Asking(_Probe):
                 state={"build": tool_input.text},
             )
         region = context.responses[-1].answer
+        assert isinstance(context.state, Mapping)
         return TextResult(result=f"{context.state['build']} to {region}")
 
 
@@ -592,7 +593,8 @@ class _Subclass(InputRequired):
         lambda tool_input: InputRequired(["Which region?"]),  # type: ignore[list-item]
         lambda tool_input: InputRequired([_REPEATED, _REPEATED]),
         lambda tool_input: InputRequired(
-            [InputRequest(prompt="Where?")], state={"when": object()}
+            [InputRequest(prompt="Where?")],
+            state={"when": object()},  # pyright: ignore[reportArgumentType]
         ),
         lambda tool_input: _Subclass([InputRequest(prompt="Where?")]),
         lambda tool_input: ToolInvocationError(

@@ -2,7 +2,7 @@
 """Opt-in retry of retryable tool failures within a planner turn."""
 
 import asyncio
-from typing import List
+from typing import List, Union
 from unittest.mock import AsyncMock
 
 import pytest
@@ -213,6 +213,7 @@ async def test_agent_honors_retry_after_before_redispatch(
     agent.events.subscribe(ToolCallRetryEvent, retry_events.append)
     action = Action(tool_name="flaky", tool_input={"input": "x"})
     failure = _retryable_failure()
+    assert failure.error is not None
     failure.error.retry_after = 0.25
 
     mock_components["planner"].aplan = AsyncMock(
@@ -251,6 +252,7 @@ async def test_agent_clamps_retry_after_to_ceiling(
     agent = build_agent(mock_components, max_tool_retries=1)
     action = Action(tool_name="flaky", tool_input={"input": "x"})
     failure = _retryable_failure()
+    assert failure.error is not None
     failure.error.retry_after = _MAX_TOOL_RETRY_AFTER_SECONDS + 30.0
 
     mock_components["planner"].aplan = AsyncMock(
@@ -853,7 +855,7 @@ async def test_pre_retry_and_post_name_the_run_and_the_call_the_tool_ran_under(
     registry.register_tool(_FlakyOnce())
     mock_components["tool_executor"] = ToolExecutor(registry)
     bus = AgentEventBus()
-    seen: List[object] = []
+    seen: List[Union[ToolCallPreEvent, ToolCallRetryEvent, ToolCallPostEvent]] = []
     for kind in (ToolCallPreEvent, ToolCallRetryEvent, ToolCallPostEvent):
         bus.subscribe(kind, seen.append)
     agent = build_agent(mock_components, max_tool_retries=1, events=bus)

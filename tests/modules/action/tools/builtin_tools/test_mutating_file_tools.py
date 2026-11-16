@@ -17,6 +17,7 @@ import pytest
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
+from fairlib.core.message import Message
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -27,16 +28,19 @@ from fairlib.modules.action.tools.builtin_tools.edit_file import (
     EditResult,
 )
 from fairlib.modules.action.tools.builtin_tools.read_file import (
+    FileContent,
     ReadFileInput,
     ReadFileTool,
 )
 from fairlib.modules.action.tools.builtin_tools.replace_file import (
     ReplaceFileInput,
     ReplaceFileTool,
+    ReplaceResult,
 )
 from fairlib.modules.action.tools.builtin_tools.write_file import (
     WriteFileInput,
     WriteFileTool,
+    WriteResult,
 )
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.dispatching import dispatch_one
@@ -81,6 +85,7 @@ async def test_write_creates_new_file(tree):
         WriteFileInput(path="sub/new.txt", content="hi\n"),
         call_context(WriteFileTool(tree)),
     )
+    assert isinstance(out, WriteResult)
     assert (tree / "sub" / "new.txt").read_text() == "hi\n"
     assert out.path == "sub/new.txt"
     assert out.bytes_written == len("hi\n".encode("utf-8"))
@@ -113,6 +118,7 @@ async def test_write_shows_the_created_file_whole(tree):
         WriteFileInput(path="new.py", content="a = 1\nb = 2\n"),
         call_context(WriteFileTool(tree)),
     )
+    assert isinstance(out, WriteResult)
     assert (out.total_lines, out.shown_first, out.shown_last) == (2, 1, 2)
     assert out.render() == (
         "Created new.py (12 bytes). The whole file now reads:\n"
@@ -149,6 +155,7 @@ async def test_write_shows_the_first_lines_that_fit_the_cap(tree):
     out = await WriteFileTool(tree).acall(
         WriteFileInput(path="wide.py", content=_WIDE), call_context(WriteFileTool(tree))
     )
+    assert isinstance(out, WriteResult)
     assert (out.shown_first, out.shown_last) == (1, 39)
     assert out.render().endswith(
         "--- end ---\nThe rest of the file is not shown: read lines 40-300 "
@@ -164,6 +171,7 @@ async def test_write_names_a_first_line_too_long_to_show(tree):
         WriteFileInput(path="new.py", content=content),
         call_context(WriteFileTool(tree)),
     )
+    assert isinstance(out, WriteResult)
     assert out.excerpt is None
     assert out.render() == (
         "Created new.py (9007 bytes). The file's text is too long to show "
@@ -178,6 +186,7 @@ async def test_edit_unique_replacement(tree):
         EditFileInput(path="notes.txt", old_string="world", new_string="there"),
         call_context(EditFileTool(tree)),
     )
+    assert isinstance(out, EditResult)
     assert (tree / "notes.txt").read_text() == "hello there\n"
     assert out.path == "notes.txt"
 
@@ -236,6 +245,7 @@ async def test_edit_shows_a_short_file_whole_and_names_the_edited_lines(
         EditFileInput(path="lines.py", old_string=old_string, new_string=new_string),
         call_context(EditFileTool(tree)),
     )
+    assert isinstance(out, EditResult)
     updated = _LINES.replace(old_string, new_string)
     assert (tree / "lines.py").read_text() == updated
     assert out.excerpt == updated.removesuffix("\n")
@@ -265,6 +275,7 @@ async def test_edit_of_the_last_line_of_a_file_without_a_final_newline(tree):
         EditFileInput(path="lines.py", old_string="b = 2", new_string="b = 5"),
         call_context(EditFileTool(tree)),
     )
+    assert isinstance(out, EditResult)
     assert out.excerpt == "a = 1\nb = 5"
     assert out.render() == (
         "Edited lines.py (11 bytes). The edit is at line 2. The whole file now "
@@ -484,6 +495,7 @@ async def test_edit_numbers_lines_as_read_file_does(tree, separator):
     read = await ReadFileTool(tree).acall(
         ReadFileInput(path="sep.py"), call_context(ReadFileTool(tree))
     )
+    assert isinstance(read, FileContent)
     assert read.content.split("\n")[2:4] == ["c = 3", "c = 3"]
 
     with pytest.raises(ToolInvocationError) as ambiguous:
@@ -503,6 +515,7 @@ async def test_edit_numbers_lines_as_read_file_does(tree, separator):
         EditFileInput(path="sep.py", old_string="d = 4", new_string="d = 0"),
         call_context(tool),
     )
+    assert isinstance(out, EditResult)
     assert (out.edited_first, out.edited_last) == (5, 5)
     assert (out.shown_first, out.shown_last, out.total_lines) == (1, 5, 5)
     assert out.excerpt == text.replace("d = 4", "d = 0").removesuffix("\n")
@@ -510,6 +523,7 @@ async def test_edit_numbers_lines_as_read_file_does(tree, separator):
         ReadFileInput(path="sep.py", start_line=out.edited_first, limit=1),
         call_context(ReadFileTool(tree)),
     )
+    assert isinstance(again, FileContent)
     assert again.content == "d = 0"
     assert again.total_lines == out.total_lines
 
@@ -521,6 +535,7 @@ async def test_a_shift_note_numbers_lines_as_read_file_does(tree):
         EditFileInput(path="sep.py", old_string="a = 1\nb = 2\n", new_string="a = 3\n"),
         call_context(EditFileTool(tree)),
     )
+    assert isinstance(out, EditResult)
     assert out.note.startswith("old_string matched lines 3-4 with 4 more spaces")
     assert (out.edited_first, out.edited_last) == (3, 3)
 
@@ -1594,6 +1609,7 @@ async def _bytes_edit(
         )
     except ToolInvocationError as caught:
         return str(caught), (tree / "code.py").read_bytes()
+    assert isinstance(out, EditResult)
     return out, (tree / "code.py").read_bytes()
 
 
@@ -1816,6 +1832,7 @@ async def test_replace_rewrites_an_existing_file_and_shows_it(tree):
         ReplaceFileInput(path="notes.txt", content="a = 1\nb = 2\n"),
         call_context(ReplaceFileTool(tree)),
     )
+    assert isinstance(out, ReplaceResult)
     assert (tree / "notes.txt").read_text() == "a = 1\nb = 2\n"
     assert (out.path, out.bytes_written, out.total_lines) == ("notes.txt", 12, 2)
     assert out.render() == (
@@ -1937,6 +1954,7 @@ async def test_replace_shows_the_first_lines_that_fit_the_cap(tree):
         ReplaceFileInput(path="wide.py", content=_WIDE),
         call_context(ReplaceFileTool(tree)),
     )
+    assert isinstance(out, ReplaceResult)
     assert (out.shown_first, out.shown_last) == (1, 39)
     assert out.render().endswith(
         "--- end ---\nThe rest of the file is not shown: read lines 40-300 "
@@ -1952,6 +1970,7 @@ async def test_replace_names_a_first_line_too_long_to_show(tree):
         ReplaceFileInput(path="notes.txt", content=content),
         call_context(ReplaceFileTool(tree)),
     )
+    assert isinstance(out, ReplaceResult)
     assert out.excerpt is None
     assert out.render() == (
         "Replaced notes.txt (9007 bytes). The file's text is too long to show "
@@ -1972,7 +1991,7 @@ def test_replace_catalog_entry_names_path_and_content_with_an_example_call(tree)
     registry = ToolRegistry()
     registry.register_tool(ReplaceFileTool(tree))
     planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
-    messages = planner._prepare_and_build_messages([], "test input")
+    messages = planner._prepare_and_build_messages([], Message.user("test input"))
     system = "\n".join(m.text for m in messages if m.role == "system")
     lines = system.splitlines()
     start = next(

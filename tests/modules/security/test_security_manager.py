@@ -118,7 +118,10 @@ def test_check_egress_permits_all_when_no_allowlist():
 
 
 def test_allowed_egress_accepts_yaml_list_shape():
-    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[["api.openai.com", 443]])
+    mgr = SecurityManager(
+        LocalWorkspace(),
+        allowed_egress=[["api.openai.com", 443]],  # pyright: ignore[reportArgumentType]
+    )
     mgr.check_egress("api.openai.com", 443)
     with pytest.raises(EgressPolicyDeniedError):
         mgr.check_egress("other.host", 443)
@@ -638,7 +641,9 @@ class TestArunBounded:
         assert elapsed < 3.0 * 11
         assert len(results) == 5
         assert all(result.completed for result in results)
-        assert all(0.8 <= result.value < 3.0 for result in results)
+        for result in results:
+            assert isinstance(result.value, float)
+            assert 0.8 <= result.value < 3.0
         assert len(spawned) == 5
         pool_threads = [
             thread for thread in appeared if thread.name.startswith("fairlib-bounded")
@@ -926,7 +931,7 @@ class TestTheReplyCeilingIsAFailedRun:
         assert events[0].achieved is None
 
 
-def _grants_settings(**grants: object) -> object:
+def _grants_settings(**grants: list[str]) -> object:
     from types import SimpleNamespace
 
     from fairlib.core.config_schemas import GrantsSettings, SecuritySettings

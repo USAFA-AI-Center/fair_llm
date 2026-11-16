@@ -12,6 +12,7 @@ import pytest
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import Message
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
     SideEffect,
@@ -88,7 +89,7 @@ def test_render_matches_what_plan_sends():
     planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
 
     rendered = planner.render_system_prompt()
-    system_msg = planner._prepare_and_build_messages([], "hi")[0]
+    system_msg = planner._prepare_and_build_messages([], Message.user("hi"))[0]
 
     # With the time line off by default the view and the sent prompt are the
     # same bytes, whole.
@@ -186,7 +187,7 @@ def test_a_constrained_key_value_call_states_the_rule_once():
         reply_format=ReplyFormat.KEY_VALUE,
     )
     assert planner._call_path().constrained
-    rendered = planner._prepare_and_build_messages([], "hi")[0].text
+    rendered = planner._prepare_and_build_messages([], Message.user("hi"))[0].text
     _assert_states_the_rule_once(rendered)
 
 

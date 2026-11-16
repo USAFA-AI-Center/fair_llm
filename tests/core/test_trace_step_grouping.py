@@ -189,6 +189,7 @@ async def test_a_failed_run_trace_groups_each_model_call_under_its_step():
     with pytest.raises(ConfigurationError, match="planner broke"):
         await recorder.arun(agent, "go")
     trace = recorder.trace
+    assert trace is not None
 
     assert trace.status == "error"
     assert trace.error_type == "ConfigurationError"

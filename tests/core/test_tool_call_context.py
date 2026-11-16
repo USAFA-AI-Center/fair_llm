@@ -195,7 +195,7 @@ class TestTheValue:
         held = {item.name: item for item in fields(ToolCallContext)}
         with pytest.raises(TypeError):
             ToolCallContext(  # type: ignore[call-arg]
-                **{name: "x" for name in held if name != field}
+                **{name: "x" for name in held if name != field}  # pyright: ignore[reportArgumentType]
             )
 
     def test_it_is_a_root_name(self) -> None:

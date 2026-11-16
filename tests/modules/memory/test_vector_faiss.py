@@ -12,15 +12,15 @@ import pytest
 
 import fairlib.modules.memory.vector_faiss as vf_mod
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.embedder import AbstractEmbedder
+from fairlib.core.types import Document
 
 
-class _Doc:
-    def __init__(self, page_content, metadata=None):
-        self.page_content = page_content
-        self.metadata = metadata or {}
+class _Doc(Document):
+    """The document type the store builds while the test patches it in."""
 
 
-class _DummyEmbedder:
+class _DummyEmbedder(AbstractEmbedder):
     def __init__(self, dim=3):
         self.dim = dim
 
@@ -174,7 +174,7 @@ def test_add_and_search_cpu_basic(tmp_path, monkeypatch):
         embedder=emb, index_dir=str(tmp_path), use_gpu=False, normalize=True
     )
 
-    docs = [
+    docs: list[Document] = [
         _Doc("alpha", {"id": 1}),
         _Doc("beta", {"id": 2}),
         _Doc("aardvark", {"id": 3}),
@@ -249,7 +249,7 @@ def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
 
     emb = _DummyEmbedder()
     store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
-    docs = [_Doc("alpha", {"i": 1}), _Doc("beta", {"i": 2})]
+    docs: list[Document] = [_Doc("alpha", {"i": 1}), _Doc("beta", {"i": 2})]
     asyncio.run(store.aadd_documents(docs))
 
     # The index and its JSON mapping exist; no pickle is written.

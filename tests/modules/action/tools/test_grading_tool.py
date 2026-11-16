@@ -25,6 +25,7 @@ from fairlib.modules.action.tools.grading_tool import (
     GradeCodeInput,
     GradeEssayFromRubricTool,
     GradeEssayInput,
+    GradeResult,
 )
 from tests.fake_adapter import FakeAdapter, fake_capabilities
 from tests.tool_context import call_context
@@ -101,6 +102,7 @@ def test_essay_tool_passes_message_objects_to_chat(case):
 
     result = asyncio.run(tool.acall(_essay_input(), call_context(tool)))
 
+    assert isinstance(result, GradeResult)
     assert result.grade.final_score == 9
     (messages,) = _sent(adapter)
     assert all(isinstance(m, Message) for m in messages)
@@ -114,6 +116,7 @@ def test_code_tool_passes_message_objects_to_chat(case):
 
     result = asyncio.run(tool.acall(_code_input(), call_context(tool)))
 
+    assert isinstance(result, GradeResult)
     assert result.grade.final_score == 9
     (messages,) = _sent(adapter)
     assert all(isinstance(m, Message) for m in messages)
@@ -536,6 +539,7 @@ def test_a_grading_call_sends_no_sampling_option_of_its_own(case):
         )
     )
 
+    assert isinstance(result, GradeResult)
     assert result.grade.final_score == 9
     assert [dict(r.options) for r in adapter.requests] == [{}]
 
@@ -569,6 +573,7 @@ def test_a_model_that_carries_no_temperature_grades(case):
         )
     )
 
+    assert isinstance(result, GradeResult)
     assert result.grade.final_score == 9
     assert [dict(r.options) for r in adapter.requests] == [{}]
 
@@ -857,6 +862,8 @@ def test_a_malformed_statement_of_egress_refuses_the_tool(case):
 
 def test_the_tools_take_no_egress_keyword(case):
     with pytest.raises(TypeError):
-        GradeEssayFromRubricTool(  # type: ignore[call-arg]
-            ChatModel(_Stating(())), case, network_egress=()
+        GradeEssayFromRubricTool(
+            ChatModel(_Stating(())),
+            case,
+            network_egress=(),  # pyright: ignore[reportCallIssue]
         )

@@ -659,7 +659,7 @@ class TestAnEventSubclassesFairlibEventDirectly:
         adopted = dataclasses.dataclass(frozen=True)(type("_Adopted", bases, {}))
 
         bus = AgentEventBus()
-        received: List[FairlibEvent] = []
+        received: List[_Tagged] = []
         bus.subscribe(adopted, received.append)
         bus.emit(adopted())
 

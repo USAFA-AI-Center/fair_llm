@@ -23,6 +23,8 @@ from fairlib.conformance import CheckStatus, check_conformance
 from fairlib.conformance.session_stores import SessionStoreCase
 from fairlib.core.errors import ConfigurationError, PositionConflict
 from fairlib.core.interfaces.session_store import AbstractSessionStore
+from fairlib.core.message import Message
+from fairlib.core.session_records import Commit
 from fairlib.core.sqlite_session_store import SqliteSessionStore
 from tests.core.session_store_children import (
     BATCH,
@@ -163,10 +165,11 @@ async def test_a_writer_killed_mid_transaction_leaves_the_session_whole_and_a_pe
         _reaped(child)
     assert [r.to_dict() for r in await store.read("s1")] == [r.to_dict() for r in first]
     await store.append("s1", commits("s1", BATCH, 2), expected_position=BATCH)
-    back = await store.read("s1")
-    assert [dict(r.content.metadata)["batch"] for r in back] == [0] * BATCH + [
-        2
-    ] * BATCH
+    batches = []
+    for record in await store.read("s1"):
+        assert isinstance(record, Commit) and isinstance(record.content, Message)
+        batches.append(dict(record.content.metadata)["batch"])
+    assert batches == [0] * BATCH + [2] * BATCH
     assert _names(tmp_path) == {"runs.db", "ready-mark"}
 
 

@@ -119,7 +119,7 @@ class _StepsPlanner(AbstractPlanner):
             self._steps = [*self._script, FinalAnswer(text=self._answer)]
         return self._steps.pop(0)
 
-    async def aplan(self, history, request, *, step, generation_options):
+    async def aplan(self, messages, request, *, step, generation_options):
         return self._next()
 
     def render_step(self, step) -> Message:
@@ -643,6 +643,7 @@ def test_a_top_level_ask_with_no_channel_pauses_the_run() -> None:
         "probe",
         "authorizer",
     )
+    assert isinstance(agent.planner, _StepsPlanner)
     assert (probe.inputs, agent.planner.calls) == ([], 1)
     (post,) = _of(heard, ToolCallPostEvent, "probe")
     assert (post.succeeded, post.paused) == (False, True)

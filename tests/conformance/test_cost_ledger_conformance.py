@@ -508,13 +508,13 @@ def test_the_two_loop_row_states_what_an_asyncio_lock_did() -> None:
 
 
 class _NeverAnswers(MinimalCostLedger):
-    async def spent(self, day):
+    async def spent(self, day):  # pyright: ignore[reportIncompatibleMethodOverride]
         await asyncio.Event().wait()
 
     async def reserve(self, day, usd, ceiling):
         await asyncio.Event().wait()
 
-    async def apply(self, deltas):
+    async def apply(self, deltas):  # pyright: ignore[reportIncompatibleMethodOverride]
         await asyncio.Event().wait()
 
 

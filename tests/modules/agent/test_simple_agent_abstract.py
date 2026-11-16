@@ -9,7 +9,7 @@ format.
 """
 
 import inspect
-from typing import List, Tuple, Union
+from typing import List, Union
 
 import pytest
 
@@ -34,7 +34,7 @@ from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import ModelNeeds, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from tests.fake_adapter import FakeAdapter, fake_capabilities
+from tests.fake_adapter import FakeAdapter, Reply, fake_capabilities
 
 
 class _FakePlanner(AbstractPlanner):
@@ -43,11 +43,11 @@ class _FakePlanner(AbstractPlanner):
 
     model_needs = ModelNeeds()
 
-    def __init__(self, steps: List[Union[Tuple[Thought, Action], FinalAnswer]]):
+    def __init__(self, steps: List[Union[ToolCallBatch, FinalAnswer]]):
         self._steps = list(steps)
         self.format_calls = []
 
-    async def aplan(self, history, request, *, step, generation_options):
+    async def aplan(self, messages, request, *, step, generation_options):
         return self._steps.pop(0)
 
     def render_step(self, step) -> Message:
@@ -197,7 +197,7 @@ class _RecordingTool:
             side_effect = SideEffect.MUTATING
 
             def __init__(self) -> None:
-                self.received: List[BaseModel] = []
+                self.received: List[_In] = []
 
             async def acall(
                 self, tool_input: _In, context: ToolCallContext
@@ -609,9 +609,8 @@ class TestALengthCutFinalAnswerIsNotComplete:
 
         bus, seen = self._bus()
         cut = self._reply("A rewri", DoneReason.LENGTH)
-        adapter = FakeAdapter(
-            [cut] * 5, capabilities=fake_capabilities(streaming=False)
-        )
+        replies: List[Reply] = [cut] * 5
+        adapter = FakeAdapter(replies, capabilities=fake_capabilities(streaming=False))
         llm = ChatModel(adapter)
         agent = self._rewrite_agent(llm, bus)
 
@@ -766,7 +765,7 @@ class TestCorrectionsAreStampedUserTurns:
         from fairlib.core.errors import PlannerParseError
 
         class _FailsOnce(_FakePlanner):
-            async def aplan(self, history, request, *, step, generation_options):
+            async def aplan(self, messages, request, *, step, generation_options):
                 if not self.format_calls and not getattr(self, "failed", False):
                     self.failed = True
                     raise PlannerParseError("no Action block", raw_output="garbage")
@@ -899,7 +898,7 @@ def test_a_role_tool_observation_names_a_model_that_does_not_declare_them():
     observation = Message.tool_result("c1", "x")
     step = Message.assistant("")
     with pytest.raises(ConfigurationError, match="does not declare tool_results"):
-        SimpleAgent._checked_observation(fake, step, observation)
+        SimpleAgent._checked_observation(fake, step, observation)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_role_tool_observation_names_a_model_that_has_not_yet_stated():
@@ -914,7 +913,7 @@ def test_a_role_tool_observation_names_a_model_that_has_not_yet_stated():
     )
     observation = Message.tool_result("c1", "x")
     with pytest.raises(ConfigurationError, match="has not yet stated") as caught:
-        SimpleAgent._checked_observation(fake, Message.assistant(""), observation)
+        SimpleAgent._checked_observation(fake, Message.assistant(""), observation)  # pyright: ignore[reportArgumentType]
     assert "does not declare" not in str(caught.value)
 
 
@@ -940,8 +939,8 @@ class _CountingPlanner(_FakePlanner):
     def tool_registry(self):
         return self._registry
 
-    def bind_event_bus(self, bus):
-        self.bound_bus = bus
+    def bind_event_bus(self, events):
+        self.bound_bus = events
 
 
 def _echo_batch(size):
@@ -1266,7 +1265,7 @@ class TestARefusedConstructionBindsNoPlanner:
                 llm=ChatModel(ScriptedAdapter([])),
                 planner=planner,
                 tool_executor=executor,
-                **extra,
+                **extra,  # pyright: ignore[reportArgumentType]
             )
         assert planner.bound_bus is None
 
@@ -1450,7 +1449,8 @@ class TestARefusedInputOnANativePlannerDoesNotAbortTheRun:
         history = list(agent.transcript.messages)
         roles = [m.role for m in history]
         assert roles == ["user", "assistant", "tool", "tool", "assistant"]
-        blocks = history[1].content
+        blocks = [b for b in history[1].content if isinstance(b, ToolCallBlock)]
+        assert len(blocks) == len(history[1].content)
         assert [dict(b.arguments) for b in blocks] == [
             {"input": "x"},
             {"refused_input": type_label},

@@ -347,6 +347,7 @@ def test_a_field_is_read_only_under_its_wire_key_and_another_spelling_is_refused
     error = _refused(schema, tool_input)
     assert "does not declare" in str(error)
     assert named in str(error)
+    assert error.schema_hint is not None
     assert '"file_path"' in error.schema_hint
 
 
@@ -699,7 +700,9 @@ def test_an_open_union_member_takes_extra_keys_when_it_is_a_member_that_validate
     tool, _ = _run(
         _JobOrOpen, {"x": {"cmd": "a"}, "either_open": {"cmd": "a", "extra": 1}}
     )
-    assert tool.received[0].either_open == _OpenJob(cmd="a", extra=1)
+    assert tool.received[0].either_open == _OpenJob.model_validate(
+        {"cmd": "a", "extra": 1}
+    )
     assert "'x.extra'" in str(_refused(_JobOrOpen, {"x": {"cmd": "a", "extra": 1}}))
 
 
@@ -756,7 +759,7 @@ def test_a_pydantic_dataclass_is_read_by_its_own_config():
 
 class _WithJson(BaseModel):
     cfg: Json[_Sub]
-    many: Json[List[_Sub]] = "[]"
+    many: Json[List[_Sub]] = "[]"  # pyright: ignore[reportAssignmentType]
 
 
 @pytest.mark.parametrize(
@@ -895,7 +898,7 @@ class _AliasedOther(BaseModel):
 
 
 def test_a_model_of_another_class_is_read_by_the_keys_it_dumps_by_alias():
-    tool, _ = _run(ReadFileInput, _AliasedOther(path_field="a.txt"))
+    tool, _ = _run(ReadFileInput, _AliasedOther(path="a.txt"))
     assert tool.received[0].path == "a.txt"
 
 
@@ -938,7 +941,9 @@ class _ValidationOnlyOther(BaseModel):
 
 def test_a_model_of_another_class_is_read_under_its_wire_keys():
     """The key a field is read by, not the name it dumps by, is what the model would write."""
-    tool, _ = _run(GrepInput, _ValidationOnlyOther(pattern="needle"))
+    tool, _ = _run(
+        GrepInput, _ValidationOnlyOther.model_validate({"pattern": "needle"})
+    )
     assert tool.received[0].pattern == "needle"
 
 
@@ -946,6 +951,7 @@ def test_an_object_where_a_field_takes_text_is_refused_naming_the_field():
     """Pydantic's own refusal (string_type), named by the field, with the schema hint."""
     error = _refused(GrepInput, {"pattern": {"regex": "a", "flags": "i"}})
     assert "'pattern': Input should be a valid string" in str(error)
+    assert error.schema_hint is not None
     assert '"pattern"' in error.schema_hint
 
 

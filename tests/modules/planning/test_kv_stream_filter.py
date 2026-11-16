@@ -321,9 +321,12 @@ def test_a_body_the_parse_refuses_streams_nothing(body):
 
 
 def test_a_text_object_body_streams_the_text_the_parse_returns():
+    from fairlib.core.message import FinalAnswer
+
     text = _STRICT_HEAD + '{"text": "The answer\\n is \\"42\\"."}'
     expected = 'The answer\n is "42".'
-    assert _strict_parse(text).text == expected
+    step = _strict_parse(text)
+    assert isinstance(step, FinalAnswer) and step.text == expected
     assert run_filter([text]) == expected
     assert run_filter(list(text)) == expected
 

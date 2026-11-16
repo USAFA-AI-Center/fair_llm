@@ -266,7 +266,11 @@ def _planted(case: ConformanceCase) -> ConformanceCase:
         subject = await subject if inspect.isawaitable(subject) else subject
         if inspect.isfunction(subject):
             return _raises(subject)
-        held = (member,) if member else suite.subject_type.__abstractmethods__
+        if member:
+            held = (member,)
+        else:
+            assert suite.subject_type is not None
+            held = suite.subject_type.__abstractmethods__
         for name in held:
             if inspect.isfunction(getattr(type(subject), name)):
                 setattr(subject, name, _raises(getattr(subject, name)))

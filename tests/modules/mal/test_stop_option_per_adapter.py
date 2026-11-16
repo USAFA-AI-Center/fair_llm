@@ -14,7 +14,7 @@ import pytest
 
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.message import Message
+from fairlib.core.message import FinalAnswer, Message
 from tests.modules.mal.adapter_access import adapter_of, use_client
 
 _Factory = Callable[[], Tuple[Any, Callable[[], bool]]]
@@ -500,7 +500,9 @@ def test_a_constrained_planner_call_on_openai_keeps_four_construction_stops():
             generation_options={},
         )
     )
+    assert isinstance(step, FinalAnswer)
     assert step.text == "d"
+    assert create.await_args is not None
     sent = create.await_args.kwargs
     assert sent["stop"] == ["A", "B", "C", "D"]
     assert sent["response_format"]["type"] == "json_schema"
@@ -536,6 +538,7 @@ def test_a_constrained_planner_call_on_ollama_sends_format_and_no_boundary():
             generation_options={},
         )
     )
+    assert isinstance(step, FinalAnswer)
     assert step.text == "d"
     (chat,) = [body for url, body in client.posts if url.endswith("/api/chat")]
     assert chat["options"]["stop"] == ["END"]

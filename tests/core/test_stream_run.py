@@ -61,7 +61,7 @@ def _frame(**fields: Any) -> bytes:
     return frame
 
 
-def _handshake(level: str = "bounded", **fields: Any) -> bytes:
+def _handshake(level: str = "bounded", /, **fields: Any) -> bytes:
     values: dict[str, Any] = {
         protocol.FIELD_FRAME: protocol.FRAME_HANDSHAKE,
         protocol.FIELD_PROTOCOL: protocol.PROTOCOL_VERSION,
@@ -74,7 +74,7 @@ def _handshake(level: str = "bounded", **fields: Any) -> bytes:
     return _frame(**values)
 
 
-def _result(status: str = protocol.STATUS_OK, **fields: Any) -> bytes:
+def _result(status: str = protocol.STATUS_OK, /, **fields: Any) -> bytes:
     values: dict[str, Any] = {
         protocol.FIELD_FRAME: protocol.FRAME_RESULT,
         protocol.FIELD_STATUS: status,

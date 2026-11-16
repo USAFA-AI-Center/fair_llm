@@ -13,6 +13,7 @@ from fairlib.core.message import (
     Message,
     Observation,
     Provenance,
+    Role,
     TextBlock,
 )
 from fairlib.core.session_records import Commit
@@ -95,6 +96,7 @@ async def test_a_read_over_limit_summarizes_and_formats_correctly():
     # 3) Tail preserves the last 'messages_to_keep_at_end' messages verbatim
     assert out[-2:] == msgs[-2:]
     # 4) Length equals 2 (user+assistant summary) + keep_end
+    assert isinstance(mem.compactor, SummarizingCompactor)
     assert len(out) == 2 + mem.compactor.messages_to_keep_at_end
 
     # The LLM should have been called exactly once with a 2-message prompt:
@@ -127,6 +129,7 @@ async def test_a_second_read_does_not_resummarize_if_within_limit():
 
     out1 = await mem.read()
     # After summarization, history length is 2 + keep_end = 4, now under limit
+    assert isinstance(mem.compactor, SummarizingCompactor)
     assert len(out1) == 2 + mem.compactor.messages_to_keep_at_end
     calls_after_first = len(adapter.requests)
 
@@ -146,7 +149,7 @@ def _pin(content):
     return Message.user(content, importance="pinned")
 
 
-def _norm(content, role="user"):
+def _norm(content, role: Role = "user"):
     """Convenience constructor for a normal-importance message."""
     return Message(role=role, content=(TextBlock(content),))
 
@@ -486,6 +489,7 @@ class TestSummarizingCompactorBusEvents:
         with caplog.at_level(logging.WARNING):
             out = await mem.read()
 
+        assert isinstance(mem.compactor, SummarizingCompactor)
         assert len(out) == 2 + mem.compactor.messages_to_keep_at_end
         # Some log record should reference the subscriber failure with exc_info
         relevant = [r for r in caplog.records if "subscriber" in r.getMessage().lower()]

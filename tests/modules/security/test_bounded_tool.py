@@ -8,6 +8,7 @@ import inspect
 import os
 import subprocess
 import sys
+from abc import ABCMeta
 from typing import Any, Optional
 
 import pytest
@@ -557,7 +558,7 @@ class _ExtraKeyConstruction(_Echo):
         return {"surprise": 1}
 
 
-class _RaisingMeta(type(_Echo)):
+class _RaisingMeta(ABCMeta):
     def __getattribute__(cls, name: str) -> Any:
         if name == "__qualname__":
             raise ValueError("no name for you")
@@ -587,9 +588,11 @@ class TestTheRequestRefusals:
             )
 
     def test_a_class_attribute_that_raises_is_a_typed_refusal(self) -> None:
-        cls = _RaisingMeta("Odd", (_Echo,), {"name": "odd_tool"})
+        class Odd(_Echo, metaclass=_RaisingMeta):
+            name = "odd_tool"
+
         with pytest.raises(ConfigurationError, match="reading its class path raised"):
-            bounded_tool_request(cls(), StringInput(input="x"), call_context(cls()))
+            bounded_tool_request(Odd(), StringInput(input="x"), call_context(Odd()))
 
     def test_the_conformance_and_dispatch_predicates_are_one(self) -> None:
         from fairlib.conformance import ToolCase, check_conformance
@@ -735,8 +738,11 @@ class TestTheDispatchReachesTheRun:
         with pytest.raises(ConfigurationError, match="BoundedDispatch"):
             asyncio.run(
                 manager.arun_tool_bounded(
-                    _Echo(), StringInput(input="x"), bad, call_context(_Echo())
-                )  # type: ignore[arg-type]
+                    _Echo(),
+                    StringInput(input="x"),
+                    bad,  # pyright: ignore[reportArgumentType]
+                    call_context(_Echo()),
+                )
             )
         assert manager.requests == []
 
@@ -821,6 +827,7 @@ class TestTheChildManager:
             _SELFTEST, {}, {"input": "bag"}, "t", "c", capability_bag=carried
         )
         assert isinstance(value, dict)
+        assert isinstance(value["result"], str)
         seen = json.loads(value["result"])
         assert seen["manager"] == "SecurityManager"
         assert seen["bag"] == carried
@@ -861,12 +868,16 @@ class TestTheDenialOnTheWire:
             kind="capability_denied",
             denied=("path", "/srv/secret"),
         ).message()
-        assert denied["raised"]["denied"] == {
+        raised = denied["raised"]
+        assert isinstance(raised, dict)
+        assert raised["denied"] == {
             "grant_kind": "path",
             "resource": "/srv/secret",
         }
         plain = protocol.Reply(protocol.STATUS_RAISED, "t", type_name="E").message()
-        assert "denied" not in plain["raised"]
+        raised = plain["raised"]
+        assert isinstance(raised, dict)
+        assert "denied" not in raised
 
     def test_describe_denial_reads_the_error_or_its_cause(self) -> None:
         from fairlib.core.errors import CapabilityDeniedError, GrantKind
@@ -1701,7 +1712,10 @@ class TestDistinctKeysJsonWritesAlike:
     def test_distinct_texts_cross_in_the_order_they_were_given(self) -> None:
         model = _AnyKeyedInput.model_validate({"m": {1: "a", "2": "b", None: "c"}})
         request = bounded_tool_request(_AnyKeyed(), model, call_context(_AnyKeyed()))
-        assert list(request["tool_input"]["m"]) == ["1", "2", "null"]
+        tool_input = request["tool_input"]
+        assert isinstance(tool_input, dict)
+        assert isinstance(tool_input["m"], dict)
+        assert list(tool_input["m"]) == ["1", "2", "null"]
 
 
 class TestTheChildRendersExceptionsByTheirRealType:

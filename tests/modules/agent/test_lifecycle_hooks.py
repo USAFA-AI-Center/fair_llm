@@ -42,13 +42,13 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 @pytest.mark.parametrize(
     ("build", "match"),
     [
-        (lambda: LifecycleHooks(pre_model="audit"), "pre_model must be callable"),
-        (lambda: LifecycleHooks(post_tool=42), "post_tool must be callable"),
+        (lambda: LifecycleHooks(pre_model="audit"), "pre_model must be callable"),  # pyright: ignore[reportArgumentType]
+        (lambda: LifecycleHooks(post_tool=42), "post_tool must be callable"),  # pyright: ignore[reportArgumentType]
         (lambda: HookVeto(""), "HookVeto.reason"),
         (lambda: HookVeto("   "), "HookVeto.reason"),
-        (lambda: HookVeto(None), "HookVeto.reason"),
-        (lambda: ObservationRewrite(None), "ObservationRewrite.observation"),
-        (lambda: ObservationRewrite("text", reason=3), "ObservationRewrite.reason"),
+        (lambda: HookVeto(None), "HookVeto.reason"),  # pyright: ignore[reportArgumentType]
+        (lambda: ObservationRewrite(None), "ObservationRewrite.observation"),  # pyright: ignore[reportArgumentType]
+        (lambda: ObservationRewrite("text", reason=3), "ObservationRewrite.reason"),  # pyright: ignore[reportArgumentType]
     ],
 )
 def test_a_hook_record_refuses_a_field_of_the_wrong_kind(build: Any, match: str):

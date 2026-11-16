@@ -14,17 +14,18 @@ import logging
 
 import pytest
 
+from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.types import Document
 from fairlib.modules.memory.vector_chroma import ChromaDBVectorStore
 
 chromadb = pytest.importorskip("chromadb")
 
 
-class _Embedder:
-    async def aembed_documents(self, documents):
-        return [[float(i), 1.0] for i, _ in enumerate(documents)]
+class _Embedder(AbstractEmbedder):
+    async def aembed_documents(self, texts):
+        return [[float(i), 1.0] for i, _ in enumerate(texts)]
 
-    async def aembed_query(self, query):
+    async def aembed_query(self, text):
         return [0.0, 1.0]
 
 

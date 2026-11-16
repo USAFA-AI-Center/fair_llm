@@ -16,7 +16,7 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 import pytest
 
@@ -301,7 +301,7 @@ def _is_literal_all(statement: ast.Assign | ast.AnnAssign | ast.AugAssign) -> bo
     )
 
 
-def _is_text(node: ast.expr | None) -> bool:
+def _is_text(node: ast.expr | None) -> TypeGuard[ast.Constant]:
     """Say whether an expression is a string literal."""
     return isinstance(node, ast.Constant) and isinstance(node.value, str)
 

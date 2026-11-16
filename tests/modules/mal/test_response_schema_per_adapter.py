@@ -121,7 +121,8 @@ def _ollama():
     return adapter, lambda: bool(chats()), lambda: chats()[-1]
 
 
-def _load_balancer(declared=True):
+def _scripted_load_balancer(declared=True):
+    """A load balancer chat model and the scripted transport it answers through."""
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
     from tests.modules.mal.lb_transport import json_response, scripted_transport
 
@@ -131,8 +132,11 @@ def _load_balancer(declared=True):
     transport.post.return_value = json_response(
         {"choices": [{"message": {"content": '{"answer": "a", "count": 1}'}}]}
     )
-    model = ChatModel(adapter)
-    model._transport = transport
+    return ChatModel(adapter), transport
+
+
+def _load_balancer(declared=True):
+    model, transport = _scripted_load_balancer(declared)
     return (
         model,
         lambda: bool(transport.post.called),
@@ -166,7 +170,6 @@ def _huggingface():
     )
     patcher.start()
     processor.start()
-    model._patcher = SimpleNamespace(stop=lambda: (patcher.stop(), processor.stop()))
 
     def wire():
         call = adapter.model.generate.call_args
@@ -206,11 +209,8 @@ def _bounded(coroutine):
 
 @pytest.fixture
 def built(request):
-    made = _WITH_SCHEMA[request.param]()
-    yield made
-    patcher = getattr(made[0], "_patcher", None)
-    if patcher is not None:
-        patcher.stop()
+    yield _WITH_SCHEMA[request.param]()
+    patch.stopall()
 
 
 @pytest.mark.parametrize("built", sorted(_WITH_SCHEMA), indirect=True)
@@ -347,7 +347,7 @@ def test_the_huggingface_adapter_names_a_compile_failure_typed():
             )
         assert not sent()
     finally:
-        model._patcher.stop()
+        patch.stopall()
 
 
 def _real_compiler():

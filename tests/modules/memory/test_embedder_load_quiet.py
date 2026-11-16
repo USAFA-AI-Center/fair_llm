@@ -14,9 +14,12 @@ import asyncio
 import io
 import logging
 from pathlib import Path
-from typing import Iterator
+from typing import TYPE_CHECKING, Iterator
 
 import pytest
+
+if TYPE_CHECKING:
+    from transformers import BertConfig, PreTrainedModel
 
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
@@ -25,7 +28,7 @@ sentence_transformers = pytest.importorskip("sentence_transformers")
 _VOCAB = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"] + [f"w{i}" for i in range(59)]
 
 
-def _config() -> "transformers.BertConfig":
+def _config() -> BertConfig:
     return transformers.BertConfig(
         vocab_size=len(_VOCAB),
         hidden_size=16,
@@ -37,7 +40,7 @@ def _config() -> "transformers.BertConfig":
     )
 
 
-def _save(model: "torch.nn.Module", directory: Path) -> Path:
+def _save(model: PreTrainedModel, directory: Path) -> Path:
     """Save model with the legacy position_ids buffer, plus a local tokenizer."""
     state = model.state_dict()
     prefix = "bert." if hasattr(model, "bert") else ""

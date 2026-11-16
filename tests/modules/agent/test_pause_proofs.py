@@ -17,7 +17,7 @@ import subprocess
 import sys
 from functools import partial
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Tuple, Union
 
 import pytest
 
@@ -212,7 +212,7 @@ async def _resumed(
     session: str = "run",
     answer: Callable[..., Any] = yes,
     **arun: Any,
-) -> Tuple[NeedsInput, Any]:
+) -> Tuple[Union[str, NeedsInput], Any]:
     """Pause the run with nobody there, then answer every request through the agent the build gives next."""
     waiting = await (await build(store, session, seen=seen)).arun("go", **arun)
     resumer = await build(store, session, seen=seen)
@@ -243,10 +243,10 @@ async def a_raised_max_tokens_stays_raised_for_a_worker(
 ) -> None:
     """Excluded by name: a max_tokens a length retry raised reaches the resumed worker raised."""
     seen: Seen = []
-    options = {"generation_options": {"max_tokens": 32}}
+    options = {"max_tokens": 32}
     with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
-        assert await _unpaused(build, store, seen, **options) == "done"
-        await _resumed(build, store, seen, **options)
+        assert await _unpaused(build, store, seen, generation_options=options) == "done"
+        await _resumed(build, store, seen, generation_options=options)
     run, reference = _sent(seen, "run"), _sent(seen, "reference")
     worker = [kind for kind, _ in run].index("worker")
     assert [i for i, pair in enumerate(zip(run, reference)) if pair[0] != pair[1]] == [
@@ -274,6 +274,7 @@ async def a_rewind_to_a_paused_position_brings_the_pause_back(
     seen: Seen = []
     paused = await build(store, "run", seen=seen)
     waiting = await paused.arun("go")
+    assert isinstance(waiting, NeedsInput)
     at = paused.session_log.position
     assert await (await build(store, "run", seen=seen)).arun(_yes_to(waiting)) == "done"
     await (await build(store, "run", seen=seen)).session_log.rewind(at)

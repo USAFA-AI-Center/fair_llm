@@ -9,6 +9,7 @@ state a tool may keep across a pause.
 import dataclasses
 import importlib
 import inspect
+from typing import Any
 
 import pytest
 
@@ -31,34 +32,34 @@ def _paused_error(
     return ToolInvocationError(message, tool_name="deploy", kind=_paused_kind())
 
 
-def _pause(**overrides: object) -> object:
-    fields = {"requests": (InputRequest("Which region?"),)}
+def _pause(**overrides: Any) -> session_records.CallPause:
+    fields: dict[str, Any] = {"requests": (InputRequest("Which region?"),)}
     fields.update(overrides)
     return session_records.CallPause(**fields)
 
 
-def _result(**overrides: object) -> object:
-    fields = dict(
-        tool_name="deploy",
-        observation="obs",
-        succeeded=False,
-        side_effect=SideEffect.MUTATING,
-    )
+def _result(**overrides: Any) -> types.ToolCallResult:
+    fields: dict[str, Any] = {
+        "tool_name": "deploy",
+        "observation": "obs",
+        "succeeded": False,
+        "side_effect": SideEffect.MUTATING,
+    }
     fields.update(overrides)
     return types.ToolCallResult(**fields)
 
 
-def _post(**overrides: object) -> object:
-    fields = dict(
-        run_id="run-0",
-        call_id="call-0",
-        step=0,
-        tool_name="deploy",
-        tool_input={},
-        succeeded=False,
-        observation="obs",
-        call_index=0,
-    )
+def _post(**overrides: Any) -> events.ToolCallPostEvent:
+    fields: dict[str, Any] = {
+        "run_id": "run-0",
+        "call_id": "call-0",
+        "step": 0,
+        "tool_name": "deploy",
+        "tool_input": {},
+        "succeeded": False,
+        "observation": "obs",
+        "call_index": 0,
+    }
     fields.update(overrides)
     return events.ToolCallPostEvent(**fields)
 
@@ -82,7 +83,7 @@ class TestInputRequired:
         self,
     ) -> None:
         odd = object()
-        raised = errors.InputRequired([], state=odd)
+        raised = errors.InputRequired([], state=odd)  # pyright: ignore[reportArgumentType]
         assert raised.requests == []
         assert raised.state is odd
 
@@ -154,7 +155,9 @@ class TestCallResume:
     def test_a_tools_own_pause_carries_its_answers_and_state(self) -> None:
         answer = InputResponse("r-1", allowed=True, answer="eu-west")
         resume = session_records.CallResume(
-            responses=[answer], state={"build": 7}, tool_paused=True
+            responses=[answer],  # pyright: ignore[reportArgumentType]
+            state={"build": 7},
+            tool_paused=True,
         )
         assert resume.responses == (answer,)
         assert resume.state == {"build": 7}
@@ -163,7 +166,7 @@ class TestCallResume:
 
     def test_an_asks_answers_are_the_policy(self) -> None:
         answer = InputResponse("r-1", allowed=False)
-        resume = session_records.CallResume(decision="asking", policy=[answer])
+        resume = session_records.CallResume(decision="asking", policy=[answer])  # pyright: ignore[reportArgumentType]
         assert resume.policy == (answer,)
         assert resume.decision == "asking"
 
@@ -187,7 +190,7 @@ class TestCallResume:
     def test_answers_for_a_tool_that_did_not_pause_are_refused(self) -> None:
         answer = InputResponse("r-1", allowed=True)
         with pytest.raises(ConfigurationError, match="tool_paused"):
-            session_records.CallResume(responses=[answer])
+            session_records.CallResume(responses=[answer])  # pyright: ignore[reportArgumentType]
 
     def test_state_for_a_tool_that_did_not_pause_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="tool_paused"):
@@ -201,7 +204,7 @@ class TestCallResume:
 class TestCallPause:
     def test_its_fields_and_defaults(self) -> None:
         request = InputRequest("Which region?")
-        pause = session_records.CallPause([request])
+        pause = session_records.CallPause([request])  # pyright: ignore[reportArgumentType]
         assert [field.name for field in dataclasses.fields(pause)] == [
             "requests",
             "state",

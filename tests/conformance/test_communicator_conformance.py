@@ -39,14 +39,17 @@ class _OverTheWire(MinimalCommunicator):
 
     async def asend_message(self, recipient_agent_id, message):
         text = json.dumps(message.to_dict())
-        await super().asend_message(recipient_agent_id, text)
+        await super().asend_message(recipient_agent_id, text)  # pyright: ignore[reportArgumentType]
 
     async def areceive_message(self, agent_id):
         text = await super().areceive_message(agent_id)
-        return None if text is None else Message.from_dict(json.loads(text))
+        return None if text is None else Message.from_dict(json.loads(text))  # pyright: ignore[reportArgumentType]
 
     async def abroadcast(self, message, *, sender_id):
-        await super().abroadcast(json.dumps(message.to_dict()), sender_id=sender_id)
+        await super().abroadcast(
+            json.dumps(message.to_dict()),  # pyright: ignore[reportArgumentType]
+            sender_id=sender_id,
+        )
 
 
 def test_a_backend_that_delivers_equal_fields_passes() -> None:
@@ -297,7 +300,7 @@ def test_a_receive_that_waits_is_a_failed_row_and_never_a_stuck_suite() -> None:
 
 
 class _AnswersAString(MinimalCommunicator):
-    async def areceive_message(self, agent_id):
+    async def areceive_message(self, agent_id):  # pyright: ignore[reportIncompatibleMethodOverride]
         return "not a message"
 
 

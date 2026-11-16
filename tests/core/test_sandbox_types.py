@@ -91,7 +91,7 @@ class TestEnums:
 
     def test_isolation_levels_are_unordered(self) -> None:
         with pytest.raises(TypeError):
-            operator.lt(IsolationLevel.BOUNDED, IsolationLevel.ISOLATED)
+            operator.lt(IsolationLevel.BOUNDED, IsolationLevel.ISOLATED)  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize(
         ("achieved", "required", "expected"),
@@ -131,7 +131,7 @@ class TestComputeBoundsConstruction:
     def test_is_frozen(self) -> None:
         bounds = ComputeBounds(wall_seconds=1.0)
         with pytest.raises(dataclasses.FrozenInstanceError):
-            bounds.wall_seconds = 99.0
+            bounds.wall_seconds = 99.0  # pyright: ignore[reportAttributeAccessIssue]
 
     @pytest.mark.parametrize(
         "kwargs",
@@ -178,7 +178,7 @@ class TestComputeBoundsConstruction:
     @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
     def test_nan_and_infinity_are_refused(self, field: str, value: float) -> None:
         with pytest.raises(ConfigurationError, match=field):
-            ComputeBounds(**{field: value})
+            ComputeBounds(**{field: value})  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize(
         "field",
@@ -216,7 +216,7 @@ class TestComputeBoundsConstruction:
             assert getattr(ComputeBounds(**{field: 2**63 - 1}), field) == 2**63 - 1
         for field, past in (("cpu_seconds", 1e19), ("wall_seconds", 1e10)):
             with pytest.raises(ConfigurationError, match=f"{field}.*at most"):
-                ComputeBounds(**{field: past})
+                ComputeBounds(**{field: past})  # pyright: ignore[reportArgumentType]
             with pytest.raises(ConfigurationError, match=field):
                 ComputeBounds(**{field: 2**31})
             assert getattr(ComputeBounds(**{field: 2**31 - 1}), field) == 2**31 - 1
@@ -441,7 +441,7 @@ class TestBoundedResult:
     def test_is_frozen(self) -> None:
         result = _result(value=1)
         with pytest.raises(dataclasses.FrozenInstanceError):
-            result.value = 2
+            result.value = 2  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_carries_its_stream_truncation_level_status_and_duration(self) -> None:
         result = _result(
@@ -459,7 +459,7 @@ class TestBoundedResult:
     def test_raised_in_child_is_frozen(self) -> None:
         raised = RaisedInChild(type_name="E", text="t")
         with pytest.raises(dataclasses.FrozenInstanceError):
-            raised.text = "other"
+            raised.text = "other"  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_raised_in_child_takes_a_str_pair(self) -> None:
         raised = RaisedInChild(type_name="ZeroDivisionError", text="")

@@ -11,6 +11,7 @@ import pytest
 import fairlib.modules.memory.vector_faiss as vf_mod
 import fairlib.utils.chunking as chunking_mod
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.embedder import AbstractEmbedder
 from fairlib.core.types import Document
 from fairlib.modules.memory.retriever import SimpleRetriever
 from fairlib.modules.memory.vector_inmemory import InMemoryVectorStore
@@ -18,7 +19,7 @@ from fairlib.utils.chunking import fixed_size_chunks, resolve_chunking_strategy
 from fairlib.utils.document_processor import DocumentProcessor
 
 
-class _DummyEmbedder:
+class _DummyEmbedder(AbstractEmbedder):
     def __init__(self, dim=3):
         self.dim = dim
 

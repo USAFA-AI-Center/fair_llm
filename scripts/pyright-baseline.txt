@@ -1,3 +1,3 @@
-# pyright standard-mode errors on fairlib/. One entry per line: count, path,
-# rule and message, separated by tabs. Record fixes with
+# pyright standard-mode errors on fairlib/ and tests/. One entry per line:
+# count, path, rule and message, separated by tabs. Record fixes with
 # python scripts/pyright_baseline.py --update

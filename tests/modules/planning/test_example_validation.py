@@ -35,6 +35,7 @@ from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
+from tests.fake_adapter import Reply
 from tests.modules.planning.scripted_model import reply_adapter, schema_adapter
 
 
@@ -104,11 +105,12 @@ def _run(config, example, request):
     """Run an agent whose model replies with the turns of example's steps; return it, its planner and its adapter."""
     adapter = schema_adapter() if config == "constrained" else reply_adapter()
     planner = _planner(config, example, adapter=adapter)
-    adapter.replies = [
+    replies: list[Reply] = [
         planner.render_step(step).text
         for step in example.steps
         if not isinstance(step, Observation)
     ]
+    adapter.replies = replies
     agent = SimpleAgent(
         planner.llm, planner, tool_executor=ToolExecutor(planner.tool_registry)
     )

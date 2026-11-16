@@ -338,7 +338,7 @@ class TestOneRequestEvent:
             def prepare(
                 self, request: ModelRequest, *, stream: bool
             ) -> PreparedRequest:
-                return PreparedRequest(request, ("human",))
+                return PreparedRequest(request, ("human",))  # pyright: ignore[reportArgumentType]
 
         adapter = _ForeignRoles()
         model = ChatModel(adapter)

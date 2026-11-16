@@ -15,6 +15,7 @@ from __future__ import annotations
 import array
 import asyncio
 import collections
+import collections.abc
 import dataclasses
 import datetime
 import decimal
@@ -36,6 +37,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    TypeVar,
     Union,
 )
 
@@ -100,7 +102,10 @@ class _Recorder(AbstractTool):
         return TextResult(result="ok")
 
 
-def _validated(schema: type[BaseModel], value: object) -> BaseModel:
+_Model = TypeVar("_Model", bound=BaseModel)
+
+
+def _validated(schema: type[_Model], value: object) -> _Model:
     return validate_tool_input(schema, value, tool_name="probe")
 
 
@@ -305,14 +310,13 @@ def test_no_input_value_and_at_most_a_few_errors_are_written():
         token: SecretStr
         counts: List[int]
 
-    try:
+    with pytest.raises(ValidationError) as caught:
         _Secretive.model_validate(
             {"token": 7, "counts": [f"hunter{index}" for index in range(30)]}
         )
-    except ValidationError as exc:
-        message = input_errors_message(
-            "probe", _Secretive, exc.errors(include_input=False, include_url=False)
-        )
+    message = input_errors_message(
+        "probe", _Secretive, caught.value.errors(include_input=False, include_url=False)
+    )
     assert "hunter" not in message
     assert "and 23 more" in message
 
@@ -554,10 +558,16 @@ class _Sub(BaseModel):
     x: int
 
 
-def _field(annotation: Any, default: Any = None) -> type[BaseModel]:
+class _FieldModel(BaseModel):
+    """The base of every one-field probe model: its field is f."""
+
+    f: Any = None
+
+
+def _field(annotation: Any, default: Any = None) -> type[_FieldModel]:
     return type(
         "_Field",
-        (BaseModel,),
+        (_FieldModel,),
         {"__annotations__": {"f": annotation}, "f": default},
     )
 
@@ -997,7 +1007,7 @@ _KINDS: list[tuple[str, type[BaseModel], Any, Any]] = [
     (
         "str_enum_own_class_instance",
         _WithMode,
-        lambda: _WithMode(m="fast"),
+        lambda: _WithMode(m="fast"),  # pyright: ignore[reportArgumentType]
         lambda m: m.m is _Mode.FAST,
     ),
     (
@@ -1407,7 +1417,7 @@ def _frozen_bad() -> _FrozenSub:
 @pytest.mark.parametrize(
     ("make", "named"),
     [
-        (lambda: {_frozen_bad(): 1}, "a _FrozenSub dict key is not a JSON key"),
+        (lambda: {_frozen_bad(): 1}, "a _FrozenSub dict key is not a JSON key"),  # pyright: ignore[reportUnhashable]
         (lambda: {(_frozen_bad(),): 1}, "a tuple dict key is not a JSON key"),
         (
             lambda: {enum.Enum("_Keyed", {"A": (1,)}, type=tuple).A: 1},  # type: ignore[call-overload]
@@ -1439,7 +1449,7 @@ def test_a_key_that_is_not_a_json_scalar_is_refused_before_an_isolated_child():
 
     model = _validated(_field(Dict[str, int]), {"f": {"k": 1}})
     assert json.loads(json.dumps(tool_input_wire(model, "probe"))) == {"f": {"k": 1}}
-    holder = _field(Any).model_construct(f={_frozen_bad(): 1})
+    holder = _field(Any).model_construct(f={_frozen_bad(): 1})  # pyright: ignore[reportUnhashable]
     with pytest.raises(ToolInputValidationError) as caught:
         tool_input_wire(holder, "probe")
     assert "dict key is not a JSON key" in str(caught.value)

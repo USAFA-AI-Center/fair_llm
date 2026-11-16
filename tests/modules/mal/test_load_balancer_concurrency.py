@@ -16,7 +16,7 @@ import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, TypedDict
 
 import pytest
 
@@ -36,7 +36,12 @@ MODES = ["threads", "async", "stream"]
 _RATES = CostRates(usd_per_prompt_token=1e-6, usd_per_completion_token=2e-6)
 
 
-def _usage_of(call_id: int) -> Dict[str, int]:
+class _Counts(TypedDict):
+    prompt_tokens: int
+    completion_tokens: int
+
+
+def _usage_of(call_id: int) -> _Counts:
     """The usage the stub reports for a call: distinct per call, so a crossed charge shows."""
     return {"prompt_tokens": call_id + 1, "completion_tokens": 2 * call_id + 1}
 
@@ -73,7 +78,7 @@ class _Stub:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 stub._chat(self, body)
 
-            def log_message(self, *args: object) -> None:
+            def log_message(self, format: str, *args: object) -> None:
                 pass
 
         class _Server(ThreadingHTTPServer):

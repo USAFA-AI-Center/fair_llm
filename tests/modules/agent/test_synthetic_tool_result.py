@@ -46,7 +46,8 @@ def test_the_observation_never_describes_history_plumbing():
 
 
 class _NoneRenderOutput(ToolOutput):
-    def render(self):  # deliberate Liskov violation for a misbehaving tool double
+    # A deliberate Liskov violation for a misbehaving tool double.
+    def render(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return None
 
 

@@ -163,7 +163,11 @@ async def test_unconfigured_team_worker_executor_carries_no_bag(tmp_path) -> Non
     """With no bag anywhere, the propagated worker manager enforces none."""
     llm = _scripted_model([])
     manager = await AgentFactory(llm).load_multi(_team_document(tmp_path))
-    tool = manager.planner.tool_registry.get_by_name("Calculator")
+    registry = manager.planner.tool_registry
+    assert registry is not None
+    tool = registry.get_by_name("Calculator")
+    assert isinstance(tool, WorkerAgentTool)
+    assert tool.worker.tool_executor is not None
     worker_manager = tool.worker.tool_executor.security_manager
 
     assert worker_manager is not None
@@ -228,7 +232,9 @@ def test_parent_bag_worker_runs_only_under_the_attenuated_child_bag() -> None:
     manager = build_worker_manager(llm, [tool], capability_bag=parent)
 
     # Between delegations the worker is fail-closed: an empty bag.
-    idle = worker.tool_executor.security_manager.get_capability_bag()
+    worker_manager = worker.tool_executor.security_manager
+    assert worker_manager is not None
+    idle = worker_manager.get_capability_bag()
     assert idle == CapabilityBag()
 
     assert asyncio.run(manager.arun("greet")) == "hi"
@@ -244,6 +250,7 @@ def test_parent_bag_worker_runs_only_under_the_attenuated_child_bag() -> None:
     assert worker_bag.path_prefixes == frozenset()
     assert worker_bag.hosts == frozenset()
     # After the delegation the executor is back to the empty bag.
+    assert worker.tool_executor.security_manager is not None
     assert worker.tool_executor.security_manager.get_capability_bag() == idle
 
 
@@ -273,9 +280,9 @@ def test_tool_parent_bag_keeps_worker_fail_closed_without_manager_bag() -> None:
         llm, [tool], security_manager=SecurityManager(LocalWorkspace())
     )
 
-    assert worker.tool_executor.security_manager.get_capability_bag() == (
-        CapabilityBag()
-    )
+    worker_manager = worker.tool_executor.security_manager
+    assert worker_manager is not None
+    assert worker_manager.get_capability_bag() == CapabilityBag()
 
 
 def test_a_bagged_manager_with_no_capability_bag_is_refused() -> None:
@@ -510,7 +517,7 @@ def test_a_refused_build_leaves_every_caller_object_unchanged() -> None:
     assert first_worker.tool_executor.security_manager is None
 
 
-async def _grants_team(tmp_path, llm, **grants: object) -> SimpleAgent:
+async def _grants_team(tmp_path, llm, **grants: List[str]) -> SimpleAgent:
     import fairlib.core.config as config_mod
     from fairlib.core.config_schemas import GrantsSettings
 
@@ -534,6 +541,7 @@ async def test_a_factory_team_under_grants_runs_its_workers_under_that_bag(
     manager = await _grants_team(
         tmp_path, llm, tools=["Calculator", "simple_calculator"], models=[MODEL_ID]
     )
+    assert manager.tool_executor.security_manager is not None
     settings_bag = manager.tool_executor.security_manager.get_capability_bag()
     assert settings_bag is not None
 
@@ -627,6 +635,7 @@ async def test_a_nested_worker_document_runs_under_the_settings_bag(
         tools=["Researcher", "Calculator", "simple_calculator"], models=[MODEL_ID]
     )
     manager = await AgentFactory(llm).load_multi(str(config))
+    assert manager.tool_executor.security_manager is not None
     settings_bag = manager.tool_executor.security_manager.get_capability_bag()
     assert settings_bag is not None
 
@@ -764,6 +773,7 @@ def test_a_hand_wired_parent_bag_other_than_the_builds_ceiling_is_refused() -> N
         with pytest.raises(ConfigurationError, match="'leaf'"):
             _team(llm, leaf, _NARROW)
         assert leaf.parent_bag == preset
+        assert leaf.worker.tool_executor is not None
         assert leaf.worker.tool_executor.security_manager is None
 
 

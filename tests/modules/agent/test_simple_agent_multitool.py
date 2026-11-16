@@ -44,7 +44,6 @@ from fairlib.core.session_log import TranscriptView
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
-    ModelNeeds,
     SideEffect,
     StringInput,
     TextResult,
@@ -116,7 +115,9 @@ def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_age
     assert result == "done"
     # Dispatched through the batch path with the actions in order.
     mock_components["tool_executor"].aexecute_batch.assert_awaited_once()
-    passed_actions = mock_components["tool_executor"].aexecute_batch.await_args.args[0]
+    awaited = mock_components["tool_executor"].aexecute_batch.await_args
+    assert awaited is not None
+    passed_actions = awaited.args[0]
     assert [a.tool_name for a in passed_actions] == ["read_a", "read_b", "read_c"]
     # The single-call path was never used.
     mock_components["tool_executor"].aexecute.assert_not_awaited()
@@ -153,11 +154,10 @@ def test_single_action_turn_routes_through_aexecute_batch(mock_components, build
 
     assert result == "done"
     mock_components["tool_executor"].aexecute_batch.assert_awaited_once()
-    passed = mock_components["tool_executor"].aexecute_batch.await_args.args[0]
-    assert [a.tool_name for a in passed] == ["solo"]
-    assert (
-        mock_components["tool_executor"].aexecute_batch.await_args.kwargs["step"] == 0
-    )
+    awaited = mock_components["tool_executor"].aexecute_batch.await_args
+    assert awaited is not None
+    assert [a.tool_name for a in awaited.args[0]] == ["solo"]
+    assert awaited.kwargs["step"] == 0
     mock_components["tool_executor"].aexecute.assert_not_awaited()
 
 
@@ -263,16 +263,9 @@ def test_constructor_accepts_same_object_tool_registries(mock_components, build_
 
 
 def test_constructor_accepts_none_planner_tool_registry(mock_components, build_agent):
-    class _NoRegistryPlanner(SettablePlanner):
-        tool_registry = None
-        llm = None
-        max_actions_per_turn = None
-        model_needs = ModelNeeds()
-
-        def bind_event_bus(self, bus):
-            pass
-
-    mock_components["planner"] = _NoRegistryPlanner()
+    mock_components["planner"] = SettablePlanner(
+        tool_registry=None, llm=None, max_actions_per_turn=None
+    )
     mock_components["tool_executor"] = ToolExecutor(ToolRegistry())
     build_agent(mock_components)
 
@@ -291,16 +284,9 @@ def test_constructor_accepts_same_object_llms(mock_components, build_agent):
 
 
 def test_constructor_accepts_none_planner_llm(mock_components, build_agent):
-    class _NoLlmPlanner(SettablePlanner):
-        llm = None
-        tool_registry = None
-        max_actions_per_turn = None
-        model_needs = ModelNeeds()
-
-        def bind_event_bus(self, bus):
-            pass
-
-    mock_components["planner"] = _NoLlmPlanner()
+    mock_components["planner"] = SettablePlanner(
+        llm=None, tool_registry=None, max_actions_per_turn=None
+    )
     mock_components["tool_executor"] = ToolExecutor(ToolRegistry())
     build_agent(mock_components)
 

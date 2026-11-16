@@ -232,7 +232,7 @@ def _imported_roots(tree: ast.AST) -> list[tuple[int, str]]:
             roots.extend((node.lineno, a.name.split(".")[0]) for a in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             roots.append((node.lineno, node.module.split(".")[0]))
-        else:
+        elif isinstance(node, ast.Call):
             name = _constant_import(node)
             if name is not None:
                 roots.append((node.lineno, name.split(".")[0]))
@@ -486,7 +486,7 @@ def _process_sites(tree: ast.AST) -> list[tuple[int, str]]:
             and node.args[1].value in PROCESS_CALLS
         ):
             found.append((node.lineno, f"getattr({node.args[1].value!r})"))
-        else:
+        elif isinstance(node, ast.Call):
             name = _constant_import(node)
             if name is not None and name.split(".")[0] in PROCESS_MODULES:
                 found.append((node.lineno, f"import {name}"))
@@ -554,13 +554,13 @@ def test_the_session_log_starts_no_process_its_fork_being_the_stores() -> None:
     tree = ast.parse(log.read_text())
     assert {name for _, name in _process_sites(tree)} == {".fork"}
     forks = [
-        node
+        node.func
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "fork"
     ]
-    assert forks and {ast.unparse(call.func.value) for call in forks} == {"self._store"}
+    assert forks and {ast.unparse(func.value) for func in forks} == {"self._store"}
 
 
 def test_the_session_store_suite_starts_a_process_only_from_a_spawn_context() -> None:
@@ -576,13 +576,13 @@ def test_the_session_store_suite_starts_a_process_only_from_a_spawn_context() ->
         ".fork",
     }
     forks = [
-        node
+        node.func
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "fork"
     ]
-    assert forks and {ast.unparse(call.func.value) for call in forks} == {"store"}
+    assert forks and {ast.unparse(func.value) for func in forks} == {"store"}
     contexts = [
         node
         for node in ast.walk(tree)

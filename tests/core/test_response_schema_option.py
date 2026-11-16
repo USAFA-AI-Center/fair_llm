@@ -115,13 +115,16 @@ def test_a_gemini_run_refuses_the_schema_under_its_synonym_before_the_transport(
     ids=["options", "flat"],
 )
 def test_a_model_setting_cannot_carry_the_schema(kwargs):
-    from types import SimpleNamespace
-
-    from fairlib.core.config_schemas import APIKeys, ModelSettings
+    from fairlib.core.config_schemas import (
+        APIKeys,
+        AppSettings,
+        LLMSettings,
+        ModelSettings,
+    )
     from fairlib.modules.mal.model_manager import ModelManager
 
     manager = ModelManager(
-        SimpleNamespace(
+        AppSettings(
             models={
                 "local": ModelSettings(
                     provider="ollama", model_name="qwen:7b", kwargs=kwargs
@@ -129,7 +132,7 @@ def test_a_model_setting_cannot_carry_the_schema(kwargs):
             },
             default_model="local",
             api_keys=APIKeys(),
-            llm=SimpleNamespace(timeout=30, max_retries=0),
+            llm=LLMSettings(timeout=30, max_retries=0),
         )
     )
     with pytest.raises(ConfigurationError, match="response_schema"):
@@ -272,7 +275,7 @@ def test_a_refusal_method_that_raises_a_fairlib_error_passes_it_through():
 
 def test_a_refusal_method_returning_a_non_str_is_refused():
     class _Odd(_Declaring):
-        def response_schema_refusal(self, schema):
+        def response_schema_refusal(self, schema):  # pyright: ignore[reportIncompatibleMethodOverride]
             return 42
 
     with pytest.raises(ConfigurationError, match="returned int"):

@@ -180,6 +180,13 @@ class TestValidatorError:
 # --- Helpers for DegradedResponse.classify() tests: fake provider exceptions ----------------
 
 
+class FakeResponse:
+    """A provider response that holds only the fields a test sets on it."""
+
+    status_code: object
+    headers: object
+
+
 def _exc(
     name,
     *,
@@ -200,7 +207,7 @@ def _exc(
     if retry_after is not None:
         attrs["retry_after"] = retry_after
     if response_status is not None or headers is not None:
-        response = type("FakeResponse", (), {})()
+        response = FakeResponse()
         if response_status is not None:
             response.status_code = response_status
         if headers is not None:
@@ -252,7 +259,7 @@ class TestDegradedResponse:
         e = DegradedResponse("x", kind=DegradedResponse.Kind.CONTEXT_LENGTH)
         assert (e.retryable, e.should_compress) == (False, True)
         with pytest.raises(TypeError):
-            DegradedResponse("x", kind=DegradedResponse.Kind.AUTH, retryable=True)
+            DegradedResponse("x", kind=DegradedResponse.Kind.AUTH, retryable=True)  # pyright: ignore[reportCallIssue]
 
     def test_policy_fields_are_keyword_only(self):
         with pytest.raises(TypeError):
@@ -741,7 +748,9 @@ class TestPlannerRawOutputCap:
         from fairlib.core.errors import PlannerParseError
 
         config_mod.settings.limits.planner.max_raw_output_chars = 2000
-        assert len(PlannerParseError("x", raw_output="y" * 10_000).raw_output) == 2000
+        raw_output = PlannerParseError("x", raw_output="y" * 10_000).raw_output
+        assert raw_output is not None
+        assert len(raw_output) == 2000
 
 
 class TestFairlibErrorRendering:
@@ -846,7 +855,7 @@ class TestExceptionTextAtBoundaries:
 
 class _HostileMeta(type):
     @property
-    def __name__(cls):
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("hostile __name__")
 
 
@@ -917,7 +926,7 @@ def test_fairlib_error_with_a_hostile_type_name_renders():
 
 class _HostileClassException(Exception):
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         raise RuntimeError("hostile __class__")
 
 

@@ -172,7 +172,7 @@ class TestMetadata:
     async def test_metadata_that_is_not_a_json_object_is_refused(self) -> None:
         registry = SessionRegistry(MinimalSessionStore())
         with pytest.raises(ConfigurationError):
-            await registry.annotate("s", {"when": object()})
+            await registry.annotate("s", {"when": object()})  # pyright: ignore[reportArgumentType]
 
 
 class TestRecoverInterrupted:
@@ -261,6 +261,7 @@ class _Answers(AbstractPlanner):
         return FinalAnswer("done")
 
     def render_step(self, step) -> Message:
+        assert isinstance(step, FinalAnswer)
         return Message.assistant(step.text)
 
     def render_observation(

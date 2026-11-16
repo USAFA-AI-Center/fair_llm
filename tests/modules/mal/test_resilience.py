@@ -62,7 +62,7 @@ class TestResilienceConstruction:
         assert Resilience(provider="test", emit=_ignore).timeout is None
 
     def test_member_timeout_is_normalized(self):
-        model = ChatModel(ScriptedAdapter([]), timeout="30")
+        model = ChatModel(ScriptedAdapter([]), timeout="30")  # pyright: ignore[reportArgumentType]
         assert model.describe_config().adapter_kwargs["timeout"] == 30.0
 
     def test_invalid_timeout_rejected_at_construction(self):
@@ -254,7 +254,7 @@ class TestEmitContract:
 
 class _NamelessMeta(type):
     @property
-    def __name__(cls):  # noqa: D401 - a hostile metaclass
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]  # noqa: D401 - a hostile metaclass
         raise RuntimeError("hostile name")
 
 
@@ -264,7 +264,7 @@ class _Nameless(metaclass=_NamelessMeta):
 
 def test_an_uncallable_emit_whose_type_name_raises_is_refused_typed():
     with pytest.raises(ConfigurationError, match="requires emit"):
-        Resilience(provider="p", emit=_Nameless())
+        Resilience(provider="p", emit=_Nameless())  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize("timeout", [None, 1.0])

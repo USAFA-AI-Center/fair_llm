@@ -112,12 +112,12 @@ def _load_balancer() -> Tuple[
     Any, List[Dict[str, Any]], Callable[[Dict[str, Any]], Any]
 ]:
     from tests.modules.mal.test_response_schema_per_adapter import (
-        _load_balancer as built,
+        _scripted_load_balancer,
     )
 
-    adapter, _, _ = built()
+    adapter, transport = _scripted_load_balancer()
     seen: List[Dict[str, Any]] = []
-    adapter._transport.post.side_effect = _recording(seen)
+    transport.post.side_effect = _recording(seen)
     return adapter, seen, lambda kwargs: kwargs["json"]["response_format"]
 
 
@@ -139,7 +139,7 @@ def _huggingface() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]]
         seen.append({"compiled": compiled[-1], **kwargs})
         raise _Recorded("recorded")
 
-    adapter._grammar_compiler = lambda: _Compiler()
+    adapter._grammar_compiler = lambda: _Compiler()  # pyright: ignore[reportAttributeAccessIssue]
     adapter.model.generate.side_effect = generation
     patchers = [
         patch.object(
@@ -153,9 +153,6 @@ def _huggingface() -> Tuple[Any, List[Dict[str, Any]], Callable[[Dict[str, Any]]
     ]
     for patcher in patchers:
         patcher.start()
-    model._patcher = SimpleNamespace(
-        stop=lambda: [patcher.stop() for patcher in patchers]
-    )
     return (
         model,
         seen,
@@ -211,11 +208,8 @@ def _call(adapter: Any, entry: str, **options: Any) -> None:
 
 @pytest.fixture
 def built(request: Any) -> Any:
-    made = _BUILDERS[request.param]()
-    yield made
-    patcher = getattr(made[0], "_patcher", None)
-    if patcher is not None:
-        patcher.stop()
+    yield _BUILDERS[request.param]()
+    patch.stopall()
 
 
 @pytest.mark.parametrize("entry", _ENTRIES)
@@ -365,15 +359,15 @@ def test_an_openai_refusal_is_a_typed_failure_carrying_its_text(entry):
 
 def test_a_load_balancer_refusal_is_a_typed_failure_carrying_its_text():
     from tests.modules.mal.test_response_schema_per_adapter import (
-        _load_balancer as built,
+        _scripted_load_balancer,
     )
 
-    adapter, _, _ = built()
+    adapter, transport = _scripted_load_balancer()
     reply = MagicMock(status_code=200)
     reply.json.return_value = {
         "choices": [{"message": {"content": None, "refusal": "No."}}]
     }
-    adapter._transport.post.return_value = reply
+    transport.post.return_value = reply
     with pytest.raises(DegradedResponse) as caught:
         asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
     assert caught.value.raw_output == "No."
@@ -553,6 +547,7 @@ def test_an_openai_refusal_carries_the_usage_of_the_billed_reply(entry):
         else:
             asyncio.run(drain())
     usage = caught.value.usage
+    assert usage is not None
     assert (usage.prompt_tokens, usage.completion_tokens) == (1000, 50)
 
 
@@ -582,20 +577,21 @@ def test_an_openai_refusal_is_charged_to_the_cost_budget_once(entry):
 
 def test_a_load_balancer_refusal_is_charged_to_the_cost_budget_once():
     from tests.modules.mal.test_response_schema_per_adapter import (
-        _load_balancer as built,
+        _scripted_load_balancer,
     )
 
-    adapter, _, _ = built()
+    adapter, transport = _scripted_load_balancer()
     reply = MagicMock(status_code=200)
     reply.json.return_value = {
         "choices": [{"message": {"content": None, "refusal": "No."}}],
         "usage": {"prompt_tokens": 1000, "completion_tokens": 50},
     }
-    adapter._transport.post.return_value = reply
+    transport.post.return_value = reply
     budget = _billing_budget()
     with cost_budget_scope(budget):
         with pytest.raises(DegradedResponse) as caught:
             _consume_stream(adapter)
+        assert caught.value.usage is not None
         assert caught.value.usage.prompt_tokens == 1000
         assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
         assert budget.reserved_usd == 0.0
@@ -621,6 +617,7 @@ def test_an_anthropic_reply_with_no_text_is_charged_to_the_cost_budget():
         with pytest.raises(DegradedResponse) as caught:
             asyncio.run(adapter.ainvoke(_MESSAGES))
         assert caught.value.kind is DegradedResponse.Kind.MALFORMED_RESPONSE
+        assert caught.value.usage is not None
         assert caught.value.usage.prompt_tokens == 1000
         assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
         assert budget.reserved_usd == 0.0
@@ -737,17 +734,17 @@ def test_an_ollama_line_that_reports_no_counts_fails_uncharged():
 
 def test_a_load_balancer_response_with_no_choices_is_charged_to_the_cost_budget():
     from tests.modules.mal.test_response_schema_per_adapter import (
-        _load_balancer as built,
+        _scripted_load_balancer,
     )
 
-    adapter, _, _ = built()
+    adapter, transport = _scripted_load_balancer()
     reply = MagicMock(status_code=200)
     reply.json.return_value = {
         "choices": [],
         "usage": {"prompt_tokens": 1000, "completion_tokens": 50},
     }
-    adapter._transport.post.return_value = reply
-    adapter._transport.post.side_effect = None
+    transport.post.return_value = reply
+    transport.post.side_effect = None
     _assert_billed_once(*_raised_and_charged(adapter, _one_shot))
 
 
@@ -780,14 +777,14 @@ _LB_UNREADABLE = {
 def _load_balancer_answering(body: Any) -> Any:
     """A load balancer adapter whose manager answers every chat request with body."""
     from tests.modules.mal.test_response_schema_per_adapter import (
-        _load_balancer as built,
+        _scripted_load_balancer,
     )
 
-    adapter, _, _ = built()
+    adapter, transport = _scripted_load_balancer()
     reply = MagicMock(status_code=200)
     reply.json.return_value = body
-    adapter._transport.post.return_value = reply
-    adapter._transport.post.side_effect = None
+    transport.post.return_value = reply
+    transport.post.side_effect = None
     return adapter
 
 
@@ -885,5 +882,6 @@ def test_an_anthropic_failure_carries_the_reply_cut_to_the_raw_output_bound():
     )
     with pytest.raises(DegradedResponse) as caught:
         asyncio.run(adapter.ainvoke(_MESSAGES))
+    assert caught.value.raw_output is not None
     assert len(caught.value.raw_output) == RAW_OUTPUT_CHARS
     assert caught.value.raw_output.endswith("...")

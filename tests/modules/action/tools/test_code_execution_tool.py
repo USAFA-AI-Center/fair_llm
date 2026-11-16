@@ -25,7 +25,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 
 import pytest
 from pydantic import ValidationError
@@ -610,7 +610,7 @@ def test_the_driver_reports_a_setup_failure_before_the_code_under_test(
 def test_the_report_holds_its_invariants():
     from pydantic import ValidationError
 
-    base = dict(
+    base: Dict[str, Any] = dict(
         exit_code=0,
         passed=True,
         stdout="",

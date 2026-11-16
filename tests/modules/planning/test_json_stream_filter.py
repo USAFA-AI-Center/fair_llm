@@ -251,7 +251,7 @@ def test_many_string_values_deep_in_the_reply_read_a_bounded_path_each(monkeypat
             return self.__dict__["key"]
 
         @key.setter
-        def key(self, value):
+        def key(self, value):  # pyright: ignore[reportIncompatibleVariableOverride]
             self.__dict__["key"] = value
 
     monkeypatch.setattr(streaming, "_Frame", _CountingFrame)

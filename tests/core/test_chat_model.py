@@ -1380,7 +1380,7 @@ class TestDeclarations:
     def test_a_capability_record_claiming_its_type_is_refused(self) -> None:
         class _Claims:
             @property
-            def __class__(self) -> type:
+            def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
                 return ModelCapabilities
 
         class _Forged(ScriptedAdapter):
@@ -1453,34 +1453,34 @@ class TestValueTypes:
     @pytest.mark.parametrize(
         "make",
         [
-            lambda: TextDelta(1),
-            lambda: ThinkingDelta(None),
-            lambda: ToolCallDelta(1, "n", "{}"),
-            lambda: ToolCallDelta("c", 1, "{}"),
-            lambda: ToolCallDelta("c", "n", None),
-            lambda: RenderedPrompt(b"x"),
-            lambda: ModelFinished("text"),
+            lambda: TextDelta(1),  # pyright: ignore[reportArgumentType]
+            lambda: ThinkingDelta(None),  # pyright: ignore[reportArgumentType]
+            lambda: ToolCallDelta(1, "n", "{}"),  # pyright: ignore[reportArgumentType]
+            lambda: ToolCallDelta("c", 1, "{}"),  # pyright: ignore[reportArgumentType]
+            lambda: ToolCallDelta("c", "n", None),  # pyright: ignore[reportArgumentType]
+            lambda: RenderedPrompt(b"x"),  # pyright: ignore[reportArgumentType]
+            lambda: ModelFinished("text"),  # pyright: ignore[reportArgumentType]
             lambda: ModelFinished(Message.user("not the assistant")),
-            lambda: ModelFinished(Message.assistant("x"), usage="many"),
-            lambda: ModelRequest("text"),
-            lambda: ModelRequest((), options=[("a", 1)]),
-            lambda: ModelRequest((), capture=1),
-            lambda: ModelRequest((), request_digest=1),
-            lambda: ModelRequest((), tools=[{"name": "no schema"}]),
-            lambda: ModelRequest((), tools=["add"]),
+            lambda: ModelFinished(Message.assistant("x"), usage="many"),  # pyright: ignore[reportArgumentType]
+            lambda: ModelRequest("text"),  # pyright: ignore[reportArgumentType]
+            lambda: ModelRequest((), options=[("a", 1)]),  # pyright: ignore[reportArgumentType]
+            lambda: ModelRequest((), capture=1),  # pyright: ignore[reportArgumentType]
+            lambda: ModelRequest((), request_digest=1),  # pyright: ignore[reportArgumentType]
+            lambda: ModelRequest((), tools=[{"name": "no schema"}]),  # pyright: ignore[reportArgumentType]
+            lambda: ModelRequest((), tools=["add"]),  # pyright: ignore[reportArgumentType]
             lambda: ModelRequest(
                 (),
-                tools=[{"name": "add", "description": "Adds.", "input_schema": {}}],
+                tools=[{"name": "add", "description": "Adds.", "input_schema": {}}],  # pyright: ignore[reportArgumentType]
             ),
-            lambda: ToolSpec(1, "Adds.", {}),
-            lambda: ToolSpec("add", None, {}),
-            lambda: ToolSpec("add", "Adds.", "object"),
-            lambda: UsageDelta("many"),
+            lambda: ToolSpec(1, "Adds.", {}),  # pyright: ignore[reportArgumentType]
+            lambda: ToolSpec("add", None, {}),  # pyright: ignore[reportArgumentType]
+            lambda: ToolSpec("add", "Adds.", "object"),  # pyright: ignore[reportArgumentType]
+            lambda: UsageDelta("many"),  # pyright: ignore[reportArgumentType]
             lambda: UsageDelta(Usage()),
             lambda: UsageDelta(Usage(prompt_tokens=1, done_reason=DoneReason.STOP)),
             lambda: UsageDelta(Usage(prompt_tokens=1, raw_done_reason="stop")),
-            lambda: PreparedRequest({}, roles="user"),
-            lambda: PreparedRequest({}, roles=("model",)),
+            lambda: PreparedRequest({}, roles="user"),  # pyright: ignore[reportArgumentType]
+            lambda: PreparedRequest({}, roles=("model",)),  # pyright: ignore[reportArgumentType]
         ],
     )
     def test_a_value_of_the_wrong_shape_is_refused(self, make: Any) -> None:
@@ -1500,7 +1500,7 @@ class TestValueTypes:
     def test_a_request_holds_a_snapshot_it_cannot_lose(self) -> None:
         messages = [Message.user("a")]
         options = {"temperature": 1}
-        request = ModelRequest(messages, options=options)
+        request = ModelRequest(messages, options=options)  # pyright: ignore[reportArgumentType]
         messages.append(Message.user("b"))
         options["temperature"] = 2
         assert len(request.messages) == 1
@@ -1704,7 +1704,7 @@ class TestScriptedAdapter:
     def test_a_reply_that_only_claims_to_be_text_is_refused(self) -> None:
         class _Claims:
             @property
-            def __class__(self) -> type:
+            def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
                 return str
 
         with pytest.raises(ConfigurationError, match="ScriptedAdapter"):
@@ -1749,7 +1749,7 @@ class TestCheckedChatModel:
     def test_a_class_claiming_to_be_a_chat_model_is_refused(self) -> None:
         class _Claims:
             @property
-            def __class__(self) -> type:
+            def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
                 return ChatModel
 
         with pytest.raises(ConfigurationError, match="_Claims"):
@@ -1767,7 +1767,7 @@ class TestRefusedWithoutTheAdapter:
                 reads.append(1)
                 return 5.0
 
-        ChatModel(ScriptedAdapter([]), timeout=_Counted())
+        ChatModel(ScriptedAdapter([]), timeout=_Counted())  # pyright: ignore[reportArgumentType]
         assert len(reads) == 1
 
     def test_a_chat_model_scans_its_options_for_a_credential_once(

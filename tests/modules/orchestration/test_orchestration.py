@@ -91,9 +91,11 @@ class _FakeAgent(AbstractAgent):
 
     @property
     def history(self) -> tuple[Message, ...]:
+        assert self.session_log is not None
         return TranscriptView(self.session_log, TEXT).messages
 
-    async def arun(self, goal: str, *, resume: bool = False) -> str:
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
+        assert isinstance(user_input, str)
         self.arun_calls += 1
         self.started.set()
         if self.fail_with is not None:
@@ -101,8 +103,9 @@ class _FakeAgent(AbstractAgent):
         # The store's write can be where a cancel lands, so it is under the try.
         try:
             log = self.session_log
+            assert log is not None
             if not (resume and log.last_request is not None and not log.turn.answered):
-                await self.session_log.append([Commit("user", Message.user(goal))])
+                await log.append([Commit("user", Message.user(user_input))])
             turns_done = sum(1 for m in self.history if m.role == "assistant")
             if (
                 self.crash_after_turns is not None
@@ -113,7 +116,7 @@ class _FakeAgent(AbstractAgent):
             while time.time() < deadline:
                 self.ticks += 1
                 await asyncio.sleep(0.02)
-            await self.session_log.append([step_of("ok")])
+            await log.append([step_of("ok")])
             return "ok"
         except asyncio.CancelledError:
             self.cancelled = True
@@ -185,11 +188,18 @@ class _RenewSignalStore(AbstractJobStore):
         await self._inner.swap(record, revision=revision)
 
 
-def _file_queue(root: Path, events: Optional[AgentEventBus] = None) -> WorkQueue:
+def _file_queue(root: Path | str, events: Optional[AgentEventBus] = None) -> WorkQueue:
     """A WorkQueue over a FileJobStore at root, both reporting to events."""
     queue = WorkQueue(FileJobStore(root, events=events))
     queue.bind_event_bus(events)
     return queue
+
+
+async def _stored(queue: WorkQueue, job_id: str) -> JobRecord:
+    """The queue's record of job_id, which the test has enqueued."""
+    got = await queue.get(job_id)
+    assert got is not None
+    return got
 
 
 def _caps(**values: float):
@@ -301,7 +311,7 @@ async def test_file_queue_complete_and_list(tmp_path: Path):
         lease_token=job.lease_token,
     )
     assert done.status is JobStatus.SUCCEEDED
-    assert (await queue.get("one")).status is JobStatus.SUCCEEDED
+    assert (await _stored(queue, "one")).status is JobStatus.SUCCEEDED
     assert len(await queue.list_jobs(status=JobStatus.SUCCEEDED)) == 1
 
 
@@ -318,6 +328,7 @@ async def test_file_queue_renew_prevents_lease_reclaim(
     claimed = await queue.claim(worker_id="a")
     assert claimed is not None
     now = 100.15
+    assert claimed.lease_token is not None
     await queue.renew("job2", worker_id="a", lease_token=claimed.lease_token)
     now = 100.25
     assert await queue.claim(worker_id="b") is None
@@ -379,6 +390,7 @@ async def test_file_queue_release_respects_max_attempts(tmp_path: Path):
     with _caps(claim_lease_seconds=30.0, max_attempts=2, base_backoff_seconds=0.0):
         queue = _file_queue(tmp_path / "q", events=bus)
     await queue.enqueue({"goal": "x"}, job_id="loop")
+    released = None
     for _ in range(2):
         job = await queue.claim(worker_id="w")
         assert job is not None
@@ -388,7 +400,7 @@ async def test_file_queue_release_respects_max_attempts(tmp_path: Path):
             lease_token=job.lease_token or "",
             error="worker crashed",
         )
-    assert released.status is JobStatus.FAILED
+    assert released is not None and released.status is JobStatus.FAILED
     assert len(dead) == 1
     assert event_order[-2:] == ["released", "dead-letter"]
     assert await queue.claim(worker_id="late") is None
@@ -435,7 +447,7 @@ async def test_file_queue_rejects_reenqueue_of_done_id(tmp_path: Path):
     )
     with pytest.raises(DuplicateJobError, match="already"):
         await queue.enqueue({"version": 2}, job_id="same")
-    assert (await queue.get("same")).payload["version"] == 1
+    assert (await _stored(queue, "same")).payload["version"] == 1
 
 
 @pytest.mark.asyncio
@@ -629,6 +641,7 @@ async def test_run_one_crash_resume_via_session_store(tmp_path: Path):
     finished = await runner2.run_one(agent2)
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
+    assert agent2.session_log is not None
     assert agent2.session_log.session_id == "resume"
     assert any(m.role == "user" for m in agent2.history)
     assert any(m.text == "ok" for m in agent2.history)
@@ -649,6 +662,7 @@ async def test_run_one_resume_uses_the_agent_contract(tmp_path: Path):
             self.prior: list[str] = []
 
         async def arun(self, user_input, *, resume: bool = False):
+            assert self.session_log is not None
             self.resume_seen = resume
             self.prior = [
                 m.text for m in TranscriptView(self.session_log, TEXT).messages
@@ -725,9 +739,9 @@ class _OutsideCancelAgent(_FakeAgent):
 
     run_one_task: Optional[asyncio.Future] = None
 
-    async def arun(self, goal: str, *, resume: bool = False) -> str:
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
         try:
-            return await super().arun(goal, resume=resume)
+            return await super().arun(user_input, resume=resume)
         except asyncio.CancelledError:
             if self.run_one_task is not None:
                 self.run_one_task.cancel()
@@ -819,6 +833,7 @@ async def test_file_queue_complete_records_the_result_and_round_trips(tmp_path: 
     await queue.enqueue({"goal": "sum"}, job_id="sum")
     job = await queue.claim(worker_id="w1")
     assert job is not None and job.result is None
+    assert job.lease_token is not None
     done = await queue.complete(
         job.job_id,
         succeeded=True,
@@ -829,7 +844,9 @@ async def test_file_queue_complete_records_the_result_and_round_trips(tmp_path: 
     assert done.result == "The sum is 15."
     assert completed[0].result == "The sum is 15."
     # A second instance reads the record back from disk.
-    assert (await _file_queue(tmp_path / "q").get("sum")).result == "The sum is 15."
+    assert (
+        await _stored(_file_queue(tmp_path / "q"), "sum")
+    ).result == "The sum is 15."
 
 
 @pytest.mark.asyncio
@@ -837,6 +854,7 @@ async def test_file_queue_failed_completion_refuses_a_result(tmp_path: Path):
     queue = _file_queue(tmp_path / "q")
     await queue.enqueue({"goal": "x"}, job_id="x")
     job = await queue.claim(worker_id="w1")
+    assert job is not None and job.lease_token is not None
     with pytest.raises(ConfigurationError, match="result"):
         await queue.complete(
             job.job_id,
@@ -846,7 +864,7 @@ async def test_file_queue_failed_completion_refuses_a_result(tmp_path: Path):
             worker_id="w1",
             lease_token=job.lease_token,
         )
-    assert (await queue.get("x")).status is JobStatus.CLAIMED
+    assert (await _stored(queue, "x")).status is JobStatus.CLAIMED
 
 
 @pytest.mark.asyncio
@@ -857,7 +875,7 @@ async def test_file_queue_reads_a_record_written_without_a_result(tmp_path: Path
     data = json.loads(path.read_text(encoding="utf-8"))
     data.pop("result", None)
     path.write_text(json.dumps(data), encoding="utf-8")
-    assert (await queue.get("old")).result is None
+    assert (await _stored(queue, "old")).result is None
 
 
 @pytest.mark.asyncio
@@ -871,7 +889,7 @@ async def test_run_one_records_the_answer_on_the_job(tmp_path: Path):
     assert finished is not None
     assert finished.status is JobStatus.SUCCEEDED
     assert finished.result == "ok"
-    assert (await queue.get("answer")).result == "ok"
+    assert (await _stored(queue, "answer")).result == "ok"
     assert [event.result for event in completed] == ["ok"]
 
 
@@ -896,7 +914,7 @@ async def test_run_polls_for_a_job_queued_later_until_cancelled(tmp_path: Path):
     await asyncio.sleep(0.05)
     await queue.enqueue({"goal": "do work"}, job_id="late")
     deadline = time.monotonic() + _PATIENCE_SECONDS
-    while (await queue.get("late")).status is not JobStatus.SUCCEEDED:
+    while (await _stored(queue, "late")).status is not JobStatus.SUCCEEDED:
         assert time.monotonic() < deadline, "run never took the job queued later"
         await asyncio.sleep(0.01)
     assert not worker.done()
@@ -955,6 +973,7 @@ async def test_file_queue_complete_refuses_a_result_that_is_not_text(
     queue = _file_queue(tmp_path / "q")
     await queue.enqueue({"goal": "x"}, job_id="x")
     job = await queue.claim(worker_id="w1")
+    assert job is not None and job.lease_token is not None
     with pytest.raises(ConfigurationError, match="not text"):
         await queue.complete(
             job.job_id,
@@ -963,7 +982,7 @@ async def test_file_queue_complete_refuses_a_result_that_is_not_text(
             worker_id="w1",
             lease_token=job.lease_token,
         )
-    assert (await queue.get("x")).status is JobStatus.CLAIMED
+    assert (await _stored(queue, "x")).status is JobStatus.CLAIMED
 
 
 @pytest.mark.parametrize("cls", [FileJobStore, WorkQueue, JobRunner])
@@ -1054,11 +1073,12 @@ class _AgentWithoutLog(AbstractAgent):
         self.arun_calls = 0
         self.log_seen: Optional[SessionLog] = None
 
-    async def arun(self, goal: str, *, resume: bool = False) -> str:
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
+        assert isinstance(user_input, str)
         self.arun_calls += 1
         self.log_seen = self.session_log
         if self.session_log is not None:
-            await self.session_log.append([Commit("user", Message.user(goal))])
+            await self.session_log.append([Commit("user", Message.user(user_input))])
         return "ok"
 
 
@@ -1169,10 +1189,11 @@ class _StaleWriter(AbstractAgent):
         self.sessions = sessions
         self.session_log = SessionLog()
 
-    async def arun(self, goal: str, *, resume: bool = False) -> str:
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
+        assert isinstance(user_input, str) and self.session_log is not None
         other = await SessionLog.open(self.sessions, self.session_log.session_id)
         await other.append([Commit("user", Message.user("another worker's turn"))])
-        await self.session_log.append([Commit("user", Message.user(goal))])
+        await self.session_log.append([Commit("user", Message.user(user_input))])
         return "ok"
 
 
@@ -1197,7 +1218,8 @@ async def test_a_position_conflict_completes_the_attempt_failed(tmp_path: Path):
     assert released == []
     assert await queue.claim(worker_id="late") is None
     stored = await sessions.read("stale")
-    assert [r.content.text for r in stored if isinstance(r, Commit)] == [
+    contents = [r.content for r in stored if isinstance(r, Commit)]
+    assert [c.text if isinstance(c, Message) else c for c in contents] == [
         "another worker's turn"
     ]
 
@@ -1211,7 +1233,7 @@ class _ReleasesItsOwnJob(AbstractAgent):
         self.worker_id = worker_id
         self.session_log = SessionLog()
 
-    async def arun(self, goal: str, *, resume: bool = False) -> str:
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
         held = await self.queue.get(self.job_id)
         assert held is not None and held.lease_token is not None
         await self.queue.release(
@@ -1273,9 +1295,10 @@ class _DiesAfterItsTurn(AbstractAgent):
     def __init__(self) -> None:
         self.session_log = SessionLog()
 
-    async def arun(self, goal: str, *, resume: bool = False) -> str:
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
+        assert isinstance(user_input, str) and self.session_log is not None
         await self.session_log.append(
-            [Status(SessionStatus.RUNNING), Commit("user", Message.user(goal))]
+            [Status(SessionStatus.RUNNING), Commit("user", Message.user(user_input))]
         )
         await self.session_log.append([step_of("41"), Status(SessionStatus.COMPLETED)])
         raise RuntimeError("worker died before the job completed")
@@ -1327,9 +1350,10 @@ class _DiesMidTurn(AbstractAgent):
     def __init__(self) -> None:
         self.session_log = SessionLog()
 
-    async def arun(self, goal: str, *, resume: bool = False) -> str:
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
+        assert isinstance(user_input, str) and self.session_log is not None
         await self.session_log.append(
-            [Status(SessionStatus.RUNNING), Commit("user", Message.user(goal))]
+            [Status(SessionStatus.RUNNING), Commit("user", Message.user(user_input))]
         )
         await self.session_log.append(
             [

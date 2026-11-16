@@ -30,6 +30,7 @@ class _BusAgent(AbstractAgent):
         self.events = AgentEventBus()
 
     async def arun(self, user_input, **kwargs):
+        assert self.events is not None
         self.events.emit(AgentStepEvent(step=0, max_steps=1, history_length=0))
         return "traced"
 
@@ -48,19 +49,19 @@ def test_an_agent_that_sets_no_bus_reads_none():
 async def test_a_recorder_for_an_agent_with_no_bus_refuses_before_arun_runs():
     agent = _NoBusAgent()
     with pytest.raises(ConfigurationError, match="AgentEventBus"):
-        TraceRecorder(agent.events)
+        TraceRecorder(agent.events)  # pyright: ignore[reportArgumentType]
     assert agent.ran is False
 
 
 class _ShadowedEventsAgent(_NoBusAgent):
-    events = "not a bus"
+    events = "not a bus"  # pyright: ignore[reportAssignmentType]
 
 
 @pytest.mark.asyncio
 async def test_a_recorder_refuses_an_events_shadowed_by_a_non_bus():
     agent = _ShadowedEventsAgent()
     with pytest.raises(ConfigurationError, match="AgentEventBus"):
-        TraceRecorder(agent.events)
+        TraceRecorder(agent.events)  # pyright: ignore[reportArgumentType]
     assert agent.ran is False
     recorder = TraceRecorder(AgentEventBus())
     with pytest.raises(ConfigurationError, match="AgentEventBus"):
@@ -91,16 +92,18 @@ def test_events_is_set_once_and_the_same_bus_again_is_a_no_op():
         agent.events = AgentEventBus()
     assert agent.events is bus
     with pytest.raises(ConfigurationError, match="AgentEventBus"):
-        agent.events = None
+        agent.events = None  # pyright: ignore[reportAttributeAccessIssue]
     assert agent.events is bus
 
 
 @pytest.mark.asyncio
 async def test_a_subclass_that_sets_a_bus_traces_the_events_its_run_emits():
     agent = _BusAgent()
+    assert agent.events is not None
     recorder = TraceRecorder(agent.events)
     answer = await recorder.arun(agent, "go", metadata={"source": "subclass"})
     trace = recorder.trace
+    assert trace is not None
     assert answer == "traced"
     assert trace.status == "ok"
     assert trace.output == "traced"
@@ -132,4 +135,5 @@ def test_simple_agent_refuses_a_non_bus_before_anything_binds():
     planner = _planner()
     with pytest.raises(ConfigurationError, match="AgentEventBus"):
         SimpleAgent(llm, planner, events="bus")  # type: ignore[arg-type]
+    assert isinstance(planner.bind_event_bus, MagicMock)
     planner.bind_event_bus.assert_not_called()

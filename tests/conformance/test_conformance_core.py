@@ -394,7 +394,10 @@ async def test_a_make_that_fails_on_a_later_call_fails_only_that_check() -> None
 
 @pytest.mark.asyncio
 async def test_a_make_returning_the_wrong_type_fails_naming_the_type() -> None:
-    report = await run_suite(_suite(_passing("a")), _ThingCase(make=lambda: object()))
+    report = await run_suite(
+        _suite(_passing("a")),
+        _ThingCase(make=lambda: object()),  # pyright: ignore[reportArgumentType]
+    )
     (finding,) = report.findings
     assert finding.status is CheckStatus.FAILED
     assert "object" in finding.detail and "_Thing" in finding.detail
@@ -925,6 +928,15 @@ async def test_a_collector_that_was_off_stays_off_after_the_measure() -> None:
             gc.enable()
 
 
+def _run_alone(check: Check, case: Any) -> ConformanceFinding:
+    """Run one check on no subject, awaiting its run as the runner does."""
+
+    async def run() -> ConformanceFinding:
+        return await check.run(case, None)
+
+    return asyncio.run(run())
+
+
 def test_a_body_raising_wrong_ends_its_check_with_what_is_wrong() -> None:
     async def body(case: Any, subject: Any) -> str:
         raise Wrong("the subject answered twice")
@@ -933,12 +945,12 @@ def test_a_body_raising_wrong_ends_its_check_with_what_is_wrong() -> None:
         raise ConfigurationError("refused")
 
     case = fairlib.conformance.VectorStoreCase(make=MinimalVectorStore)
-    wrong = asyncio.run(body_check("row", "Duty.member", body).run(case, None))
+    wrong = _run_alone(body_check("row", "Duty.member", body), case)
     assert (wrong.status.value, wrong.detail) == (
         "failed",
         "the subject answered twice",
     )
-    raised = asyncio.run(body_check("row", "Duty.member", raising).run(case, None))
+    raised = _run_alone(body_check("row", "Duty.member", raising), case)
     assert raised.detail == "the call raised ConfigurationError: refused"
 
 
@@ -956,7 +968,7 @@ def test_a_body_returns_what_it_observed_and_a_silent_body_fails(
         return observed
 
     case = fairlib.conformance.VectorStoreCase(make=MinimalVectorStore)
-    finding = asyncio.run(body_check("row", "Duty.member", body).run(case, None))
+    finding = _run_alone(body_check("row", "Duty.member", body), case)
     assert (finding.status.value, finding.detail) == (status, detail)
 
 

@@ -420,9 +420,9 @@ class _KeepsEveryBus(MinimalPlanner):
         super().__init__(llm, tool_registry)
         self._buses: List[AgentEventBus] = []
 
-    def bind_event_bus(self, bus: Optional[AgentEventBus]) -> None:
-        if bus is not None:
-            self._buses.append(bus)
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        if events is not None:
+            self._buses.append(events)
 
     async def aplan(self, messages, request, *, step, generation_options):
         for bus in self._buses:
@@ -438,9 +438,9 @@ _CAPTURED = PromptCapture(content=PromptContent(role_definition="An echoing plan
 
 
 class _IgnoresNone(_KeepsEveryBus):
-    def bind_event_bus(self, bus: Optional[AgentEventBus]) -> None:
-        if bus is not None:
-            self._buses[:] = [bus]
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        if events is not None:
+            self._buses[:] = [events]
 
 
 class _CapturesOnly(MinimalPlanner):

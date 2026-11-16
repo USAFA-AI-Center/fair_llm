@@ -195,10 +195,11 @@ class _Scope:
                         )
                     else:
                         built[target.id].add(None)
-        self.built = {
-            name: next(iter(kinds))
+        self.built: Dict[str, str] = {
+            name: kind
             for name, kinds in built.items()
-            if len(kinds) == 1 and None not in kinds
+            for kind in kinds
+            if len(kinds) == 1 and kind is not None
         }
 
 
@@ -710,7 +711,11 @@ class RawExceptionGuard:
             ):
                 return None
             return f"name.{parent.attr}"
-        if isinstance(parent, ast.Call) and current in parent.args:
+        if (
+            isinstance(parent, ast.Call)
+            and isinstance(current, ast.expr)
+            and current in parent.args
+        ):
             index = parent.args.index(current)
             func = parent.func
             called = self.resolve(func, scope.path)

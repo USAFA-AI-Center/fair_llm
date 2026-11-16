@@ -36,7 +36,8 @@ qa-fast:
 	$(RUFF) check .
 	$(RUFF) format --check .
 
-# pyright (standard mode) on fairlib/ against scripts/pyright-baseline.txt.
+# pyright (standard mode) on fairlib/ and tests/ against scripts/pyright-baseline.txt;
+# the baseline holds no tests/ entry, so tests/ stays at 0.
 # Needs the [all,test] install: missing optional packages change inferred types.
 qa-types:
 	$(PYTHON) scripts/pyright_baseline.py

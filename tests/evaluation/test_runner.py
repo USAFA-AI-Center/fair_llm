@@ -8,7 +8,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Awaitable, List, Optional
 
 import pytest
 
@@ -29,8 +29,9 @@ from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceStepRecord
 from fairlib.core.types import CheckContext, CheckResult, TaskSpec
 from fairlib.evaluation.composition import GridRoutes, grid_builder, load_routes
 from fairlib.evaluation.conditions import applied, condition_by_name
-from fairlib.evaluation.runner import arun_cell, cell_directory
+from fairlib.evaluation.runner import CellResult, arun_cell, cell_directory
 from fairlib.evaluation.tasks import task_by_id
+from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
     SimpleCalculatorTool,
 )
@@ -38,6 +39,7 @@ from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from tests.dispatching import dispatch_one
 from tests.evaluation.conftest import (
+    ScriptedProvider,
     _call,
     _deadline,
     _declaring_scripted_model,
@@ -263,6 +265,13 @@ def test_routes_are_built_from_a_settings_document(
         grid.route("missing")
 
 
+async def _built(building: Awaitable[AbstractAgent]) -> SimpleAgent:
+    """The agent a grid builder builds, a SimpleAgent."""
+    agent = await building
+    assert isinstance(agent, SimpleAgent)
+    return agent
+
+
 def test_the_builder_builds_each_task_with_only_its_tools_rooted(
     tmp_path: Path, fake_provider
 ) -> None:
@@ -273,10 +282,13 @@ def test_the_builder_builds_each_task_with_only_its_tools_rooted(
     ).route("fake-route")
     root = tmp_path / "root"
     root.mkdir()
-    agent = asyncio.run(grid_builder(llm, "json_action")(task_by_id("T09"), root))
+    agent = asyncio.run(
+        _built(grid_builder(llm, "json_action")(task_by_id("T09"), root))
+    )
     registry = agent.tool_executor.tool_registry
     assert sorted(registry.get_all_tools()) == ["read_file", "simple_calculator"]
-    assert registry.get_all_tools()["read_file"].root == root.resolve()
+    read_file = registry.get_all_tools()["read_file"]
+    assert isinstance(read_file, ReadFileTool) and read_file.root == root.resolve()
     with pytest.raises(ConfigurationError, match="planner"):
         grid_builder(llm, "nope")
 
@@ -305,7 +317,9 @@ def test_a_tool_that_declares_no_capability_is_granted_by_name(
     ).route("fake-route")
     root = tmp_path / "root"
     root.mkdir()
-    agent = asyncio.run(grid_builder(llm, "json_action")(task_by_id("T09"), root))
+    agent = asyncio.run(
+        _built(grid_builder(llm, "json_action")(task_by_id("T09"), root))
+    )
     observation = asyncio.run(
         dispatch_one(agent.tool_executor, "simple_calculator", {"expression": "2 + 3"})
     )
@@ -450,7 +464,7 @@ def test_a_call_that_fails_before_its_request_event_gets_one_record(
 
     def refuses(request: object, *, stream: bool) -> object:
         raise DegradedResponse.for_kind(
-            DegradedResponse.Kind.CONTEXT_OVERFLOW, "too long", provider="fake"
+            DegradedResponse.Kind.CONTEXT_LENGTH, "too long", provider="fake"
         )
 
     adapter.prepare = refuses  # type: ignore[method-assign]
@@ -651,7 +665,9 @@ def test_the_planner_table_is_read_only() -> None:
         PLANNERS["extra"] = object()  # type: ignore[index]
 
 
-def _grid_agent(tmp_path: Path, provider: object, planner_name: str) -> AbstractAgent:
+def _grid_agent(
+    tmp_path: Path, provider: ScriptedProvider, planner_name: str
+) -> SimpleAgent:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES)
     llm = GridRoutes(load_routes(routes), providers={"scripted-fake": provider}).route(
@@ -659,7 +675,7 @@ def _grid_agent(tmp_path: Path, provider: object, planner_name: str) -> Abstract
     )
     root = tmp_path / "root"
     root.mkdir(exist_ok=True)
-    return asyncio.run(grid_builder(llm, planner_name)(task_by_id("T01"), root))
+    return asyncio.run(_built(grid_builder(llm, planner_name)(task_by_id("T01"), root)))
 
 
 @pytest.mark.parametrize(
@@ -932,10 +948,7 @@ def test_a_cut_final_answer_and_a_declined_call_are_counted(tmp_path: Path) -> N
 def test_placeholder_copies_that_cannot_be_judged_are_recorded_as_none() -> None:
     from fairlib.evaluation import runner
 
-    class _NoExecutor:
-        tool_executor = None
-
-    assert runner._tool_fields(_NoExecutor()) is None
+    assert runner._tool_fields(_NoExecutorAgent()) is None
     result = runner._task_result(
         task_by_id("T01"),
         [],
@@ -957,7 +970,7 @@ def test_a_step_event_whose_step_is_not_an_int_is_not_counted() -> None:
     from fairlib.evaluation import runner
 
     events = [
-        AgentStepEvent(step=step, max_steps=5, history_length=1)
+        AgentStepEvent(step=step, max_steps=5, history_length=1)  # pyright: ignore[reportArgumentType]
         for step in ("9", True, 2.5, 1)
     ]
     result = runner._task_result(
@@ -978,10 +991,9 @@ def test_a_tool_whose_schema_cannot_be_read_leaves_the_copies_unjudged(
     registry = ToolRegistry()
     registry.register_tool(SimpleCalculatorTool())
 
-    class _Agent:
-        tool_executor = ToolExecutor(registry)
-
-    assert runner._tool_fields(_Agent()) is None
+    agent = _NoExecutorAgent()
+    agent.tool_executor = ToolExecutor(registry)
+    assert runner._tool_fields(agent) is None
 
 
 def test_the_report_shows_an_unjudged_placeholder_total_as_unknown() -> None:
@@ -1365,7 +1377,7 @@ class _WrongExecutorAgent(_NoExecutorAgent):
 
     def __init__(self) -> None:
         super().__init__()
-        self.tool_executor = object()
+        self.tool_executor = object()  # pyright: ignore[reportAttributeAccessIssue]
         self.runs = 0
 
     async def arun(self, user_input, **kwargs) -> str:
@@ -1967,11 +1979,11 @@ def test_the_adopters_path_imports_from_the_root_alone(
 
         return build
 
-    async def main() -> object:
+    async def main() -> CellResult:
         tasks = [
             TaskSpec(task_id="change", prompt="How much?", check=change_is_correct)
         ]
-        script = [_call("60 - 3 * 3 - 2 * 1"), _final("49")]
+        script: list[object] = [_call("60 - 3 * 3 - 2 * 1"), _final("49")]
         cell = await arun_cell(
             calculator_agents(scripted_chat_model(script)),
             tasks,
@@ -2067,7 +2079,7 @@ class _ForgedResult(CheckResult):
 
 @pytest.mark.parametrize(
     "answer",
-    [True, None, "passed", {"passed": True}, _ForgedResult(passed="yes")],
+    [True, None, "passed", {"passed": True}, _ForgedResult(passed="yes")],  # pyright: ignore[reportArgumentType]
     ids=["bool", "none", "text", "dict", "forged"],
 )
 def test_a_checker_answering_anything_but_a_check_result_is_refused_typed(

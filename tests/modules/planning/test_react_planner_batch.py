@@ -143,6 +143,7 @@ def test_empty_thought_is_accepted():
     result = _parser()._parse_response(
         '{"thought": "", "actions": [{"tool_name": "calc", "tool_input": {"q": "1+1"}}]}'
     )
+    assert isinstance(result, ToolCallBatch) and result.thought is not None
     assert result.thought.text == ""
     assert result.actions[0].tool_name == "calc"
 

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.message import ToolCallBatch
+from fairlib.core.message import FinalAnswer, ToolCallBatch
 from fairlib.core.prompts import render_schema_example, render_schema_hint
 from fairlib.core.tool_input_schema import FinalAnswerInput
 from fairlib.core.tool_registry import ToolRegistry
@@ -93,7 +93,7 @@ def test_the_key_value_call_lines_under_an_action_read_back(name, schema) -> Non
     reply = "Thought: t\nAction:\n" + _kv_call_lines(name, schema)
     step = _kv_planner()._parse_response(reply)
     if name == "final_answer":
-        assert step.text == "[text]"
+        assert isinstance(step, FinalAnswer) and step.text == "[text]"
         return
     assert _read(step) == (name, json.loads(render_schema_example(schema)))
 
@@ -123,7 +123,7 @@ def test_the_json_call_inside_the_reply_envelope_reads_back(name, schema) -> Non
     reply = '{"thought": "t", "action": ' + _json_call(name, schema) + "}"
     step = _json_planner()._parse_response(reply)
     if name == "final_answer":
-        assert step.text == "[text]"
+        assert isinstance(step, FinalAnswer) and step.text == "[text]"
         return
     assert _read(step) == (name, json.loads(render_schema_example(schema)))
 

@@ -1894,7 +1894,9 @@ class TestADispatchPayload:
 
     def _sent(self, backend: _Backend) -> dict[str, Any]:
         frames = protocol.FrameDecoder().feed(backend.calls[0]["stdin"])
-        return frames[0][protocol.FIELD_ARGUMENTS]
+        arguments = frames[0][protocol.FIELD_ARGUMENTS]
+        assert isinstance(arguments, dict)
+        return arguments
 
     @pytest.mark.parametrize("level", [BOUNDED, ISOLATED])
     def test_programs_move_to_the_confinement(self, level: IsolationLevel) -> None:

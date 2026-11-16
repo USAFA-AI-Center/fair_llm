@@ -84,15 +84,17 @@ class _Answers(AbstractAgent):
         self.crash = crash
         self.calls = 0
 
-    async def arun(self, goal: object, *, resume: bool = False) -> str:
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
         self.calls += 1
-        goal = "Deploy the build" if isinstance(goal, ResumeInput) else goal
+        goal = "Deploy the build" if isinstance(user_input, ResumeInput) else user_input
         if self.crash is not None:
             raise self.crash
         log = self.session_log
+        assert log is not None
         if not (resume and log.last_request is not None and not log.turn.answered):
-            await self.session_log.append([Commit("user", Message.user(goal))])
-        await self.session_log.append([Commit("step", FinalAnswer("done"))])
+            assert isinstance(goal, str)
+            await log.append([Commit("user", Message.user(goal))])
+        await log.append([Commit("step", FinalAnswer("done"))])
         return "done"
 
 

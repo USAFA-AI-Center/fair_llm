@@ -105,6 +105,7 @@ async def test_stop_on_trip_ends_the_run_at_the_first_repeat_with_no_note(
     assert (stopped.threshold, stopped.step) == (2, 2)
     assert [(e.step, e.count, e.threshold) for e in heard] == [(2, 2, 2)]
     history = stopped.partial_history
+    assert history is not None
     assert [m for m in history if m.provenance is Provenance.CORRECTION] == []
     # The repeated call ran and its turn is committed, so the history ends with it.
     assert [m.role for m in history] == ["user"] + ["assistant", "user"] * 3

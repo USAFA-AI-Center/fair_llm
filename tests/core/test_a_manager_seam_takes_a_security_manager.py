@@ -27,6 +27,7 @@ from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.config import settings
 from fairlib.core.errors import ConfigurationError, SandboxUnavailableError
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.sandbox import (
@@ -71,6 +72,14 @@ _SEAM_MODEL = "fake-seam-model"
 
 def _model() -> ChatModel:
     return ChatModel(ScriptedAdapter(["a reply"] * 4))
+
+
+def _manager(agent: AbstractAgent) -> SecurityManager:
+    """The manager on the agent's executor, which the test expects to be there."""
+    assert agent.tool_executor is not None
+    manager = agent.tool_executor.security_manager
+    assert manager is not None
+    return manager
 
 
 def _agent(executor: ToolExecutor | None = None) -> SimpleAgent:
@@ -238,7 +247,7 @@ def test_the_evaluation_composition_takes_no_manager_and_builds_a_real_one(
             tools=("simple_calculator",),
         )
         agent = await asyncio.wait_for(build(task, tmp_path), 30)
-        return agent.tool_executor.security_manager
+        return _manager(agent)
 
     manager = asyncio.run(built())
     assert type(manager) is SecurityManager
@@ -314,19 +323,17 @@ async def test_a_loaded_agent_runs_on_the_workspace_the_factory_was_given(
     tmp_path: Path,
 ) -> None:
     agent = await AgentFactory(_model(), workspace=_Declares()).load(
-        _saved_tree(tmp_path)
+        _saved_tree(tmp_path)  # pyright: ignore[reportArgumentType]
     )
-    assert agent.tool_executor.security_manager.available_levels() == frozenset()
+    assert _manager(agent).available_levels() == frozenset()
 
 
 @pytest.mark.asyncio
 async def test_a_loaded_agent_runs_on_this_host_when_the_factory_is_given_none(
     tmp_path: Path,
 ) -> None:
-    agent = await AgentFactory(_model()).load(_saved_tree(tmp_path))
-    assert agent.tool_executor.security_manager.available_levels() == (
-        LocalWorkspace().isolation.levels
-    )
+    agent = await AgentFactory(_model()).load(_saved_tree(tmp_path))  # pyright: ignore[reportArgumentType]
+    assert _manager(agent).available_levels() == (LocalWorkspace().isolation.levels)
 
 
 def test_the_factory_refuses_a_workspace_that_is_not_one() -> None:
@@ -352,7 +359,9 @@ def _agent_doc(**workers: dict) -> dict:
 
 
 def _worker_named(agent: SimpleAgent, name: str) -> SimpleAgent:
-    return agent.tool_executor.tool_registry.get_by_name(name).worker
+    tool = agent.tool_executor.tool_registry.get_by_name(name)
+    assert isinstance(tool, WorkerAgentTool) and isinstance(tool.worker, SimpleAgent)
+    return tool.worker
 
 
 @pytest.mark.asyncio
@@ -362,11 +371,11 @@ async def test_every_level_of_a_nested_factory_tree_runs_on_the_factorys_workspa
     config = tmp_path / "tree.json"
     config.write_text(json.dumps(_agent_doc(Mid=_agent_doc(Leaf=_agent_doc()))))
     backend = _Declares()
-    top = await AgentFactory(_model(), workspace=backend).load(config)
+    top = await AgentFactory(_model(), workspace=backend).load(config)  # pyright: ignore[reportArgumentType]
     mid = _worker_named(top, "Mid")
     leaf = _worker_named(mid, "Leaf")
     for agent in (top, mid, leaf):
-        assert agent.tool_executor.security_manager.workspace is backend
+        assert _manager(agent).workspace is backend
 
 
 @pytest.mark.asyncio
@@ -387,11 +396,11 @@ async def test_every_level_of_a_loaded_team_runs_on_the_factorys_workspace(
         )
     )
     backend = _Declares()
-    team = await AgentFactory(_model(), workspace=backend).load_multi(config)
+    team = await AgentFactory(_model(), workspace=backend).load_multi(config)  # pyright: ignore[reportArgumentType]
     mid = _worker_named(team, "Mid")
     leaf = _worker_named(mid, "Leaf")
     for agent in (team, mid, leaf):
-        assert agent.tool_executor.security_manager.workspace is backend
+        assert _manager(agent).workspace is backend
 
 
 def test_a_nested_team_with_no_manager_takes_the_enclosing_managers_workspace() -> None:
@@ -406,7 +415,7 @@ def test_a_nested_team_with_no_manager_takes_the_enclosing_managers_workspace() 
         security_manager=SecurityManager(backend),
     )
     for agent in (outer, inner, leaf):
-        assert agent.tool_executor.security_manager.workspace is backend
+        assert _manager(agent).workspace is backend
 
 
 def test_a_nested_team_built_with_a_bag_and_no_manager_takes_the_enclosing_workspace() -> (
@@ -426,8 +435,8 @@ def test_a_nested_team_built_with_a_bag_and_no_manager_takes_the_enclosing_works
         security_manager=SecurityManager(backend),
     )
     for agent in (outer, inner, leaf):
-        assert agent.tool_executor.security_manager.workspace is backend
-    assert inner.tool_executor.security_manager.get_capability_bag() is bag
+        assert _manager(agent).workspace is backend
+    assert _manager(inner).get_capability_bag() is bag
 
 
 def test_a_team_built_with_a_bag_and_no_manager_runs_on_this_host_alone() -> None:
@@ -436,7 +445,7 @@ def test_a_team_built_with_a_bag_and_no_manager_runs_on_this_host_alone() -> Non
         _worker_tools(),
         capability_bag=CapabilityBag.from_grants(tools=["Worker"]),
     )
-    assert isinstance(team.tool_executor.security_manager.workspace, LocalWorkspace)
+    assert isinstance(_manager(team).workspace, LocalWorkspace)
 
 
 def test_a_workers_own_manager_keeps_its_own_workspace_under_an_enclosing_team() -> (
@@ -497,7 +506,7 @@ def test_a_tree_with_no_manager_anywhere_builds_one_workspace(
         teams.append(leaf)
     assert len(built) == 1
     for agent in teams:
-        assert agent.tool_executor.security_manager.workspace is built[0]
+        assert _manager(agent).workspace is built[0]
 
 
 def test_threads_at_the_first_call_all_get_the_one_workspace(
@@ -528,7 +537,7 @@ def test_a_worker_with_no_manager_anywhere_runs_on_the_one_workspace() -> None:
     )
     _, manager = bare._derive_child_manager(child)
     assert manager.workspace is _host_workspace()
-    assert bare.worker.tool_executor.security_manager is manager
+    assert _manager(bare.worker) is manager
 
 
 def test_a_worker_with_no_executor_and_no_manager_runs_on_the_one_workspace() -> None:
@@ -571,15 +580,11 @@ def test_a_team_around_a_team_on_the_one_workspace_replaces_its_implicit_manager
     leaf = _agent(ToolExecutor(ToolRegistry()))
     tool = WorkerAgentTool(leaf, name="Leaf", description="Works.")
     first = build_worker_manager(_model(), [tool], capability_bag=bag)
-    held_by_first = leaf.tool_executor.security_manager
+    held_by_first = _manager(leaf)
     second = build_worker_manager(_model(), [tool], capability_bag=bag)
     assert leaf.tool_executor.security_manager is not held_by_first
-    assert leaf.tool_executor.security_manager.get_capability_bag() == (
-        held_by_first.get_capability_bag()
-    )
-    assert first.tool_executor.security_manager.workspace is (
-        second.tool_executor.security_manager.workspace
-    )
+    assert _manager(leaf).get_capability_bag() == (held_by_first.get_capability_bag())
+    assert _manager(first).workspace is (_manager(second).workspace)
 
 
 def test_a_team_built_a_second_time_under_its_manager_says_nothing_of_keeping(
@@ -613,7 +618,7 @@ def test_a_nested_team_built_a_second_time_says_nothing_of_keeping(
         build_worker_manager(_model(), [tool], security_manager=manager)
     assert not any(_KEEPS in line for line in _worker_logs(caplog))
     for agent in (inner, leaf):
-        assert agent.tool_executor.security_manager.workspace is backend
+        assert _manager(agent).workspace is backend
 
 
 @pytest.mark.asyncio
@@ -634,7 +639,7 @@ async def test_a_loaded_team_says_nothing_of_keeping(
         )
     )
     with caplog.at_level(logging.INFO, logger="fairlib.modules.agent.worker_manager"):
-        await AgentFactory(_model(), workspace=_Declares()).load_multi(config)
+        await AgentFactory(_model(), workspace=_Declares()).load_multi(config)  # pyright: ignore[reportArgumentType]
     assert not any(_KEEPS in line for line in _worker_logs(caplog))
 
 
@@ -726,7 +731,9 @@ def _delegate(worker_tool: WorkerAgentTool, manager: Optional[SecurityManager]) 
         ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry, manager),
     )
-    return asyncio.run(asyncio.wait_for(parent.arun("go"), 30))
+    result = asyncio.run(asyncio.wait_for(parent.arun("go"), 30))
+    assert isinstance(result, str)
+    return result
 
 
 def _granted() -> CapabilityBag:
@@ -789,4 +796,5 @@ def test_the_workspace_is_required_and_comes_first() -> None:
         SecurityManager()  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         SecurityManager.from_settings(settings)  # type: ignore[call-arg]
-    assert "workspace" not in SecurityManager.__init__.__kwdefaults__
+    kwdefaults = SecurityManager.__init__.__kwdefaults__
+    assert kwdefaults is not None and "workspace" not in kwdefaults

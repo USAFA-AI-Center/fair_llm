@@ -60,7 +60,7 @@ def _refusal(request: CalculusInput) -> ToolInvocationError:
 
 def _same(value: str, expected: str) -> bool:
     """Whether SymPy's text for a result equals the expected expression."""
-    return simplify(sympify(value) - sympify(expected)) == 0
+    return simplify(sympify(value) - sympify(expected)) == 0  # pyright: ignore[reportOperatorIssue]
 
 
 _DERIVATIVES = [

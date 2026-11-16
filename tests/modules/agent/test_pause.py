@@ -28,11 +28,12 @@ from fairlib.core.generation_options import current_generation_options
 from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.lifecycle_hooks import LifecycleHooks
-from fairlib.core.message import Action, Thought, ToolCallBatch
+from fairlib.core.message import Action, Observation, Thought, ToolCallBatch
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_log import SessionLog
 from fairlib.core.session_records import (
     Answered,
+    Commit,
     InputRequest,
     InputResponse,
     NeedsInput,
@@ -47,7 +48,12 @@ from fairlib.core.types import SessionStatus, SideEffect, TextResult, Verificati
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.core.recorded_run import _Policy, _yes_to
-from tests.modules.agent.test_agent_authorizers import PATIENCE, _agent, _Probe
+from tests.modules.agent.test_agent_authorizers import (
+    PATIENCE,
+    _agent,
+    _Probe,
+    _StepsPlanner,
+)
 from tests.scripted_channel import ScriptedChannel, yes
 
 
@@ -165,6 +171,7 @@ def test_a_pause_writes_the_step_in_one_append_and_returns_what_waits() -> None:
     assert state.authorizers == ("first", "second")
     assert dict(state.tool_state) == {"kept": ("a",)}
     assert log.status is SessionStatus.PAUSED
+    assert isinstance(agent.planner, _StepsPlanner)
     assert agent.planner.calls == 1
 
 
@@ -258,7 +265,7 @@ def _appends(agent: SimpleAgent) -> List[List[str]]:
         seen.append([type(r).__name__ for r in records])
         await append(records)
 
-    log.append = spy  # type: ignore[method-assign]
+    log.append = spy
     return seen
 
 
@@ -267,7 +274,10 @@ def test_a_resume_input_runs_the_answered_call_and_the_run_goes_on() -> None:
     probe, writer = (
         agent.tool_executor.tool_registry.get_by_name(n) for n in ("probe", "writer")
     )
+    assert isinstance(probe, _Probe) and isinstance(writer, _Probe)
+    assert isinstance(agent.planner, _StepsPlanner)
     turn = agent.session_log.turn
+    assert turn.run_state is not None
     started: List[AgentRunStartEvent] = []
     agent.events.subscribe(AgentRunStartEvent, started.append)
     appends = _appends(agent)
@@ -294,7 +304,8 @@ def test_a_rewrite_that_does_not_validate_is_refused_and_writes_nothing() -> Non
     outcome = _go(agent.arun(_yes_to(waiting, input=["x"])))
     assert type(outcome) is PauseRefused and "does not validate" in str(outcome)
     assert agent.session_log.records == records
-    assert agent.tool_executor.tool_registry.get_by_name("writer").inputs == []
+    writer = agent.tool_executor.tool_registry.get_by_name("writer")
+    assert isinstance(writer, _Probe) and writer.inputs == []
 
 
 def test_a_resume_input_on_a_log_with_nothing_unfinished_is_refused() -> None:
@@ -320,7 +331,7 @@ def test_a_resumed_run_keeps_its_options_and_retries_and_not_the_keywords() -> N
     observed = [
         r.content.tool_output
         for r in agent.session_log.records
-        if getattr(r, "kind", "") == "observation"
+        if isinstance(r, Commit) and isinstance(r.content, Observation)
     ]
     assert json.loads(observed[-1]) == {"seed": 7}
 
@@ -346,6 +357,7 @@ def test_a_later_process_restores_the_run_and_says_what_changed(tmp_path: Any) -
         ToolRunStateIgnoredEvent(tool_name="gone"),
         AuthorizerChainChangedEvent(saved=("asks",), current=("asks", "added")),
     ]
+    assert agent.tool_executor.security_manager is not None
     assert agent.tool_executor.security_manager.get_external_tool_count() == 1
 
 
@@ -359,6 +371,8 @@ def test_a_refusal_on_a_resume_pass_keeps_the_pass_settled_work_then_raises() ->
     outcome = _go(agent.arun(_yes_to(waiting, input="c")))
     assert type(outcome) is ConfigurationError
     *_, observation, status = agent.session_log.records
+    assert isinstance(observation, Commit) and isinstance(status, Status)
+    assert isinstance(observation.content, Observation)
     assert (observation.kind, observation.content.tool_output) == ("observation", "x")
     assert status.status is SessionStatus.FAILED
     states = [call.state for call in agent.session_log.turn.calls]
@@ -375,7 +389,8 @@ def test_a_resume_after_a_refused_pass_keeps_each_entry_on_its_own_call() -> Non
         return Ask("?") if request.tool_input["input"] in "ab" else Allow()
 
     agent, waiting = _waiting("probe:a", "probe:b", "probe:c", answer=answer)
-    agent.planner._steps.insert(0, _step("probe:a"))  # type: ignore[attr-defined]
+    assert isinstance(agent.planner, _StepsPlanner)
+    agent.planner._steps.insert(0, _step("probe:a"))
     rewrite = {"b": {"input": "x"}}
     answers = ResumeInput(
         tuple(
@@ -390,10 +405,12 @@ def test_a_resume_after_a_refused_pass_keeps_each_entry_on_its_own_call() -> Non
     seen = {
         r.call_ids: r.content.tool_output
         for r in records
-        if getattr(r, "kind", "") == "observation"
+        if isinstance(r, Commit) and isinstance(r.content, Observation)
     }
-    step = next(r for r in records if getattr(r, "kind", "") == "step")
+    step = next(r for r in records if isinstance(r, Commit) and r.kind == "step")
+    assert isinstance(step.content, ToolCallBatch)
     state = agent.session_log.turn.run_state
+    assert state is not None
     assert state.tool_attempts == 2
     assert state.guard == tuple(
         guard_digest("probe", asked.tool_input, seen[(call_id,)])
@@ -408,7 +425,7 @@ class _NamedOnce(Authorizer):
         self.reads = 0
 
     @property
-    def name(self) -> str:  # type: ignore[override]
+    def name(self) -> str:  # pyright: ignore[reportIncompatibleVariableOverride]
         self.reads += 1
         if self.reads > 1:
             raise ZeroDivisionError("no name")
@@ -421,7 +438,8 @@ class _NamedOnce(Authorizer):
 def test_a_name_that_raises_after_the_check_is_saved_as_its_type() -> None:
     agent, waiting = _waiting("writer:b", authorizers=[_NamedOnce()])
     assert type(waiting) is NeedsInput
-    assert agent.session_log.turn.run_state.authorizers == ("asks", "_NamedOnce")
+    state = agent.session_log.turn.run_state
+    assert state is not None and state.authorizers == ("asks", "_NamedOnce")
 
 
 class _Asking(_Probe):
@@ -442,8 +460,8 @@ def test_a_resumed_call_counts_the_retries_it_spent_before_the_pause() -> None:
     asking = _Asking()
     agent, waiting = _waiting("asking:a", tools=(asking,), retries=1)
     assert asking.inputs == ["a", "a"]
-    assert dict(agent.session_log.turn.run_state.retries) == {
-        agent.session_log.turn.step.call_ids[0]: 1
-    }
+    turn = agent.session_log.turn
+    assert turn.run_state is not None and turn.step is not None
+    assert dict(turn.run_state.retries) == {turn.step.call_ids[0]: 1}
     assert _go(agent.arun(_yes_to(waiting))) == "done"
     assert asking.inputs == ["a", "a", "a"]

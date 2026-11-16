@@ -24,15 +24,15 @@ from tests.fake_adapter import FakeAdapter
 
 
 def _record(**overrides):
-    values = dict(
-        streaming=True,
-        tool_calling=False,
-        max_context_window=4096,
-        generation_options=frozenset({"max_tokens", "temperature"}),
-        tool_results=False,
-        max_stop_sequences=None,
-        guaranteed_concurrent_calls=None,
-    )
+    values = {
+        "streaming": True,
+        "tool_calling": False,
+        "max_context_window": 4096,
+        "generation_options": frozenset({"max_tokens", "temperature"}),
+        "tool_results": False,
+        "max_stop_sequences": None,
+        "guaranteed_concurrent_calls": None,
+    }
     values.update(overrides)
     return ModelCapabilities(**values)
 

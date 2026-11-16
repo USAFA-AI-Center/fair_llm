@@ -360,6 +360,7 @@ class TestAWholeReply:
         mocks["async_client"].messages.stream = MagicMock(return_value=stream_cm)
         chunks = collected(adapter.astream([Message.user("hi")]))
         assert [c.text for c in chunks] == ["sync ", "stream", ""]
+        assert chunks[-1].usage is not None
         assert chunks[-1].usage.completion_tokens == 3
 
 

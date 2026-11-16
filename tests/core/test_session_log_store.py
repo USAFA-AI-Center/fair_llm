@@ -217,7 +217,7 @@ class TestFork:
             with pytest.raises(InvalidAgentInputError):
                 await log.fork("job-8", position)
         with pytest.raises(ConfigurationError):
-            await log.fork("job-8", "6")
+            await log.fork("job-8", "6")  # pyright: ignore[reportArgumentType]
         with pytest.raises(ConfigurationError):
             await log.fork("", 6)
         assert not await store.exists("job-8")
@@ -360,7 +360,9 @@ class _HeldStore(MinimalSessionStore):
 class _DropFirst(Compactor):
     """Trims the oldest group."""
 
-    id = "drop-first"
+    @property
+    def id(self) -> str:
+        return "drop-first"
 
     async def compact(self, view: TranscriptView) -> Optional[Compaction]:
         return Compaction(0, 1, cause="trim") if view.groups else None

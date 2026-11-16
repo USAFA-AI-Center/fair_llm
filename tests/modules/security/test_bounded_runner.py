@@ -32,7 +32,7 @@ import time
 import tracemalloc
 import types
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Generic, Iterator, Optional, Sequence, TypeVar
 
 import pytest
 
@@ -332,7 +332,9 @@ class TestWhatTheChildInherits:
         monkeypatch.setenv("FAIR_LLM_SETTINGS", "/nonexistent/settings.yml")
         report = _run("report_environment").value
         assert isinstance(report, dict)
-        keys = set(report["environ_keys"])
+        environ_keys = report["environ_keys"]
+        assert isinstance(environ_keys, list)
+        keys = set(environ_keys)
         assert {"HOME", "TMPDIR", "MPLCONFIGDIR"} <= keys
         # LC_CTYPE is the interpreter's own locale coercion; the thread
         # variables are the child's own pinning.
@@ -340,6 +342,7 @@ class TestWhatTheChildInherits:
         allowed |= set(protocol.PINNED_THREAD_VARIABLES)
         assert keys <= allowed
         assert report["isolated_flag"] is True
+        assert isinstance(report["cwd"], str)
         cwd = Path(report["cwd"])
         assert cwd.parent == work_root.path
         assert not cwd.exists()
@@ -358,6 +361,7 @@ class TestWhatTheChildInherits:
             os.close(ours_write)
         assert isinstance(report, dict)
         held = report["open_fds"]
+        assert isinstance(held, dict)
         assert {"0", "1", "2"} <= set(held)
         assert ours.isdisjoint(held.values())
         assert held["0"] == "/dev/null"
@@ -365,7 +369,9 @@ class TestWhatTheChildInherits:
         # Whatever else is open is the child's own private channel: it is
         # close-on-exec, so nothing the entry point starts holds it.
         private = set(held) - {"0", "1", "2"}
-        assert all(report["cloexec_fds"][name] for name in private)
+        cloexec = report["cloexec_fds"]
+        assert isinstance(cloexec, dict)
+        assert all(cloexec[name] for name in private)
 
     def test_a_process_the_entry_point_starts_holds_only_the_standard_three(self):
         assert _run("grandchild_descriptors").value == [0, 1, 2]
@@ -1779,12 +1785,15 @@ class TestAvailability:
         assert spawned == []
 
 
-class _CountingProbe:
-    def __init__(self, answer: object) -> None:
+_Answer = TypeVar("_Answer")
+
+
+class _CountingProbe(Generic[_Answer]):
+    def __init__(self, answer: _Answer) -> None:
         self.answer = answer
         self.calls = 0
 
-    def __call__(self) -> object:
+    def __call__(self) -> _Answer:
         self.calls += 1
         return self.answer
 
@@ -1834,7 +1843,9 @@ class TestTheIsolationProbe:
 
     @linux_only
     def test_an_answer_that_is_not_a_support_record_is_refused(self, spawned):
-        runner = BoundedRunner(isolation_probe=_CountingProbe({"reason": ""}))
+        runner = BoundedRunner(
+            isolation_probe=_CountingProbe({"reason": ""})  # pyright: ignore[reportArgumentType]
+        )
         with pytest.raises(ConfigurationError, match="ConfinementSupport"):
             runner.available_levels()
         with pytest.raises(ConfigurationError, match="ConfinementSupport"):
@@ -2215,7 +2226,7 @@ class TestOriginRules:
     """What the parent lets an isolated child read of the modules it runs."""
 
     @pytest.fixture
-    def project(self, tmp_path, monkeypatch) -> Path:
+    def project(self, tmp_path, monkeypatch) -> Iterator[Path]:
         root = tmp_path / "project"
         root.mkdir()
         monkeypatch.syspath_prepend(str(root))
@@ -2479,7 +2490,9 @@ class TestTheTaskBound:
         seen = result.value
         assert isinstance(seen, dict)
         assert seen["pid"] == seen["pgid"] == seen["sid"]
-        assert "XDG_RUNTIME_DIR" not in seen["environ_keys"]
+        environ_keys = seen["environ_keys"]
+        assert isinstance(environ_keys, list)
+        assert "XDG_RUNTIME_DIR" not in environ_keys
 
     def test_some_fork_past_the_cap_fails_in_the_child(self):
         # The cap counts threads as well as processes, so where exactly the
@@ -2848,6 +2861,7 @@ class TestTheScratchDirectory:
     def test_home_tmpdir_and_the_plot_cache_are_a_subdirectory_of_the_work_dir(self):
         report = _run("report_environment").value
         assert isinstance(report, dict)
+        assert isinstance(report["cwd"], str)
         scratch = os.path.join(report["cwd"], ".cache")
         assert report["scratch"] == {
             "HOME": scratch,

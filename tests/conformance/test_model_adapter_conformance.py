@@ -27,6 +27,7 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    Union,
 )
 
 import pytest
@@ -42,7 +43,7 @@ from fairlib import (
 from fairlib.conformance import CheckStatus, ConformanceReport, model_adapters
 from fairlib.conformance._bounded import CallDeadlineError
 from fairlib.conformance.model_adapters import SUITE
-from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.conformance.partners import ScriptedAdapter, _Step
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import AdapterError, ConfigurationError, DegradedResponse
 from fairlib.core.events import AddedNullsRemovedEvent
@@ -50,6 +51,7 @@ from fairlib.core.message import (
     DoneReason,
     MediaBlock,
     Message,
+    Role,
     ToolCallBlock,
     ToolResultBlock,
     Usage,
@@ -181,11 +183,12 @@ class _Wide(AbstractModelAdapter):
         }
 
     def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
-        rest = tuple(m.role for m in request.messages if m.role != "system")
-        system = len(rest) != len(request.messages)
-        return PreparedRequest(
-            self.body(request, stream=stream), (("system",) if system else ()) + rest
+        rest: Tuple[Role, ...] = tuple(
+            m.role for m in request.messages if m.role != "system"
         )
+        system = len(rest) != len(request.messages)
+        lead: Tuple[Role, ...] = ("system",) if system else ()
+        return PreparedRequest(self.body(request, stream=stream), lead + rest)
 
     async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
         if payload["capture"]:
@@ -251,7 +254,7 @@ def _wide_case(
         "timeout_seconds": 5.0,
     }
     settings.update(changes)
-    return ModelAdapterCase(make=make, **settings)
+    return ModelAdapterCase(make=make, **settings)  # pyright: ignore[reportArgumentType]
 
 
 def _check(case: ModelAdapterCase) -> ConformanceReport:
@@ -357,6 +360,7 @@ class _Body:
 class _ObjectPayload(_Wide):
     def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
         prepared = super().prepare(request, stream=stream)
+        assert isinstance(prepared.payload, dict)
         return PreparedRequest(_Body(prepared.payload), prepared.roles)
 
     async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
@@ -588,6 +592,7 @@ class _DefaultReprPayload(_Wide):
 
     def prepare(self, request: ModelRequest, *, stream: bool) -> PreparedRequest:
         prepared = super().prepare(request, stream=stream)
+        assert isinstance(prepared.payload, dict)
         return PreparedRequest(self.Payload(prepared.payload), prepared.roles)
 
     async def generate(self, payload: Any) -> AsyncIterator[ModelEvent]:
@@ -619,13 +624,16 @@ class _ScriptsOneScenario(_Wide):
         return ScriptedAdapter(scenario)
 
 
+_Played = Union[_Step, str]
+
+
 class _EveryCall(ScriptedAdapter):
     """Plays one step on every call, as ScriptedAdapter does for a scenario.
 
     A step given as a callable is built afresh for each call.
     """
 
-    def __init__(self, step: Any) -> None:
+    def __init__(self, step: Union[_Played, Callable[[], _Played]]) -> None:
         super().__init__([])
         self.step = step
 
@@ -1106,6 +1114,7 @@ class _BlocksOnCancellation(_HangsAs):
 class _KeepsHangingAfterOneCancellation(_HangsAs):
     async def on_cancel(self) -> AsyncIterator[ModelEvent]:
         await asyncio.Event().wait()
+        return
         yield
 
 
@@ -1595,7 +1604,7 @@ def test_the_default_settle_needs_no_scenario_wired_for_its_failure() -> None:
             return None
         return ScriptedAdapter(scenario)
 
-    report = _check(ModelAdapterCase(make=make))
+    report = _check(ModelAdapterCase(make=make))  # pyright: ignore[reportArgumentType]
     assert report.ok, report.render()
     assert _status(report, "settle_failure_reads_again") is CheckStatus.NOT_APPLICABLE
 
@@ -1638,7 +1647,7 @@ def test_no_failure_scenario_at_all_is_not_applicable() -> None:
 
 def test_a_case_with_no_reply_at_all_fails_every_row_with_the_reason() -> None:
     """Every row reads the adapter make gives for REPLY, so with none no row can run."""
-    report = _check(ModelAdapterCase(make=lambda scenario: None))
+    report = _check(ModelAdapterCase(make=lambda scenario: None))  # pyright: ignore[reportArgumentType]
     assert not report.ok
     assert _failing(report) == frozenset(_ROWS)
     assert "NoneType" in _detail(report, "describe")

@@ -16,7 +16,7 @@ import fairlib.core.session_records
 from fairlib.core.errors import ConfigurationError, InvalidAgentInputError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import FairlibEvent
-from fairlib.core.message import Message, Provenance, ToolCallBlock
+from fairlib.core.message import Message, Observation, Provenance, ToolCallBlock
 from fairlib.core.session_log import CallState, SessionLog, TranscriptView, TurnFold
 from fairlib.core.session_records import (
     SESSION_RECORD_TYPES,
@@ -25,6 +25,7 @@ from fairlib.core.session_records import (
     Commit,
     InputRequest,
     InputResponse,
+    LogRecord,
     Pending,
     PendingCall,
     Range,
@@ -122,7 +123,7 @@ class TestWriting:
     async def test_append_refuses_what_is_not_a_record_and_writes_nothing(self) -> None:
         log = SessionLog()
         with pytest.raises(InvalidAgentInputError, match="not a session record"):
-            await log.append([_user("kept out"), Message.user("not a record")])
+            await log.append([_user("kept out"), Message.user("not a record")])  # pyright: ignore[reportArgumentType]
         assert log.records == ()
 
     @pytest.mark.asyncio
@@ -152,7 +153,9 @@ class TestWriting:
         assert [type(record) for record in seen] == [Rewound, Reset]
 
     def test_only_one_method_writes_to_the_record_list(self) -> None:
-        source = Path(inspect.getsourcefile(SessionLog)).read_text(encoding="utf-8")
+        source_file = inspect.getsourcefile(SessionLog)
+        assert source_file is not None
+        source = Path(source_file).read_text(encoding="utf-8")
         tree = ast.parse(source)
         cls = next(
             node
@@ -233,7 +236,9 @@ class TestPurity:
         assert not inspect.iscoroutinefunction(
             inspect.getattr_static(SessionLog, "turn").fget
         )
-        tree = ast.parse(Path(inspect.getsourcefile(SessionLog)).read_text("utf-8"))
+        source_file = inspect.getsourcefile(SessionLog)
+        assert source_file is not None
+        tree = ast.parse(Path(source_file).read_text("utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom):
                 assert node.module is not None
@@ -412,7 +417,7 @@ class TestRewind:
         log = SessionLog()
         await log.append([_user("a")])
         with pytest.raises(InvalidAgentInputError):
-            await log.append([_user("b"), "not a record"])
+            await log.append([_user("b"), "not a record"])  # pyright: ignore[reportArgumentType]
         await log.append([_user("c"), _user("d")])
         with pytest.raises(InvalidAgentInputError, match="boundary"):
             await log.rewind(2)
@@ -436,6 +441,7 @@ class TestReset:
         assert isinstance(log.records[-1], Reset)
         first = log.records[0]
         assert isinstance(first, Commit)
+        assert isinstance(first.content, Message)
         assert first.content.text == "a"
 
     @pytest.mark.asyncio
@@ -573,7 +579,7 @@ class TestRangeOverAnUnfinishedStep:
         log = SessionLog()
         await log.append([_user("a")])
         with pytest.raises(InvalidAgentInputError):
-            await log.append([_step("s", "c1"), _observation("c1"), "not a record"])
+            await log.append([_step("s", "c1"), _observation("c1"), "not a record"])  # pyright: ignore[reportArgumentType]
         assert len(log.records) == 1
         assert log.position == 1
 
@@ -787,7 +793,7 @@ class TestCallIds:
     async def test_a_refused_append_leaves_its_call_ids_free(self) -> None:
         log = SessionLog()
         with pytest.raises(InvalidAgentInputError):
-            await log.append([_step("s", "c1"), "not a record"])
+            await log.append([_step("s", "c1"), "not a record"])  # pyright: ignore[reportArgumentType]
         await log.append([_step("s", "c1")])
         assert _states(log) == ["may_have_started"]
 
@@ -1124,7 +1130,10 @@ class TestPublishing:
         await log.reset()
         assert seen == list(log.records)
         assert {type(event) for event in seen} == set(SESSION_RECORD_TYPES)
-        assert all(event.session_id == log.session_id for event in seen)
+        assert all(
+            isinstance(event, LogRecord) and event.session_id == log.session_id
+            for event in seen
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("cls", SESSION_RECORD_TYPES)
@@ -1361,6 +1370,7 @@ class TestStatus:
         assert log.last_status is None
         await log.append([Status(SessionStatus.RUNNING, {"course": "math142"})])
         assert log.last_status is log.records[-1]
+        assert log.last_status is not None
         assert log.last_status.metadata == {"course": "math142"}
         assert log.status is SessionStatus.RUNNING
 
@@ -1888,7 +1898,10 @@ class TestPurge:
         await log.append([_step("one"), _completed()])
         await log.append([_running(), _user("lost")])
         await log.append([Status(SessionStatus.FAILED)])
-        rewind_to, _ = log.last_request
+        last_request = log.last_request
+        assert last_request is not None
+        rewind_to, _ = last_request
+        assert rewind_to is not None
         await log.append([Rewound(rewind_to), _running(), _user("b")])
         await log.append([Range(0, 4, "trim")])
         await log.append(
@@ -1952,6 +1965,7 @@ class TestPublishedRecordsAreFrozen:
         message = Message.user("a", metadata={"tags": ["x"], "by": {"name": "me"}})
         await log.append([Commit("user", message)])
         (record,) = heard
+        assert isinstance(record.content, Message)
         with pytest.raises(TypeError):
             record.content.metadata["by"]["name"] = "them"
         assert not hasattr(record.content.metadata["tags"], "append")
@@ -2113,11 +2127,15 @@ class TestAbandon:
         assert [type(record) for record in added] == [Commit, Commit, Status]
         assert [record.boundary for record in added] == [False, False, True]
         for record, call_id in zip(added, ["c2", "c3"]):
+            assert isinstance(record, Commit)
+            assert isinstance(record.content, Observation)
             assert record.call_ids == (call_id,)
             assert record.taint is Taint.CLEAN
             assert record.content.tool_name == "f"
             assert "may have started: no one came" in record.content.tool_output
-        assert added[-1].status is SessionStatus.FAILED
+        last = added[-1]
+        assert isinstance(last, Status)
+        assert last.status is SessionStatus.FAILED
         assert log.status is SessionStatus.FAILED
         assert log.turn.unfinished is False
 

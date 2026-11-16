@@ -217,13 +217,13 @@ def test_hook_and_verifier_feedback_bound_holds_against_a_lying_str(
 
 class _HostileClass:
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         raise RuntimeError("hostile __class__")
 
 
 class _LyingClass:
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return int
 
 
@@ -249,7 +249,7 @@ def test_exact_isinstance_uses_the_real_type():
     assert exact_isinstance(_LyingClass(), int) is False
     assert exact_isinstance(_LyingClass(), _LyingClass) is True
     assert exact_isinstance(ValueError("x"), (TypeError, ValueError)) is True
-    assert exact_isinstance(object(), "not a type") is False
+    assert exact_isinstance(object(), "not a type") is False  # pyright: ignore[reportArgumentType, reportCallIssue]
 
 
 class TestExactBytes:
@@ -583,7 +583,7 @@ def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
     elif site == "executor_max_observation_chars":
         ToolExecutor(ToolRegistry(), max_observation_chars=value)  # type: ignore[arg-type]
     elif site in ("observation_snip_chars", "max_summary_chars"):
-        SummarizingCompactor(ChatModel(ScriptedAdapter([])), **{site: value})
+        SummarizingCompactor(ChatModel(ScriptedAdapter([])), **{site: value})  # pyright: ignore[reportArgumentType]
     elif site == "budget_estimated_completion_tokens":
         CostBudget(estimated_completion_tokens=value)  # type: ignore[arg-type]
     elif site == "budget_from_settings":
@@ -663,7 +663,7 @@ class _Spoofed:
     """An object whose __class__ claims a type it is not."""
 
     @property  # type: ignore[misc]
-    def __class__(self):  # noqa: D401
+    def __class__(self):  # noqa: D401  # pyright: ignore[reportIncompatibleMethodOverride]
         return ChatModel
 
 
@@ -709,9 +709,9 @@ def _refusals() -> Iterator[tuple[object, str]]:
         stream_filter=object(),  # type: ignore[arg-type]
     )
     yield (
-        lambda: ChatModel(object()),
+        lambda: ChatModel(object()),  # pyright: ignore[reportArgumentType]
         "ChatModel takes an AbstractModelAdapter; got object.",
-    )  # type: ignore[arg-type]
+    )
     yield (
         lambda: SecurityManager(LocalWorkspace(), input_channel=object()),  # type: ignore[arg-type]
         "SecurityManager.input_channel takes an InputChannel; got object. None is accepted.",
@@ -721,17 +721,17 @@ def _refusals() -> Iterator[tuple[object, str]]:
         "consume_model_stream stream_filter takes an AbstractStreamFilter; got object. None is accepted.",
     )
     yield (
-        lambda: ToolRegistry().add_source(object()),
+        lambda: ToolRegistry().add_source(object()),  # pyright: ignore[reportArgumentType]
         "ToolRegistry.add_source takes a ToolSource; got object.",
-    )  # type: ignore[arg-type]
+    )
     yield (
-        lambda: TraceRecorder(object()),
+        lambda: TraceRecorder(object()),  # pyright: ignore[reportArgumentType]
         "TraceRecorder takes an AgentEventBus; got object.",
-    )  # type: ignore[arg-type]
+    )
     yield (
-        lambda: render_side_effect_hint("x", False),
+        lambda: render_side_effect_hint("x", False),  # pyright: ignore[reportArgumentType]
         "render_side_effect_hint takes a SideEffect; got str.",
-    )  # type: ignore[arg-type]
+    )
 
 
 def test_an_argument_of_another_type_is_refused_in_the_checked_words() -> None:

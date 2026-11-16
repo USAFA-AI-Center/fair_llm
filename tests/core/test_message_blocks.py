@@ -32,7 +32,7 @@ class _NameRaises(type):
     """A metaclass whose __name__ raises when read."""
 
     @property
-    def __name__(cls):
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("hostile __name__")
 
 
@@ -71,7 +71,7 @@ class TestBlocks:
         assert block.text == "real"
 
     def test_media_holds_any_media_type(self):
-        block = MediaBlock("audio/wav", bytearray(b"riff"))
+        block = MediaBlock("audio/wav", bytearray(b"riff"))  # pyright: ignore[reportArgumentType]
         assert block.media_type == "audio/wav"
         assert block.data == b"riff"
         assert type(block.data) is bytes
@@ -112,7 +112,7 @@ class TestBlocks:
         assert isinstance(block.arguments["values"], tuple)
         assert isinstance(block.arguments["values"][1], MappingProxyType)
         with pytest.raises(TypeError):
-            block.arguments["new"] = 1
+            block.arguments["new"] = 1  # pyright: ignore[reportIndexIssue]
 
     @pytest.mark.parametrize(
         ("arguments", "shown"),
@@ -222,7 +222,7 @@ class TestFactories:
 
     def test_a_tool_result_takes_no_importance(self):
         with pytest.raises(TypeError):
-            Message.tool_result("c1", "42", importance="pinned")
+            Message.tool_result("c1", "42", importance="pinned")  # pyright: ignore[reportCallIssue]
 
     @pytest.mark.parametrize(
         "factory", [Message.user, Message.system, Message.assistant]
@@ -236,14 +236,14 @@ class TestFactories:
 class TestContentRefusal:
     def test_a_plain_string_in_content_is_refused(self):
         with pytest.raises(ConfigurationError, match=r"Message\.user"):
-            Message(role="user", content="hello")
+            Message(role="user", content="hello")  # pyright: ignore[reportArgumentType]
 
     def test_a_str_subclass_in_content_is_refused(self):
         class Forged(str):
             pass
 
         with pytest.raises(ConfigurationError, match=r"Message\.user"):
-            Message(role="user", content=Forged("hello"))
+            Message(role="user", content=Forged("hello"))  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize("value", [None, 5, {"text": "x"}, b"x"])
     def test_content_that_is_not_a_sequence_of_blocks_is_refused(self, value):
@@ -287,14 +287,14 @@ class TestContentRefusal:
 
     def test_a_list_of_blocks_is_stored_as_a_tuple(self):
         blocks = [TextBlock("x")]
-        message = Message(role="user", content=blocks)
+        message = Message(role="user", content=blocks)  # pyright: ignore[reportArgumentType]
         blocks.append(TextBlock("y"))
         assert message.content == (TextBlock("x"),)
 
     def test_the_removed_fields_are_not_constructor_arguments(self):
         for keyword in ("images", "tool_calls", "tool_call_id", "name"):
             with pytest.raises(TypeError):
-                Message(role="user", content=(), **{keyword: None})
+                Message(role="user", content=(), **{keyword: None})  # pyright: ignore[reportArgumentType]
 
     def test_the_fields_are_the_contract(self):
         assert [item.name for item in dataclasses.fields(Message)] == [
@@ -380,12 +380,14 @@ class TestToolTurnRule:
                 Message(role="tool", content=(TextBlock("r"),)),
             ]
         )
+        assert found is not None
         assert "no tool_call_id" in found
 
     def test_a_result_that_answers_no_call_is_named(self):
         found = tool_turn_violation(
             [self._call_turn("c1"), Message.tool_result("zz", "r")]
         )
+        assert found is not None
         assert "matches no tool_calls entry" in found
 
     def test_two_calls_sharing_an_id_are_named(self):
@@ -394,11 +396,14 @@ class TestToolTurnRule:
 
     def test_an_empty_call_id_is_named(self):
         found = tool_turn_violation([self._call_turn("")])
+        assert found is not None
         assert "no non-empty str id" in found
 
     def test_arguments_that_are_not_a_mapping_are_named(self):
-        turn = Message(role="assistant", content=(ToolCallBlock("c1", "calc", "{}"),))
-        assert "arguments are not a mapping" in tool_turn_violation([turn])
+        turn = Message(role="assistant", content=(ToolCallBlock("c1", "calc", "{}"),))  # pyright: ignore[reportArgumentType]
+        found = tool_turn_violation([turn])
+        assert found is not None
+        assert "arguments are not a mapping" in found
 
 
 class TestCoalesce:
@@ -508,7 +513,9 @@ class TestWire:
         )
         data = message.to_dict()
         data["content"][0]["arguments"]["a"].append(2)
-        assert message.content[0].arguments["a"] == (1,)
+        call = message.content[0]
+        assert isinstance(call, ToolCallBlock)
+        assert call.arguments["a"] == (1,)
 
     def test_a_string_content_is_refused_at_the_current_shape(self):
         with pytest.raises(ConfigurationError, match="content"):

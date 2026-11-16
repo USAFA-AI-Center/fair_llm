@@ -530,7 +530,7 @@ def test_a_sync_progress_callback_is_refused_when_it_answers(tmp_path, files):
         return None
 
     with pytest.raises(DocumentProcessingError, match="progress callback"):
-        asyncio.run(tool.load_documents_from_folder(progress_callback=sync_cb))
+        asyncio.run(tool.load_documents_from_folder(progress_callback=sync_cb))  # pyright: ignore[reportArgumentType]
 
 
 def test_a_progress_callbacks_raw_failure_is_wrapped_with_its_cause(tmp_path):
@@ -753,7 +753,9 @@ def test_default_files_directory_is_the_settings_value(restore_settings_singleto
 
     tool = dp_mod.DocumentProcessor()
 
-    assert tool.files_directory == config_mod.settings.rag_system.paths.files_directory
+    rag_system = config_mod.settings.rag_system
+    assert rag_system is not None
+    assert tool.files_directory == rag_system.paths.files_directory
     assert tool.files_directory == "./uploads"
 
 

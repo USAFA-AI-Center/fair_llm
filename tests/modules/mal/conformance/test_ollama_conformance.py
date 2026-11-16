@@ -10,9 +10,8 @@ import asyncio
 import json
 from typing import Any, Dict, List
 
+import httpx
 import pytest
-
-httpx = pytest.importorskip("httpx", reason="httpx not installed")
 
 from fairlib.conformance import CheckStatus, check_conformance
 from fairlib.conformance.model_adapters import ModelAdapterCase, ModelScenario

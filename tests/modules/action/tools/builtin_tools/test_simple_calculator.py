@@ -44,6 +44,7 @@ async def test_a_whole_number_result_is_an_int_and_any_other_a_float(
     result = await SimpleCalculatorTool().acall(
         CalculatorInput(expression=expression), call_context(SimpleCalculatorTool())
     )
+    assert isinstance(result, CalculatorResult)
     assert result.value == value and type(result.value) is kind
     assert result.render() == f"The result of '{expression}' is {shown}"
 

@@ -102,8 +102,12 @@ def private_imports(sources: Sources) -> Iterator[str]:
 def private_attributes(sources: Sources) -> Iterator[str]:
     holders: Dict[str, Set[str]] = defaultdict(set)
     for path, node in _nodes(sources):
-        stored = isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
-        for name in _defined(node) | ({node.attr} if stored else set()):
+        stored = (
+            {node.attr}
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store)
+            else set()
+        )
+        for name in _defined(node) | stored:
             holders[name].add(_package(path))
     for path, node in _nodes(sources):
         if isinstance(node, ast.Attribute) and _private(node.attr):
@@ -139,6 +143,7 @@ def shipped_type_checks(sources: Sources) -> Iterator[str]:
                 checked = operands
         hit = sorted(set().union(*map(_names, checked)) & (reached - interfaces))
         if hit and path not in COMPOSITION_ROOTS:
+            assert isinstance(node, ast.expr)
             yield f"{path}:{node.lineno} checks {hit}"
 
 
@@ -153,7 +158,12 @@ def members_by_name(sources: Sources) -> Iterator[str]:
         if isinstance(node, ast.Call) and len(node.args) > 1:
             name = node.args[1]
             probes = _names(node.func) & {"getattr", "hasattr", "setattr", "delattr"}
-            if probes and isinstance(name, ast.Constant) and name.value in members:
+            if (
+                probes
+                and isinstance(name, ast.Constant)
+                and isinstance(name.value, str)
+                and name.value in members
+            ):
                 if not _private(name.value) and path not in MEMBER_BY_NAME:
                     yield f"{path}:{node.lineno} reads {name.value} by name"
 

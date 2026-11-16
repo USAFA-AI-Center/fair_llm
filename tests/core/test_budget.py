@@ -419,7 +419,7 @@ def test_cost_budget_attachments_release_when_buses_collected():
     for bus in buses:
         budget.attach(bus)
     assert len(budget._attachments) == 20
-    del buses, bus
+    del buses, bus  # pyright: ignore[reportPossiblyUnboundVariable]
     gc.collect()
     live = AgentEventBus()
     budget.attach(live)
@@ -502,7 +502,6 @@ def test_reserve_before_call_counts_pending_day_deltas(tmp_path: Path):
     )
     with budget._lock:
         budget._pending_day_deltas[budget._day_key] = 9.0
-        budget._day_spent = 9.0
     # Disk alone is 0; with pending 9.0, estimate 5.0 must refuse (9+5 > 10).
     with pytest.raises(BudgetExceededError) as excinfo:
         asyncio.run(budget.reserve_before_call(5.0))
@@ -612,14 +611,6 @@ def test_budget_exceeded_warns_once_without_attached_bus(caplog):
 def test_negative_ceiling_rejected():
     with pytest.raises(ConfigurationError):
         CostBudget(session_usd_ceiling=-1.0)
-
-
-def _ledger_budget(ledger: Path) -> CostBudget:
-    return CostBudget(
-        day_usd_ceiling=5.0,
-        pricing=CostRates(usd_per_prompt_token=1.0),
-        ledger=FileCostLedger(ledger),
-    )
 
 
 @pytest.mark.parametrize(

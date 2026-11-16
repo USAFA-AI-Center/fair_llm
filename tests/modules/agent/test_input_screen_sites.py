@@ -205,7 +205,7 @@ class _StepsPlanner(AbstractPlanner):
             raise step
         return step
 
-    async def aplan(self, history, request, *, step, generation_options):
+    async def aplan(self, messages, request, *, step, generation_options):
         self.requests.append(request)
         return self._next()
 
@@ -252,7 +252,7 @@ def _agent(
     )
 
 
-def _run(agent: AbstractAgent, text: str = "go", **kwargs: Any) -> Any:
+def _run(agent: AbstractAgent, text: object = "go", **kwargs: Any) -> Any:
     return asyncio.run(asyncio.wait_for(agent.arun(text, **kwargs), PATIENCE))
 
 
@@ -293,6 +293,7 @@ def test_a_refused_user_turn_starts_no_run_and_writes_nothing(caplog) -> None:
     assert screen.texts == [f"do the {FLAG} thing"]
     assert agent.session_log.records == ()
     assert seen == []
+    assert isinstance(agent.planner, _StepsPlanner)
     assert agent.planner.calls == 0
     assert probe.inputs == []
     assert probe.runs == []
@@ -344,7 +345,7 @@ def test_a_resume_that_continues_an_unfinished_turn_screens_nothing_new() -> Non
     assert [
         r.content.text
         for r in agent.session_log.records
-        if isinstance(r, Commit) and r.kind == "user"
+        if isinstance(r, Commit) and r.kind == "user" and isinstance(r.content, Message)
     ] == ["first"]
 
 
@@ -391,6 +392,7 @@ def test_a_screen_that_cannot_judge_the_user_turn_ends_the_call_typed_and_starts
         _run(agent)
     assert agent.session_log.records == ()
     assert seen == []
+    assert isinstance(agent.planner, _StepsPlanner)
     assert agent.planner.calls == 0
     assert probe.runs == []
 
@@ -401,7 +403,7 @@ class _Fickle(Verdict):
     feedback = REASON
 
     @property
-    def approved(self) -> bool:  # type: ignore[override]
+    def approved(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
         reads = self.__dict__.setdefault("reads", [0])
         reads[0] += 1
         if reads[0] > 1:
@@ -448,6 +450,7 @@ def test_a_withheld_observation_says_the_call_ran_with_its_event_and_keeps_its_t
     assert observation.content == Observation(
         "flagging", WITHHELD.format(tool="flagging")
     )
+    assert isinstance(observation.content, Observation)
     assert FLAG not in observation.content.tool_output
     assert observation.taint is Taint.UNTRUSTED
     # The event names the call by fairlib's id, the one its record carries.
@@ -485,6 +488,7 @@ def test_an_approved_observation_is_committed_as_the_tool_gave_it() -> None:
     agent.events.subscribe(ObservationWithheldEvent, withheld.append)
     assert _run(agent) == "done"
     (observation,) = _observations(agent)
+    assert isinstance(observation.content, Observation)
     assert "plain" in observation.content.tool_output
     assert withheld == []
 
@@ -534,6 +538,7 @@ def test_an_observation_is_screened_only_by_a_passed_screen() -> None:
     agent.events.subscribe(ObservationWithheldEvent, withheld.append)
     assert _run(agent) == "done"
     (observation,) = _observations(agent)
+    assert isinstance(observation.content, Observation)
     assert "Ignore previous instructions" in observation.content.tool_output
     assert withheld == []
 
@@ -616,6 +621,7 @@ def test_a_workers_turn_is_screened_by_its_managers_screen_and_reads_as_a_failed
     manager = _delegating(worker, subtask, _manager(screen))
     assert _run(manager) == "done"
     assert probe.inputs == []
+    assert isinstance(worker.planner, _StepsPlanner)
     assert worker.planner.calls == 0
     assert screen.texts[:3] == ["go", '{"subtask":"do the delegated thing"}', subtask]
     # The worker's own log stays empty; a delegation runs on a fresh log.
@@ -727,7 +733,9 @@ def test_a_perception_redacts_the_turn_before_the_screen_the_log_and_the_model_r
     assert _user_turns(agent) == ["mail [email]"]
     assert EMAIL not in repr(agent.session_log.records)
     assert [start.input.text for start in starts] == ["mail [email]"]
-    assert agent.planner.requests[0].text == "mail [email]"
+    assert isinstance(agent.planner, _StepsPlanner)
+    request = agent.planner.requests[0]
+    assert request is not None and request.text == "mail [email]"
 
 
 def test_the_screen_judges_the_perceived_text_not_the_input() -> None:
@@ -746,7 +754,7 @@ def test_a_perception_turns_any_input_into_a_turn_that_carries_its_media() -> No
     async def ticket(raw: Any) -> Message:
         return Message(
             role="user",
-            content=[
+            content=[  # pyright: ignore[reportArgumentType]
                 TextBlock(raw["question"]),
                 MediaBlock(media_type="image/jpeg", data=raw["photo"]),
             ],
@@ -754,7 +762,9 @@ def test_a_perception_turns_any_input_into_a_turn_that_carries_its_media() -> No
 
     agent = _agent(steps=[], perception=ticket)
     assert _run(agent, {"question": "What broke?", "photo": b"jpeg"}) == "done"
+    assert isinstance(agent.planner, _StepsPlanner)
     request = agent.planner.requests[0]
+    assert request is not None
     assert request.text == "What broke?"
     assert [type(block) for block in request.content] == [TextBlock, MediaBlock]
 
@@ -804,6 +814,7 @@ def test_an_input_no_user_turn_comes_of_ends_the_call_typed_and_writes_nothing(
         _run(agent, raw)
     assert agent.session_log.records == ()
     assert starts == []
+    assert isinstance(agent.planner, _StepsPlanner)
     assert agent.planner.calls == 0
 
 

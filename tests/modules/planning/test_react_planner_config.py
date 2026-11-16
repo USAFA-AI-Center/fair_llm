@@ -129,14 +129,14 @@ def test_the_defaults_are_json_action_at_one_action():
 def test_the_reply_format_is_read_only():
     planner = ReActPlanner(reply_model(""), _registry(1))
     with pytest.raises(AttributeError):
-        planner.reply_format = ReplyFormat.KEY_VALUE
+        planner.reply_format = ReplyFormat.KEY_VALUE  # pyright: ignore[reportAttributeAccessIssue]
     assert planner.reply_format is ReplyFormat.JSON_ACTION
 
 
 def test_the_count_is_read_only():
     planner = ReActPlanner(reply_model(""), _registry(1), max_actions_per_turn=4)
     with pytest.raises(AttributeError):
-        planner.max_actions_per_turn = 2
+        planner.max_actions_per_turn = 2  # pyright: ignore[reportAttributeAccessIssue]
     assert planner.max_actions_per_turn == 4
 
 
@@ -180,7 +180,7 @@ def test_a_batch_refuses_the_action_object_stating_the_actions_shape():
 @pytest.mark.parametrize("keyword", ["provider", "tool_input_mode", "sanitizer"])
 def test_a_removed_planner_keyword_is_a_type_error(keyword):
     with pytest.raises(TypeError, match=keyword):
-        ReActPlanner(reply_model(""), _registry(1), **{keyword: "x"})
+        ReActPlanner(reply_model(""), _registry(1), **{keyword: "x"})  # pyright: ignore[reportArgumentType]
 
 
 # The constrained path: every configuration stores the JSON form, which
@@ -386,7 +386,7 @@ def test_a_hook_block_holding_a_lone_surrogate_ends_the_run_and_is_stored_escape
     answer = asyncio.run(
         agent.arun("go", lifecycle_hooks=LifecycleHooks(pre_model=block))
     )
-    assert "Blocked x\ud800y" in answer
+    assert isinstance(answer, str) and "Blocked x\ud800y" in answer
     assert adapter.requests == []
     stored = agent.transcript.messages[-1]
     assert "x\\ud800y" in stored.text

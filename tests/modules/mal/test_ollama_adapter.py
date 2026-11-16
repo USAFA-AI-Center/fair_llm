@@ -7,6 +7,7 @@ All tests mock httpx - no real Ollama server needed.
 
 import asyncio
 import json
+from typing import Any, Callable, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -610,6 +611,7 @@ class TestUsageMapping:
             }
         )
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert reply.usage.raw_done_reason == "length"
 
@@ -622,6 +624,7 @@ class TestUsageMapping:
             }
         )
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.done_reason is DoneReason.OTHER
         assert reply.usage.raw_done_reason == "load"
 
@@ -648,6 +651,7 @@ class TestUsageMappingHostileBody:
             }
         )
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.total_duration_ms is None
         assert reply.usage.prompt_tokens == 5
 
@@ -661,6 +665,7 @@ class TestUsageMappingHostileBody:
             }
         )
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.done_reason is DoneReason.OTHER
         assert reply.usage.raw_done_reason is None
         assert reply.usage.completion_tokens == 3
@@ -675,6 +680,7 @@ class TestUsageMappingHostileBody:
             }
         )
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.total_duration_ms is None
         assert reply.usage.completion_tokens == 4
 
@@ -687,6 +693,7 @@ class TestUsageMappingHostileBody:
             }
         )
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.prompt_tokens is None
         assert reply.usage.completion_tokens == 6
 
@@ -747,11 +754,13 @@ class _ShowReply:
 class _RoutingClient:
     """A client double that answers /api/show and /api/chat separately."""
 
+    stream: Callable[..., Any]
+
     def __init__(self, show):
         self.show = show
         self.posts = []
 
-    async def post(self, url, json=None):
+    async def post(self, url: str, json: Optional[Dict[str, Any]] = None) -> object:
         self.posts.append((url, json))
         if url.endswith("/api/show"):
             # A ValueError stands for a body json() cannot decode; any other
@@ -1490,7 +1499,7 @@ def test_concurrent_calls_past_httpx_default_pool_reach_the_server_together():
             self.end_headers()
             self.wfile.write(data)
 
-        def log_message(self, *args):
+        def log_message(self, format: str, *args: Any) -> None:
             pass
 
     class _Server(ThreadingHTTPServer):
@@ -1521,7 +1530,8 @@ def test_concurrent_calls_past_httpx_default_pool_reach_the_server_together():
         server.server_close()
     failures = [reply for reply in replies if not isinstance(reply, Message)]
     assert failures == []
-    assert [reply.text for reply in replies] == ["hi"] * calls
+    texts = [reply.text for reply in replies if isinstance(reply, Message)]
+    assert texts == ["hi"] * calls
 
 
 def test_every_client_the_adapter_builds_shares_one_tls_context():
@@ -1769,6 +1779,7 @@ def test_prepare_reads_no_io_and_maps_neutral_names():
         adapter, Message.user("hi"), options={"max_tokens": 9, "temperature": 0.1}
     )
     assert prepared.roles == ("user",)
+    assert isinstance(prepared.payload, dict)
     assert prepared.payload["render"] is False
     assert prepared.payload["request"] == {
         "model": "llama3",
@@ -1780,13 +1791,16 @@ def test_prepare_reads_no_io_and_maps_neutral_names():
 
 def test_prepare_says_when_capture_wants_the_render():
     adapter = OllamaAdapter("llama3")
-    assert _prepared(adapter, Message.user("hi"), capture=True).payload["render"]
+    payload = _prepared(adapter, Message.user("hi"), capture=True).payload
+    assert isinstance(payload, dict)
+    assert payload["render"]
 
 
 def test_prepare_writes_a_schema_as_the_format_field():
     adapter = OllamaAdapter("llama3")
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
     body = _prepared(adapter, Message.user("hi"), response_schema=schema).payload
+    assert isinstance(body, dict)
     assert body["request"]["format"]["properties"] == schema["properties"]
     assert "format" not in body["request"]["options"]
 
@@ -1795,6 +1809,7 @@ def test_prepare_writes_one_stop_as_the_list_the_endpoint_takes():
     body = _prepared(
         OllamaAdapter("llama3"), Message.user("hi"), options={"stop": "END"}
     ).payload
+    assert isinstance(body, dict)
     assert body["request"]["options"]["stop"] == ["END"]
 
 
@@ -1826,7 +1841,10 @@ def test_a_whole_reply_is_one_delta_and_a_finish_whose_usage_states_its_reason()
     )
     events = _collected(adapter, _prepared(adapter, Message.user("hi")).payload)
     assert [type(event) for event in events] == [TextDelta, ModelFinished]
+    assert isinstance(events[0], TextDelta)
+    assert isinstance(events[1], ModelFinished)
     assert events[0].text == "hello"
+    assert events[1].message.usage is not None
     assert events[1].message.usage.done_reason is DoneReason.STOP
     assert events[1].message.usage.completion_tokens == 2
 
@@ -1837,6 +1855,8 @@ def test_a_finish_with_no_reason_on_the_wire_still_states_one():
         lambda request: httpx.Response(200, json={"message": {"content": "hi"}}),
     )
     events = _collected(adapter, _prepared(adapter, Message.user("hi")).payload)
+    assert isinstance(events[-1], ModelFinished)
+    assert events[-1].message.usage is not None
     assert events[-1].message.usage.done_reason is DoneReason.OTHER
 
 
@@ -1870,6 +1890,8 @@ def test_a_stream_gives_its_deltas_no_usage_delta_and_a_finish_stating_its_reaso
         "b",
         "c",
     ]
+    assert isinstance(events[-1], ModelFinished)
+    assert events[-1].usage is not None
     assert events[-1].usage.done_reason is DoneReason.LENGTH
     assert events[-1].usage.completion_tokens == 9
 
@@ -1884,6 +1906,8 @@ def test_a_stream_with_no_terminal_frame_still_states_a_reason():
     events = _collected(
         adapter, _prepared(adapter, Message.user("hi"), stream=True).payload
     )
+    assert isinstance(events[-1], ModelFinished)
+    assert events[-1].usage is not None
     assert events[-1].usage.done_reason is DoneReason.OTHER
 
 
@@ -2023,7 +2047,7 @@ def test_input_media_follows_vision():
 def test_generation_options_and_capture_belong_to_the_chat_model():
     for keyword in ("options", "capture_rendered_prompt"):
         with pytest.raises(TypeError):
-            OllamaAdapter("llama3", **{keyword: {}})
+            OllamaAdapter("llama3", **{keyword: {}})  # pyright: ignore[reportArgumentType]
 
 
 def test_the_adapter_keeps_nothing_of_a_chat_models_surface():

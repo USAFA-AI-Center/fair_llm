@@ -27,6 +27,7 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.session_log import SessionLog, TranscriptView
+from fairlib.core.session_records import Commit
 from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
 from fairlib.core.tool_observations import rejected_tool_observation
 from fairlib.core.tool_registry import ToolRegistry
@@ -421,7 +422,7 @@ async def test_malformed_verifier_return_becomes_action_verification_error(
 @pytest.mark.asyncio
 async def test_non_str_feedback_becomes_action_verification_error(agent_components):
     async def bad_feedback(_ctx: VerificationContext):
-        return VerificationResult(passed=False, feedback=None)  # type: ignore[arg-type]
+        return VerificationResult(passed=False, feedback=None)  # pyright: ignore[reportArgumentType]
 
     bus = AgentEventBus()
     events: List[ActionVerificationEvent] = []
@@ -479,7 +480,7 @@ async def test_verification_event_carries_call_id(agent_components):
     step_ids = next(
         r.call_ids
         for r in agent.session_log.records
-        if getattr(r, "kind", None) == "step" and r.call_ids
+        if isinstance(r, Commit) and r.kind == "step" and r.call_ids
     )
     assert events[0].call_id == step_ids[0] != "call-xyz"
     assert events[0].passed is True
@@ -635,12 +636,12 @@ class _SpoofedResult:
     feedback = ""
 
     @property
-    def __class__(self):  # type: ignore[override]
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return VerificationResult
 
 
 async def _return_spoofed(_ctx: VerificationContext) -> VerificationResult:
-    return _SpoofedResult()  # type: ignore[return-value]
+    return _SpoofedResult()  # pyright: ignore[reportReturnType]
 
 
 @pytest.mark.asyncio
@@ -843,7 +844,7 @@ async def test_a_post_tool_rewrite_changes_the_observation_the_verifier_sees_not
 
 def test_verification_context_requires_the_output():
     with pytest.raises(TypeError, match="output"):
-        VerificationContext(  # type: ignore[call-arg]
+        VerificationContext(  # pyright: ignore[reportCallIssue]
             step=1, tool_name="t", tool_input={}, observation="obs"
         )
 

@@ -375,7 +375,7 @@ class _AddBrokenByDelete(MinimalVectorStore):
 
 
 class _EmptyStoreAnswersNone(MinimalVectorStore):
-    async def asimilarity_search(self, query, k=5, *, metadata_filter=None):
+    async def asimilarity_search(self, query, k=5, *, metadata_filter=None):  # pyright: ignore[reportIncompatibleMethodOverride]
         hits = await super().asimilarity_search(
             query, k, metadata_filter=metadata_filter
         )
@@ -413,7 +413,7 @@ class _ClearKeepsTheUnlabeled(MinimalVectorStore):
 
 
 class _ClearCounts(MinimalVectorStore):
-    async def aclear(self):
+    async def aclear(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         removed = len(self._entries)
         await super().aclear()
         return removed

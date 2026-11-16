@@ -199,8 +199,9 @@ class FakeMemory(MinimalLongTermMemory):
 class EchoWorker(AbstractAgent):
     """A worker agent double that answers with its input."""
 
-    async def arun(self, user_input) -> str:
+    async def arun(self, user_input, *, resume: bool = False) -> str:
         text = user_input.text if isinstance(user_input, Message) else user_input
+        assert isinstance(text, str)
         if "explode" in text:
             return 42  # type: ignore[return-value]
         return f"worker says: {text}"
@@ -575,7 +576,9 @@ def _with_sample_from_schema(case: ToolCase, text: str, failing_text: str) -> To
     """Fill a dynamically shaped input schema's first required field, under its wire key, with text."""
     from fairlib.core.tool_input_schema import input_json_schema
 
-    schema = case.make().input_schema
+    tool = case.make()
+    assert isinstance(tool, AbstractTool)
+    schema = tool.input_schema
     key = input_json_schema(schema)["required"][0]
     return dataclasses.replace(
         case,
@@ -645,6 +648,7 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
     # A tool whose runs go to a workspace has each one paired with its event;
     # one in the agent's process runs nothing there.
     tool = case.make()
+    assert isinstance(tool, AbstractTool)
     registry = ToolRegistry()
     registry.register_tool(tool)
     route = ToolExecutor(registry, case.security_manager).route_for(tool.name)
@@ -778,6 +782,7 @@ def test_the_route_answer_and_the_dispatch_agree(key, tmp_path, monkeypatch):
     """ToolExecutor.route_for names the path the dispatch of the example takes."""
     case = _prepared_case(key, tmp_path, monkeypatch)
     tool = case.make()
+    assert isinstance(tool, AbstractTool)
     seen = {"acall": 0, "child": 0, "driver": 0}
     in_process = type(tool).acall
     in_a_child = SecurityManager.arun_tool_bounded

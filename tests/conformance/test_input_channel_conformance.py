@@ -11,7 +11,7 @@ from typing import Any, Callable, FrozenSet, Optional
 import pytest
 
 import fairlib
-import fairlib.conformance
+import fairlib.conformance.partners
 from fairlib import InputChannelCase, check_conformance
 from fairlib.conformance import CheckStatus, ConformanceReport
 from fairlib.conformance.input_channels import SUITE

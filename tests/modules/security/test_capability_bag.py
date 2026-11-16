@@ -360,7 +360,9 @@ def test_a_subclass_is_preserved_on_with_capability_bag():
     assert derived.input_screen is _flags_forbidden
     with pytest.raises(EgressPolicyDeniedError):
         derived.check_egress("example.com", 443)
-    assert parent.get_capability_bag().tools == frozenset({"echo"})
+    parent_bag = parent.get_capability_bag()
+    assert parent_bag is not None
+    assert parent_bag.tools == frozenset({"echo"})
 
 
 def test_host_check_under_a_scope_meets_the_ambient_child_bag():
@@ -376,10 +378,14 @@ def test_host_check_under_a_scope_meets_the_ambient_child_bag():
     parent_mgr = SecurityManager(LocalWorkspace(), capability_bag=parent)
     child_mgr = SecurityManager(LocalWorkspace(), capability_bag=child)
     with security_manager_scope(parent_mgr):
-        current_security_manager().check_egress("example.com", 443)
+        bound = current_security_manager()
+        assert bound is not None
+        bound.check_egress("example.com", 443)
         with security_manager_scope(child_mgr):
+            bound = current_security_manager()
+            assert bound is not None
             with pytest.raises(CapabilityDeniedError):
-                current_security_manager().check_egress("example.com", 443)
+                bound.check_egress("example.com", 443)
 
 
 def test_bracketed_ipv6_host_grant_matches_runtime_host():
@@ -596,12 +602,12 @@ class TestTheBagValidatesItsFields:
     @pytest.mark.parametrize("field", ["tools", "path_prefixes", "hosts", "models"])
     def test_a_field_that_is_not_a_frozenset_is_refused(self, field):
         with pytest.raises(ConfigurationError, match=field):
-            CapabilityBag(**{field: {"/x"}})
+            CapabilityBag(**{field: {"/x"}})  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize("field", ["tools", "path_prefixes", "hosts", "models"])
     def test_a_member_that_is_not_text_is_refused(self, field):
         with pytest.raises(ConfigurationError, match=field):
-            CapabilityBag(**{field: frozenset({7})})
+            CapabilityBag(**{field: frozenset({7})})  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize(
         "prefix", ["relative/dir", "~/data", "/srv/../etc", "/srv/", "//srv", ""]

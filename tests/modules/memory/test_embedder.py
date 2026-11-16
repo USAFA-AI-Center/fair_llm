@@ -65,6 +65,7 @@ def test_sentence_transformer_embedder_query(monkeypatch):
     e = embedder_mod.SentenceTransformerEmbedder(model_name="all-MiniLM-L6-v2")
     out = asyncio.run(e.aembed_query("hello world!"))
     assert out == [42.0]
+    assert isinstance(e.model, _FakeSentenceTransformer)
     assert e.model.calls[-1] == "hello world!"
 
 

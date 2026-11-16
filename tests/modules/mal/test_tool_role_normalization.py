@@ -332,7 +332,7 @@ def test_tool_calls_on_a_tool_message_are_refused():
         ),
     ]
     with pytest.raises(ConfigurationError, match="refused message 2"):
-        checked_messages(_ToolResultsSelf(), history)
+        checked_messages(_ToolResultsSelf(), history)  # pyright: ignore[reportArgumentType]
 
 
 def test_ollama_emits_tool_calls_only_on_an_assistant_message():
@@ -360,6 +360,7 @@ def test_ollama_emits_tool_calls_only_on_an_assistant_message():
         ),
         stream=False,
     )
+    assert isinstance(prepared.payload, dict)
     assert "tool_calls" not in prepared.payload["request"]["messages"][0]
 
 

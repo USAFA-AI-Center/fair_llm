@@ -912,6 +912,7 @@ def test_a_list_whose_contents_changed_in_place_is_measured_again():
     )
     messages = [Message.user("x" * 4000)]
     call = _Call()
+    assert isinstance(mem.compactor, SummarizingCompactor)
     assert mem.compactor._over_token_budget(call, messages) is True
     messages[:] = [Message.user("short")]
     assert mem.compactor._over_token_budget(call, messages) is False

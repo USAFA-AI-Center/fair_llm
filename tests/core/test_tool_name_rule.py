@@ -29,7 +29,9 @@ def test_a_name_holding_a_key_value_label_passes_the_core_rule(name: str) -> Non
     ],
 )
 def test_the_core_rule_refuses_what_no_format_can_write(name: str, reason: str) -> None:
-    assert reason in tool_name_refusal(name)
+    refusal = tool_name_refusal(name)
+    assert refusal is not None
+    assert reason in refusal
     with pytest.raises(ConfigurationError) as caught:
         validate_tool_name(_Named(name))
     assert reason in str(caught.value)

@@ -456,6 +456,7 @@ class TestStream:
 
         results = collected(adapter.astream([Message.user("hi")]))
         assert [m.text for m in results] == ["Hello", " world", ""]
+        assert results[-1].usage is not None
         assert results[-1].usage.done_reason is DoneReason.OTHER
 
     def test_stream_passes_stream_true(self):
@@ -541,6 +542,7 @@ class TestStreamUsage:
         assert [m.text for m in results] == ["Hel", "lo", ""]
         assert all(m.usage is None for m in results[:-1])
         usage = results[-1].usage
+        assert usage is not None
         assert (usage.prompt_tokens, usage.completion_tokens) == (11, 2)
         assert usage.done_reason is DoneReason.STOP
         kwargs = mocks["async_client"].chat.completions.create.call_args.kwargs

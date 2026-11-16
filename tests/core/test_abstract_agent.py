@@ -50,6 +50,12 @@ from tests.fake_adapter import FakeAdapter
 from tests.tool_context import call_context
 
 
+def _bus(agent: AbstractAgent) -> AgentEventBus:
+    """The bus the agent declares, which the test expects it to have."""
+    assert agent.events is not None
+    return agent.events
+
+
 def _needs_input() -> NeedsInput:
     return NeedsInput((InputRequest(prompt="Which region?"),))
 
@@ -84,6 +90,7 @@ class _CallsModel(AbstractAgent):
 
     async def arun(self, user_input, *, resume=False) -> str:
         message, _ = normalize_user_input(user_input)
+        assert self.llm is not None
         reply = await self.llm.ainvoke([message])
         return reply.text
 
@@ -293,8 +300,9 @@ class _Publishes(AbstractAgent):
         self.events = events
 
     async def arun(self, user_input, *, resume=False) -> str:
+        assert isinstance(user_input, str)
         for _ in range(3):
-            self.events.emit(
+            _bus(self).emit(
                 AgentStepEvent(step=int(user_input), max_steps=9, history_length=0)
             )
             await asyncio.sleep(0)
@@ -346,7 +354,7 @@ class TestTheRecorderRunsAnAgent:
                 return "traced"
 
         agent = _Steps()
-        recorder = TraceRecorder(agent.events, metadata={"built": 1, "both": "built"})
+        recorder = TraceRecorder(_bus(agent), metadata={"built": 1, "both": "built"})
         answer = await recorder.arun(
             agent, "go", metadata={"run": 2, "both": "the run's"}
         )
@@ -371,7 +379,7 @@ class TestTheRecorderRunsAnAgent:
                 return "ok"
 
         agent = _Keywords()
-        await TraceRecorder(agent.events).arun(agent, "go", resume=True, extra="kept")
+        await TraceRecorder(_bus(agent)).arun(agent, "go", resume=True, extra="kept")
         assert seen == {"resume": True, "extra": "kept"}
 
     @pytest.mark.asyncio
@@ -384,11 +392,11 @@ class TestTheRecorderRunsAnAgent:
             events = AgentEventBus()
 
             async def arun(self, user_input, *, resume=False) -> str:
-                self.events.emit(AgentStepEvent(step=0, max_steps=1, history_length=0))
+                _bus(self).emit(AgentStepEvent(step=0, max_steps=1, history_length=0))
                 raise raised
 
         agent = _Fails()
-        recorder = TraceRecorder(agent.events)
+        recorder = TraceRecorder(_bus(agent))
         with pytest.raises(ToolInvocationError) as caught:
             await recorder.arun(agent, "go")
         assert caught.value is raised
@@ -413,7 +421,7 @@ class TestTheRecorderRunsAnAgent:
                 raise raised
 
         agent = _ReadOnly()
-        recorder = TraceRecorder(agent.events)
+        recorder = TraceRecorder(_bus(agent))
         with pytest.raises(ToolInvocationError) as caught:
             await recorder.arun(agent, "go")
         assert caught.value is raised
@@ -425,14 +433,14 @@ class TestTheRecorderRunsAnAgent:
         agent = _Echo()
         agent.events = AgentEventBus()
         before = dict(vars(agent))
-        await TraceRecorder(agent.events).arun(agent, "go")
+        await TraceRecorder(_bus(agent)).arun(agent, "go")
         assert vars(agent) == before
 
     @pytest.mark.asyncio
     async def test_concurrent_runs_of_one_agent_do_not_mix(self) -> None:
         agent = _Publishes(AgentEventBus())
-        first = TraceRecorder(agent.events)
-        second = TraceRecorder(agent.events)
+        first = TraceRecorder(_bus(agent))
+        second = TraceRecorder(_bus(agent))
         answers = await asyncio.gather(first.arun(agent, "1"), second.arun(agent, "2"))
         assert answers == ["1", "2"]
         assert first.trace is not None and second.trace is not None
@@ -452,8 +460,8 @@ class TestTheRecorderRunsAnAgent:
                 return answer
 
         agent = _FailsOnTwo(AgentEventBus())
-        first = TraceRecorder(agent.events)
-        second = TraceRecorder(agent.events)
+        first = TraceRecorder(_bus(agent))
+        second = TraceRecorder(_bus(agent))
         outcomes = await asyncio.gather(
             first.arun(agent, "1"),
             second.arun(agent, "2"),
@@ -477,18 +485,18 @@ class TestTheRecorderRunsAnAgent:
 
             async def arun(self, user_input, *, resume=False) -> str:
                 async def child() -> None:
-                    self.events.emit(self._step(1))
+                    _bus(self).emit(self._step(1))
 
                 await asyncio.create_task(child())
                 # A plain executor call carries no context, so nothing names
                 # the event's run; it is kept, never lost.
                 await asyncio.get_running_loop().run_in_executor(
-                    None, self.events.emit, self._step(2)
+                    None, _bus(self).emit, self._step(2)
                 )
                 return "ok"
 
         agent = _Offloads()
-        recorder = TraceRecorder(agent.events)
+        recorder = TraceRecorder(_bus(agent))
         await recorder.arun(agent, "go")
         assert _steps(recorder.trace) == {1, 2}
 
@@ -501,7 +509,7 @@ class TestTheRecorderRunsAnAgent:
         class _Delegates(AbstractAgent):
             events = bus
 
-            async def arun(self, user_input, *, resume=False) -> str:
+            async def arun(self, user_input, *, resume=False) -> str | NeedsInput:
                 return await inner.arun(inner_agent, "5")
 
         outer_agent = _Delegates()
@@ -513,10 +521,10 @@ class TestTheRecorderRunsAnAgent:
     @pytest.mark.asyncio
     async def test_a_session_recorder_hears_every_run_on_the_bus(self) -> None:
         agent = _Publishes(AgentEventBus())
-        with TraceRecorder(agent.events) as session:
+        with TraceRecorder(_bus(agent)) as session:
             await asyncio.gather(
-                TraceRecorder(agent.events).arun(agent, "1"),
-                TraceRecorder(agent.events).arun(agent, "2"),
+                TraceRecorder(_bus(agent)).arun(agent, "1"),
+                TraceRecorder(_bus(agent)).arun(agent, "2"),
             )
         session.finish(input_text="both")
         assert _steps(session.trace) == {1, 2}
@@ -524,7 +532,7 @@ class TestTheRecorderRunsAnAgent:
     @pytest.mark.asyncio
     async def test_a_recorder_records_once(self) -> None:
         agent = _Publishes(AgentEventBus())
-        recorder = TraceRecorder(agent.events)
+        recorder = TraceRecorder(_bus(agent))
         await recorder.arun(agent, "1")
         trace = recorder.trace
         with pytest.raises(ConfigurationError, match="one run"):
@@ -538,7 +546,7 @@ class TestTheRecorderRunsAnAgent:
     @pytest.mark.asyncio
     async def test_one_recorder_refuses_a_run_while_it_records_one(self) -> None:
         agent = _Publishes(AgentEventBus())
-        recorder = TraceRecorder(agent.events)
+        recorder = TraceRecorder(_bus(agent))
         outcomes = await asyncio.gather(
             recorder.arun(agent, "1"),
             recorder.arun(agent, "2"),
@@ -551,7 +559,7 @@ class TestTheRecorderRunsAnAgent:
     @pytest.mark.asyncio
     async def test_the_trace_starts_when_the_run_does(self) -> None:
         agent = _Publishes(AgentEventBus())
-        recorder = TraceRecorder(agent.events)
+        recorder = TraceRecorder(_bus(agent))
         built_at = recorder.started_at
         await asyncio.sleep(0.01)
         await recorder.arun(agent, "1")
@@ -563,7 +571,7 @@ class TestTheRecorderRunsAnAgent:
         self,
     ) -> None:
         agent = _simple_agent(scripted_chat_model(["never asked"]))
-        recorder = TraceRecorder(agent.events)
+        recorder = TraceRecorder(_bus(agent))
         with pytest.raises(InvalidAgentInputError, match="role"):
             await recorder.arun(agent, Message.assistant("no"))
         assert recorder.trace is not None
@@ -574,11 +582,12 @@ class TestTheRecorderRunsAnAgent:
     async def test_an_agent_that_accepts_any_role_runs_the_turn(self) -> None:
         class _AcceptsAnyRole(AbstractAgent):
             async def arun(self, user_input, *, resume=False) -> str:
+                assert isinstance(user_input, Message)
                 return f"{user_input.role}: {user_input.text}"
 
         agent = _AcceptsAnyRole()
         agent.events = AgentEventBus()
-        recorder = TraceRecorder(agent.events)
+        recorder = TraceRecorder(_bus(agent))
         answer = await recorder.arun(agent, Message.assistant("yes"))
         assert answer == "assistant: yes"
         assert recorder.trace is not None
@@ -588,7 +597,7 @@ class TestTheRecorderRunsAnAgent:
     @pytest.mark.asyncio
     async def test_a_pause_is_returned_with_a_paused_trace(self) -> None:
         agent = _Pauses(AgentEventBus())
-        recorder = TraceRecorder(agent.events)
+        recorder = TraceRecorder(_bus(agent))
         assert isinstance(await recorder.arun(agent, "go"), NeedsInput)
         trace = recorder.trace
         assert trace is not None
@@ -768,7 +777,7 @@ def test_cancellation_propagates_through_a_traced_run() -> None:
             return "never"
 
     agent = _Stuck()
-    recorder = TraceRecorder(agent.events)
+    recorder = TraceRecorder(_bus(agent))
 
     async def main() -> None:
         with pytest.raises(asyncio.TimeoutError):

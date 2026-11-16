@@ -224,6 +224,7 @@ class _Undeclared(AbstractPlanner):
         return FinalAnswer("done")
 
     def render_step(self, step) -> Message:
+        assert isinstance(step, FinalAnswer)
         return Message.assistant(step.text)
 
     def render_observation(

@@ -280,7 +280,7 @@ def test_a_custom_format_that_fails_stops_a_folder_load(tmp_path, reader):
         pytest.param({"text": "x", "metadata": {}}, id="a-mapping"),
         pytest.param([{"text": "x", "metadata": {}}], id="a-list-of-dict"),
         pytest.param(["text"], id="a-list-of-str"),
-        pytest.param([Document(b"bytes")], id="bytes-content"),
+        pytest.param([Document(b"bytes")], id="bytes-content"),  # pyright: ignore[reportArgumentType]
         pytest.param([Document("x", {"page": [1]})], id="a-list-in-metadata"),
     ],
 )
@@ -398,7 +398,7 @@ def test_a_sync_chunker_is_refused_when_it_answers(tmp_path):
     processor = _processor(tmp_path)
 
     with pytest.raises(DocumentProcessingError):
-        asyncio.run(processor.split_text("text", strategy=sync))
+        asyncio.run(processor.split_text("text", strategy=sync))  # pyright: ignore[reportArgumentType]
 
 
 def test_an_object_with_only_split_text_is_refused(tmp_path):
@@ -409,7 +409,7 @@ def test_an_object_with_only_split_text_is_refused(tmp_path):
     processor = _processor(tmp_path)
 
     with pytest.raises(ConfigurationError, match="chunking strategy"):
-        asyncio.run(processor.split_text("text", strategy=_Old()))
+        asyncio.run(processor.split_text("text", strategy=_Old()))  # pyright: ignore[reportArgumentType]
 
 
 def _blocking(seconds: float, then: Callable[..., Any]) -> Callable[..., Any]:

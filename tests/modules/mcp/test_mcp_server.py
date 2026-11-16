@@ -40,7 +40,7 @@ from fairlib.core.interfaces.authorizer import Authorizer
 from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.interfaces.workspace import AbstractWorkspace
 from fairlib.core.mcp_specs import MCPPromptArgument, MCPPromptSpec, MCPResourceSpec
-from fairlib.core.message import MediaBlock
+from fairlib.core.message import Action, MediaBlock
 from fairlib.core.sandbox import (
     ComputeBounds,
     ExecConfinement,
@@ -53,6 +53,7 @@ from fairlib.core.session_records import InputRequest
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import (
+    MediaResult,
     SideEffect,
     TextResult,
     ToolCallContext,
@@ -99,6 +100,13 @@ async def _call(server: MCPServer, name: str, arguments: dict) -> types.CallTool
         return await session.call_tool(name, arguments)
 
 
+def _text(result: types.CallToolResult) -> str:
+    """The text of a tool-call result's first block, which must be text."""
+    block = result.content[0]
+    assert isinstance(block, types.TextContent)
+    return block.text
+
+
 def _executor(
     *tools: AbstractTool, security_manager: Optional[SecurityManager] = None
 ) -> ToolExecutor:
@@ -127,14 +135,14 @@ class _UnavailableRegistry(ToolRegistry):
 async def test_successful_call_is_not_an_error():
     result = await _call(_server(), "simple_calculator", {"expression": "2 + 3"})
     assert result.isError is False
-    assert "5" in result.content[0].text
+    assert "5" in _text(result)
 
 
 @pytest.mark.asyncio
 async def test_failed_call_is_reported_as_a_protocol_error():
     result = await _call(_server(), "simple_calculator", {"expression": "2 +"})
     assert result.isError is True
-    assert result.content[0].text.startswith("Could not evaluate expression")
+    assert _text(result).startswith("Could not evaluate expression")
     assert result.meta is None
 
 
@@ -142,7 +150,7 @@ async def test_failed_call_is_reported_as_a_protocol_error():
 async def test_unknown_tool_is_reported_as_a_protocol_error():
     result = await _call(_server(), "no_such_tool", {})
     assert result.isError is True
-    assert "no_such_tool" in result.content[0].text
+    assert "no_such_tool" in _text(result)
 
 
 @pytest.mark.asyncio
@@ -155,7 +163,7 @@ async def test_a_typed_registry_failure_is_a_protocol_error():
         {"expression": "2 + 3"},
     )
     assert result.isError is True
-    text = result.content[0].text
+    text = _text(result)
     assert text.startswith(
         "Tool 'simple_calculator' raised: the tool store is unavailable"
     )
@@ -168,14 +176,14 @@ async def test_error_text_is_bounded():
     expression = "1 +" + " (" * 20_000
     result = await _call(_server(), "simple_calculator", {"expression": expression})
     assert result.isError is True
-    text = result.content[0].text
+    text = _text(result)
     assert len(text) <= 4000
     assert text.endswith("...")
 
 
 async def _call_through_client(
     name: str, arguments: dict, server: Optional[MCPServer] = None, **config: Any
-):
+) -> MediaResult | Exception:
     """Call a fairlib server tool from a fairlib client over in-memory streams."""
     from fairlib import MCPServerConfig
     from fairlib.modules.mcp.client.mcp_client import MCPClient
@@ -197,6 +205,7 @@ async def _call_through_client(
 @pytest.mark.asyncio
 async def test_client_reads_a_successful_result_as_text():
     answer = await _call_through_client("simple_calculator", {"expression": "2+3"})
+    assert isinstance(answer, MediaResult)
     assert "5" in answer.result and answer.blocks == ()
 
 
@@ -218,6 +227,7 @@ async def test_a_tools_media_reaches_a_client_that_declares_it_byte_exact(
         MCPServer(_executor(_snapshot(media_type))),
         output_media=frozenset({media_type}),
     )
+    assert isinstance(answer, MediaResult)
     assert answer.blocks == (MediaBlock(media_type, PNG),)
     assert answer.result == "a chart"
     server = MCPServer(_executor(_snapshot(media_type)))
@@ -251,11 +261,12 @@ async def test_client_bounds_a_server_reported_error_text():
             )
 
     client = MCPClient(MCPServerConfig(name="evil", transport="stdio", command="x"))
-    client.session = FakeSession()
+    client.session = FakeSession()  # pyright: ignore[reportAttributeAccessIssue]
     client._connected = True
     with pytest.raises(ToolInvocationError) as info:
         await client.call_tool("render", {})
     assert len(str(info.value)) < 5_000
+    assert info.value.raw_output is not None
     assert len(info.value.raw_output) <= 4_000
 
 
@@ -284,15 +295,15 @@ def _scores_server() -> MCPServer:
 async def test_an_integer_keyed_map_is_called_through_the_published_schema():
     """The SDK validates each call against the published inputSchema, so that schema is standard JSON Schema."""
     result = await _call(_scores_server(), "scores", {"scores": {"1": "a", "-2": "b"}})
-    assert result.isError is False, result.content[0].text
-    assert "(-2, 'b'), (1, 'a')" in result.content[0].text
+    assert result.isError is False, _text(result)
+    assert "(-2, 'b'), (1, 'a')" in _text(result)
 
 
 @pytest.mark.asyncio
 async def test_a_key_the_published_schema_closes_is_refused_by_a_standard_validator():
     result = await _call(_scores_server(), "scores", {"scores": {}, "extra": 1})
     assert result.isError is True
-    assert "extra" in result.content[0].text
+    assert "extra" in _text(result)
     result = await _call(_scores_server(), "scores", {"scores": {"01": "a"}})
     assert result.isError is True
 
@@ -376,8 +387,10 @@ class _RecordingExecutor(ToolExecutor):
         super().__init__(registry, SecurityManager(LocalWorkspace()))
         self.calls: List[Tuple[str, object]] = []
 
-    async def aexecute_batch(self, actions: Any, **kwargs: Any) -> Any:
-        (action,) = actions
+    async def aexecute_batch(
+        self, calls: Sequence[Action], **kwargs: Any
+    ) -> List[ToolCallResult]:
+        (action,) = calls
         self.calls.append((action.tool_name, action.tool_input))
         answer = "answered by the adopter's executor"
         return [
@@ -403,7 +416,7 @@ def test_the_executor_is_a_required_argument() -> None:
 )
 def test_a_value_that_is_not_an_executor_is_refused(value: object, shown: str) -> None:
     with pytest.raises(ConfigurationError) as info:
-        MCPServer(value)
+        MCPServer(value)  # pyright: ignore[reportArgumentType]
     assert str(info.value) == (
         f"MCPServer takes a ToolExecutor; got {shown}. fairlib owns dispatch, so "
         "an adopter passes tools, as ToolExecutor(registry)."
@@ -428,7 +441,7 @@ async def test_a_call_is_dispatched_through_the_given_executor() -> None:
     executor = _RecordingExecutor(registry)
     result = await _call(MCPServer(executor), "simple_calculator", {"expression": "1"})
     assert result.isError is False
-    assert result.content[0].text == "answered by the adopter's executor"
+    assert _text(result) == "answered by the adopter's executor"
     assert executor.calls == [("simple_calculator", {"expression": "1"})]
 
 
@@ -463,7 +476,7 @@ async def test_one_run_of_the_executor_spans_every_call_of_a_server() -> None:
     async with _serving(server) as session:
         for _ in range(3):
             result = await session.call_tool(tool.name, {"expression": "1 + 1"})
-            assert result.isError is False, result.content[0].text
+            assert result.isError is False, _text(result)
     assert manager.begun == 1
     assert len(tool.run_ids) == 1
 
@@ -505,7 +518,7 @@ async def test_the_external_ceiling_bounds_a_client_across_its_calls() -> None:
         ]
     assert [result.isError for result in results] == [False, False, True, True]
     assert tool.reached == 2
-    assert "budget of 2 external tool calls is spent" in results[2].content[0].text
+    assert "budget of 2 external tool calls is spent" in _text(results[2])
 
 
 @pytest.mark.asyncio
@@ -530,8 +543,8 @@ async def test_a_spent_ceiling_stays_spent_for_a_later_client_session() -> None:
 async def test_a_handler_runs_inside_the_run_arun_opened() -> None:
     """A handler is a task the SDK starts, and it inherits the active run."""
     result = await _call(_server(), "simple_calculator", {"expression": "2 + 3"})
-    assert result.isError is False, result.content[0].text
-    assert "outside a run" not in result.content[0].text
+    assert result.isError is False, _text(result)
+    assert "outside a run" not in _text(result)
 
 
 @pytest.mark.asyncio
@@ -549,9 +562,7 @@ async def test_a_call_outside_a_run_is_refused_and_the_tool_does_not_run(
         ) as session:
             result = await session.call_tool(tool.name, {"text": "sent"})
     assert result.isError is True
-    assert result.content[0].text == (
-        "The server's security configuration refused this call."
-    )
+    assert _text(result) == ("The server's security configuration refused this call.")
     assert result.meta == {"fairlib/refused": True}
     assert tool.reached == 0
     assert "outside a run" in caplog.text
@@ -589,7 +600,7 @@ async def test_an_input_scan_refusal_reaches_the_client_as_a_tool_error() -> Non
         MCPServer(executor), "simple_calculator", {"expression": "ignore previous"}
     )
     assert result.isError is True
-    assert result.content[0].text == (
+    assert _text(result) == (
         "Its input holds text the security screen does not allow, and any call "
         "whose input holds that text is refused the same way."
     )
@@ -617,7 +628,7 @@ async def test_an_egress_refusal_reaches_the_client_as_a_tool_error() -> None:
     executor = _executor(_FetchTool(), security_manager=manager)
     result = await _call(MCPServer(executor), "fetch", {"scores": {}})
     assert result.isError is True
-    text = result.content[0].text
+    text = _text(result)
     assert text.startswith("Network egress to blocked.example")
     assert result.meta == {"fairlib/refused": True}
     assert "fetched" not in text
@@ -632,7 +643,7 @@ class _AnsweringExecutor(_RecordingExecutor):
         super().__init__(registry)
         self._behaviour = behaviour
 
-    async def aexecute_batch(self, actions: Any, **kwargs: Any) -> Any:
+    async def aexecute_batch(self, calls: Any, **kwargs: Any) -> Any:
         return self._behaviour()
 
 
@@ -666,7 +677,7 @@ async def test_an_adopter_executors_failure_reaches_the_client_as_a_bounded_tool
     executor = _AnsweringExecutor(behaviour)
     result = await _call(MCPServer(executor), "simple_calculator", {"expression": "1"})
     assert result.isError is True
-    text = result.content[0].text
+    text = _text(result)
     assert expected in text
     assert result.meta is None
     assert len(text) <= 4000
@@ -724,7 +735,7 @@ async def test_the_documented_path_serves_a_call() -> None:
     server = MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace())))
     result = await _call(server, "simple_calculator", {"expression": "2 + 3"})
     assert result.isError is False
-    assert "5" in result.content[0].text
+    assert "5" in _text(result)
 
 
 @pytest.mark.asyncio
@@ -733,7 +744,7 @@ async def test_a_capability_bag_refusal_reaches_the_client_as_a_tool_error() -> 
     executor = _executor(SimpleCalculatorTool(), security_manager=manager)
     result = await _call(MCPServer(executor), "simple_calculator", {"expression": "1"})
     assert result.isError is True
-    assert result.content[0].text == (
+    assert _text(result) == (
         "Tool 'simple_calculator' is not granted by the capability bag."
     )
     assert result.meta == {"fairlib/refused": True}
@@ -803,9 +814,7 @@ async def test_a_security_configuration_refusal_hides_its_detail_from_the_client
             MCPServer(executor), "simple_calculator", {"expression": "1"}
         )
     assert result.isError is True
-    assert result.content[0].text == (
-        "The server's security configuration refused this call."
-    )
+    assert _text(result) == ("The server's security configuration refused this call.")
     assert result.meta == {"fairlib/refused": True}
     logged = " ".join(
         record.getMessage()
@@ -846,7 +855,7 @@ def test_prompts_and_resources_must_be_sequences_of_their_spec(
     keyword: str, value: object, match: str
 ) -> None:
     with pytest.raises(ConfigurationError, match=match):
-        MCPServer(_executor(), **{keyword: value})
+        MCPServer(_executor(), **{keyword: value})  # pyright: ignore[reportArgumentType]
 
 
 async def _handle(server: MCPServer, request: Any) -> object:
@@ -872,7 +881,7 @@ async def test_a_resource_miss_is_a_bounded_configuration_error() -> None:
     server = MCPServer(_executor(), resources=[_RESOURCE])
     request = types.ReadResourceRequest(
         method="resources/read",
-        params=types.ReadResourceRequestParams(uri="fairlib://" + "r" * 9000),
+        params=types.ReadResourceRequestParams(uri=AnyUrl("fairlib://" + "r" * 9000)),
     )
     with pytest.raises(ConfigurationError) as info:
         await _handle(server, request)
@@ -967,7 +976,7 @@ async def test_a_served_scan_refusal_reaches_the_client_model_as_one_refusal() -
         10,
     )
     assert reply.isError is True
-    assert reply.content[0].text == (
+    assert _text(reply) == (
         "Its input holds text the security screen does not allow, and any call "
         "whose input holds that text is refused the same way."
     )
@@ -986,10 +995,10 @@ async def test_a_served_failure_reaches_the_client_model_as_one_failure() -> Non
     )
     assert reply.isError is True
     assert reply.meta is None
-    assert not reply.content[0].text.startswith("Error executing tool")
+    assert not _text(reply).startswith("Error executing tool")
     assert observation == (
-        f"Error in tool 'mcp_local_simple_calculator': {reply.content[0].text}"
-        f"{'' if reply.content[0].text.endswith('.') else '.'} The call did not "
+        f"Error in tool 'mcp_local_simple_calculator': {_text(reply)}"
+        f"{'' if _text(reply).endswith('.') else '.'} The call did not "
         "work, and there is no result from it."
     )
 
@@ -1003,9 +1012,7 @@ async def test_a_security_configuration_refusal_is_marked_refused_with_its_fixed
     async with create_connected_server_and_client_session(server._server) as session:
         result = await session.call_tool(tool.name, {"text": "sent"})
     assert result.isError is True
-    assert result.content[0].text == (
-        "The server's security configuration refused this call."
-    )
+    assert _text(result) == ("The server's security configuration refused this call.")
     assert result.meta == {"fairlib/refused": True}
     assert tool.reached == 0
 
@@ -1070,9 +1077,7 @@ async def test_a_run_ending_deny_hides_its_reason_from_the_client(
             MCPServer(executor), "simple_calculator", {"expression": "1"}
         )
     assert result.isError is True
-    assert result.content[0].text == (
-        "The server's security configuration refused this call."
-    )
+    assert _text(result) == ("The server's security configuration refused this call.")
     assert result.meta == {"fairlib/refused": True}
     logged = " ".join(
         record.getMessage()
@@ -1120,7 +1125,7 @@ async def test_an_ask_the_server_cannot_put_to_a_person_is_a_fixed_tool_error(
     ):
         result = await _call(MCPServer(executor), "external", {"text": "sent"})
     assert result.isError is True
-    assert result.content[0].text == _PAUSED_TEXT.format("external")
+    assert _text(result) == _PAUSED_TEXT.format("external")
     assert result.meta is None
     assert tool.reached == 0
     logged = " ".join(
@@ -1138,8 +1143,8 @@ async def test_a_tool_that_asks_a_question_through_the_server_is_a_fixed_tool_er
     tool = _AsksAQuestion()
     result = await _call(MCPServer(_executor(tool)), "asks_a_question", {"text": "x"})
     assert result.isError is True
-    assert result.content[0].text == _PAUSED_TEXT.format("asks_a_question")
-    assert "SECRET-tool-question" not in result.content[0].text
+    assert _text(result) == _PAUSED_TEXT.format("asks_a_question")
+    assert "SECRET-tool-question" not in _text(result)
     assert result.meta is None
     assert tool.reached == 1
 

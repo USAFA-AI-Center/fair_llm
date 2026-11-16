@@ -101,7 +101,7 @@ def test_a_mapping_whose_items_are_not_pairs_is_refused_typed():
         def __len__(self):
             return 1
 
-        def items(self):
+        def items(self):  # pyright: ignore[reportIncompatibleMethodOverride]
             return [("max_tokens", 1, "extra")]
 
     with pytest.raises(ConfigurationError, match="could not be read"):
@@ -121,7 +121,7 @@ def test_a_mapping_whose_items_are_not_iterable_is_refused_typed():
         def __len__(self):
             return 1
 
-        def items(self):
+        def items(self):  # pyright: ignore[reportIncompatibleMethodOverride]
             return [7]
 
     with pytest.raises(ConfigurationError, match="could not be read"):
@@ -160,7 +160,7 @@ class _NameRaises(type):
     """A metaclass whose __name__ raises when read."""
 
     @property
-    def __name__(cls):
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("hostile __name__")
 
 
@@ -171,7 +171,7 @@ class _HostileKey(metaclass=_NameRaises):
 
 def test_a_key_whose_type_name_raises_is_refused_typed():
     with pytest.raises(ConfigurationError, match="keys must be str; got object"):
-        checked_generation_options({_HostileKey(): 5})
+        checked_generation_options({_HostileKey(): 5})  # pyright: ignore[reportArgumentType]
 
 
 def test_a_non_mapping_whose_type_name_raises_is_refused_typed():

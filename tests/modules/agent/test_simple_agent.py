@@ -13,6 +13,7 @@ from fairlib.core.message import (
 )
 from fairlib.core.types import ModelNeeds, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.planning.react_planner import ReActPlanner
 
 
 def test_agent_reaches_final_answer_pytest(mock_components):
@@ -74,7 +75,9 @@ def test_the_planner_reads_the_view_of_the_log(mock_components):
     asyncio.run(agent.arun("first"))
     asyncio.run(agent.arun("second"))
 
-    history = mock_components["planner"].aplan.await_args.args[0]
+    awaited = mock_components["planner"].aplan.await_args
+    assert awaited is not None
+    history = awaited.args[0]
     assert [message.text for message in history] == ["first", "turn", "second"]
 
 
@@ -99,15 +102,16 @@ def test_role_description_constructor_parameter_is_the_planners_role():
     # role_description is one source: the planner's role definition, the
     # validator rewrite's system message, and a manager's view of a worker.
     agent = _real_agent(role_description="A Mars rover operator.")
+    assert isinstance(agent.planner, ReActPlanner)
     assert agent.role_description == "A Mars rover operator."
-    assert agent.planner.prompt_builder.role_definition.text == (
-        "A Mars rover operator."
-    )
+    role = agent.planner.prompt_builder.role_definition
+    assert role is not None and role.text == "A Mars rover operator."
     assert "A Mars rover operator." in agent.planner.render_system_prompt()
 
 
 def test_an_assigned_role_description_reaches_the_planner_prompt():
     agent = _real_agent()
+    assert isinstance(agent.planner, ReActPlanner)
     before = agent.planner.render_system_prompt()
     agent.role_description = "A careful librarian."
     assert agent.role_description == "A careful librarian."
@@ -171,6 +175,7 @@ def test_an_executor_bound_to_another_bus_is_refused_at_assignment():
 
     agent = _real_agent()
     kept = agent.tool_executor
+    assert agent.planner.tool_registry is not None
     other = ToolExecutor(agent.planner.tool_registry)
     other.bind_event_bus(AgentEventBus())
     with pytest.raises(ConfigurationError, match="different event buses"):
@@ -185,7 +190,7 @@ def test_an_object_that_only_claims_the_executor_class_is_refused_at_assignment(
 
     class _Impostor:
         @property
-        def __class__(self):
+        def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
             return ToolExecutor
 
     agent = _real_agent()
@@ -193,7 +198,7 @@ def test_an_object_that_only_claims_the_executor_class_is_refused_at_assignment(
     with pytest.raises(
         ConfigurationError, match="SimpleAgent takes a ToolExecutor; got _Impostor"
     ):
-        agent.tool_executor = _Impostor()
+        agent.tool_executor = _Impostor()  # pyright: ignore[reportAttributeAccessIssue]
     assert agent.tool_executor is kept
 
 
@@ -201,6 +206,7 @@ def test_an_assigned_executor_is_bound_to_the_agents_bus():
     from fairlib.core.tool_executor import ToolExecutor
 
     agent = _real_agent()
+    assert agent.planner.tool_registry is not None
     replacement = ToolExecutor(agent.planner.tool_registry)
     assert replacement.event_bus is None
     agent.tool_executor = replacement
@@ -389,12 +395,12 @@ def test_a_log_that_only_claims_to_be_a_session_log_is_refused():
 
     class _Impostor:
         @property
-        def __class__(self):
+        def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
             return SessionLog
 
     llm = reply_model(_FINAL_DONE)
     with pytest.raises(ConfigurationError, match="got _Impostor"):
-        SimpleAgent(llm, ReActPlanner(llm), session_log=_Impostor())
+        SimpleAgent(llm, ReActPlanner(llm), session_log=_Impostor())  # pyright: ignore[reportArgumentType]
 
 
 def test_the_default_executor_is_bound_to_the_agents_bus():

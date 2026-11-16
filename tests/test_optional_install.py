@@ -101,7 +101,7 @@ def test_restore_sys_modules_restores_package_attribute(
     monkeypatch.setitem(sys.modules, "torch", None)
     poisoned = importlib.import_module(adapter_key)
     assert poisoned.TORCH_INSTALLED is False
-    assert mal_pkg.huggingface_adapter.TORCH_INSTALLED is False
+    assert mal_pkg.huggingface_adapter.TORCH_INSTALLED is False  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_restore_sys_modules_restores_torch_installed(
@@ -459,7 +459,7 @@ def test_a_lazy_export_keeps_the_missing_extra_error(
     import fairlib
 
     monkeypatch.setitem(vars(fairlib), export, vars(fairlib).get(export))
-    del vars(fairlib)[export]
+    del fairlib.__dict__[export]
     evict(module_name)
     _block(monkeypatch, *blocked)
     with pytest.raises(MissingExtraError) as caught:

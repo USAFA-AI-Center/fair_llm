@@ -255,6 +255,7 @@ class TestAnAdoptersExecTool:
         assert event.outcome is _Outcome.BOUND_TRIPPED
         assert event.bound is Bound.WALL
         assert event.bounds.wall_seconds == 1
+        assert tool.exec_isolation is not None
         _assert_one_audit_line(
             audit, tool.name, tool.exec_isolation.value, "bound_tripped:wall"
         )
@@ -278,6 +279,7 @@ class TestAnAdoptersExecTool:
         assert event.bound is Bound.WALL
         assert event.tool_name == tool.name
         assert (event.bounds.wall_seconds, event.bounds.output_bytes) == (1, 64)
+        assert tool.exec_isolation is not None
         _assert_one_audit_line(
             audit, tool.name, tool.exec_isolation.value, "bound_tripped:wall"
         )

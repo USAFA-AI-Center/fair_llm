@@ -9,7 +9,7 @@ the scheduling decision plus per-call outcomes are observable on the event bus.
 """
 
 import asyncio
-from typing import List
+from typing import List, Union
 
 import pytest
 
@@ -589,7 +589,7 @@ async def test_pre_and_post_name_the_run_and_the_call_and_join_on_the_call_id():
     """Under gather pre and post interleave, so a subscriber pairs them by call_id."""
     tracker = _Tracker()
     bus = AgentEventBus()
-    seen: List[object] = []
+    seen: List[Union[ToolCallPreEvent, ToolCallPostEvent]] = []
     bus.subscribe(ToolCallPreEvent, seen.append)
     bus.subscribe(ToolCallPostEvent, seen.append)
     tools = [
@@ -627,7 +627,7 @@ async def test_pre_and_post_name_the_run_and_the_call_and_join_on_the_call_id():
 async def test_a_single_call_names_the_same_minted_id_on_pre_post_and_result():
     tracker = _Tracker()
     bus = AgentEventBus()
-    seen: List[object] = []
+    seen: List[Union[ToolCallPreEvent, ToolCallPostEvent]] = []
     bus.subscribe(ToolCallPreEvent, seen.append)
     bus.subscribe(ToolCallPostEvent, seen.append)
     ex = _executor(_InstrumentedTool("r0", SideEffect.READ_ONLY, tracker), events=bus)

@@ -840,7 +840,9 @@ def test_a_neighbours_model_calls_on_a_shared_model_stay_out_of_the_trace():
         # another caller started on the same model would be.
         loop = asyncio.get_running_loop()
         task = loop.create_task(neighbour.arun(text), context=contextvars.Context())
-        return await task
+        answer = await task
+        assert isinstance(answer, str)
+        return answer
 
     agent = _react_agent(llm, _awaiting_tool(run_the_neighbour))
     neighbour_requests: list = []

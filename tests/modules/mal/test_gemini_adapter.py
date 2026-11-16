@@ -11,6 +11,7 @@ import asyncio
 import base64
 import os
 import threading
+from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -78,12 +79,12 @@ async def _played(chunks):
 
 
 def _response(
-    text="ready.",
-    finish=genai_types.FinishReason.STOP,
-    prompt_tokens=9,
-    candidate_tokens=1,
-    thought_tokens=None,
-):
+    text: str = "ready.",
+    finish: Optional[genai_types.FinishReason] = genai_types.FinishReason.STOP,
+    prompt_tokens: Optional[int] = 9,
+    candidate_tokens: Optional[int] = 1,
+    thought_tokens: Optional[int] = None,
+) -> genai_types.GenerateContentResponse:
     return genai_types.GenerateContentResponse(
         candidates=[
             genai_types.Candidate(
@@ -501,6 +502,7 @@ class TestAWholeReply:
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")], temperature=0.1))
         assert reply.role == "assistant"
         assert reply.text == "ready."
+        assert reply.usage is not None
         assert reply.usage.prompt_tokens == 9
         assert reply.usage.completion_tokens == 1
         assert reply.usage.done_reason is DoneReason.STOP
@@ -517,6 +519,7 @@ class TestAWholeReply:
             thought_tokens=5,
         )
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert reply.usage.raw_done_reason == "MAX_TOKENS"
         assert reply.usage.completion_tokens == 7
@@ -527,6 +530,7 @@ class TestAWholeReply:
             finish=genai_types.FinishReason.SAFETY
         )
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
+        assert reply.usage is not None
         assert reply.usage.done_reason is DoneReason.CONTENT_FILTER
 
     def test_api_error_becomes_a_degraded_response_classified_by_status(self):
@@ -584,6 +588,7 @@ class TestAWholeReply:
         )
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.text == ""
+        assert reply.usage is not None
         assert reply.usage.done_reason is DoneReason.LENGTH
         assert reply.usage.completion_tokens == 5
 
@@ -594,6 +599,7 @@ class TestAInvoke:
         client.aio.models.generate_content = AsyncMock(return_value=_response())
         reply = asyncio.run(adapter.ainvoke([Message.user("hi")]))
         assert reply.text == "ready."
+        assert reply.usage is not None
         assert reply.usage.prompt_tokens == 9
 
     def test_ainvoke_api_error_is_degraded(self):
@@ -619,6 +625,7 @@ class TestStream:
         chunks = collected(adapter.astream([Message.user("hi")]))
         assert [c.text for c in chunks] == ["rea", "dy.", ""]
         assert all(c.usage is None for c in chunks[:-1])
+        assert chunks[-1].usage is not None
         assert chunks[-1].usage.done_reason is DoneReason.STOP
         assert chunks[-1].usage.prompt_tokens == 9
 
@@ -637,6 +644,7 @@ class TestStream:
 
         seen = asyncio.run(collect())
         assert [c.text for c in seen] == ["rea", "dy.", ""]
+        assert seen[-1].usage is not None
         assert seen[-1].usage.done_reason is DoneReason.STOP
 
     def test_stream_error_raises_rather_than_yielding_a_chunk(self):

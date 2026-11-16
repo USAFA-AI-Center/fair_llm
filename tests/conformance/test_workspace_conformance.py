@@ -240,7 +240,7 @@ def _nothing_left_behind(
     assert not left_queues, f"message queues left behind: {sorted(left_queues)}"
     assert not left_entries, f"temp entries left behind: {sorted(left_entries)}"
     deadline = time.monotonic() + _SETTLE_S
-    while time.monotonic() < deadline:
+    while True:
         tokened = _ours() - ours
         left = (
             tokened
@@ -249,6 +249,8 @@ def _nothing_left_behind(
         )
         if not left:
             return
+        if time.monotonic() >= deadline:
+            break
         time.sleep(0.05)
     _kill_ours(tokened)
     raise AssertionError(f"processes left behind: {sorted(left)}")

@@ -11,6 +11,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import List, Tuple
 
 import pytest
 
@@ -20,19 +21,30 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel, is_json_value
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
 from fairlib.core.types import SideEffect, StringInput, ToolOutput
 from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
-from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobInput, GlobTool
-from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput, GrepTool
+from fairlib.modules.action.tools.builtin_tools.glob_tool import (
+    GlobInput,
+    GlobMatches,
+    GlobTool,
+)
+from fairlib.modules.action.tools.builtin_tools.grep_tool import (
+    GrepInput,
+    GrepResult,
+    GrepTool,
+)
 from fairlib.modules.action.tools.builtin_tools.list_dir import (
+    DirListing,
     ListDirInput,
     ListDirTool,
 )
 from fairlib.modules.action.tools.builtin_tools.read_file import (
+    FileContent,
     ReadFileInput,
     ReadFileTool,
 )
@@ -155,6 +167,7 @@ async def test_read_file_basic(tree):
     out = await ReadFileTool(tree).acall(
         ReadFileInput(path="readme.md"), call_context(ReadFileTool(tree))
     )
+    assert isinstance(out, FileContent)
     assert out.content == "# Title\nline two\nline three"
     assert out.total_lines == 3
     assert out.truncated is False
@@ -167,6 +180,7 @@ async def test_read_file_window(tree):
         ReadFileInput(path="readme.md", start_line=2, limit=1),
         call_context(ReadFileTool(tree)),
     )
+    assert isinstance(out, FileContent)
     assert out.content == "line two"
     assert out.start_line == 2
     assert out.returned_lines == 1
@@ -179,6 +193,7 @@ async def test_read_file_start_line_one_is_the_first_line(tree):
     out = await ReadFileTool(tree).acall(
         ReadFileInput(path="readme.md", start_line=1), call_context(ReadFileTool(tree))
     )
+    assert isinstance(out, FileContent)
     assert out.content == "# Title\nline two\nline three"
     assert out.start_line == 1
     assert out.render().startswith("readme.md (lines 1-3 of 3, ")
@@ -217,6 +232,7 @@ async def test_read_file_start_line_one_of_an_empty_file_reads_no_lines(tree):
     out = await ReadFileTool(tree).acall(
         ReadFileInput(path="empty.txt"), call_context(ReadFileTool(tree))
     )
+    assert isinstance(out, FileContent)
     assert out.content == ""
     assert out.returned_lines == 0
 
@@ -269,6 +285,7 @@ async def test_read_file_byte_cap_truncates(tree):
     out = await ReadFileTool(tree, max_bytes=50).acall(
         ReadFileInput(path="big.txt"), call_context(ReadFileTool(tree, max_bytes=50))
     )
+    assert isinstance(out, FileContent)
     assert out.truncated is True
     assert out.size_bytes > 50
 
@@ -279,6 +296,7 @@ async def test_read_file_byte_cap_truncates(tree):
 @pytest.mark.asyncio
 async def test_list_dir_root_and_signals(tree):
     out = await ListDirTool(tree).acall(ListDirInput(), call_context(ListDirTool(tree)))
+    assert isinstance(out, DirListing)
     names = [e.name for e in out.entries]
     assert {"readme.md", "src", "data"} <= set(names)
     # Directories sort before files.
@@ -305,6 +323,7 @@ async def test_glob_recursive_python_files(tree):
     out = await GlobTool(tree).acall(
         GlobInput(pattern="**/*.py"), call_context(GlobTool(tree))
     )
+    assert isinstance(out, GlobMatches)
     paths = {m.path for m in out.matches}
     assert paths == {"src/alpha.py", "src/beta.py"}
 
@@ -319,6 +338,7 @@ async def test_glob_sorted_newest_first(tree):
     out = await GlobTool(tree).acall(
         GlobInput(pattern="src/*.py"), call_context(GlobTool(tree))
     )
+    assert isinstance(out, GlobMatches)
     assert [m.path for m in out.matches] == ["src/beta.py", "src/alpha.py"]
 
 
@@ -327,6 +347,7 @@ async def test_glob_limit_truncates(tree):
     out = await GlobTool(tree).acall(
         GlobInput(pattern="**/*.py", limit=1), call_context(GlobTool(tree))
     )
+    assert isinstance(out, GlobMatches)
     assert len(out.matches) == 1
     assert out.truncated is True
 
@@ -349,6 +370,7 @@ async def test_glob_no_matches(tree):
     out = await GlobTool(tree).acall(
         GlobInput(pattern="**/*.rs"), call_context(GlobTool(tree))
     )
+    assert isinstance(out, GlobMatches)
     assert out.matches == []
     assert "No matches" in out.render()
 
@@ -361,6 +383,7 @@ async def test_grep_finds_matches_with_summary(tree):
     out = await GrepTool(tree).acall(
         GrepInput(pattern=r"def target"), call_context(GrepTool(tree))
     )
+    assert isinstance(out, GrepResult)
     assert out.matches[0].path == "src/alpha.py"
     assert out.matches[0].line_number == 3
     assert out.file_summaries[0].match_count == 1
@@ -387,6 +410,7 @@ async def test_grep_numbers_lines_as_read_file_does(tree, separator):
     out = await GrepTool(tree).acall(
         GrepInput(pattern="t|f", path="sep.txt"), call_context(GrepTool(tree))
     )
+    assert isinstance(out, GrepResult)
     assert [(m.line_number, m.line) for m in out.matches] == [
         (2, "two"),
         (3, "three"),
@@ -398,6 +422,7 @@ async def test_grep_numbers_lines_as_read_file_does(tree, separator):
             ReadFileInput(path="sep.txt", start_line=match.line_number, limit=1),
             call_context(ReadFileTool(tree)),
         )
+        assert isinstance(read, FileContent)
         assert read.content == match.line
 
 
@@ -406,9 +431,11 @@ async def test_grep_ignore_case(tree):
     sensitive = await GrepTool(tree).acall(
         GrepInput(pattern="target"), call_context(GrepTool(tree))
     )
+    assert isinstance(sensitive, GrepResult)
     insensitive = await GrepTool(tree).acall(
         GrepInput(pattern="target", ignore_case=True), call_context(GrepTool(tree))
     )
+    assert isinstance(insensitive, GrepResult)
     # Case-insensitive also catches "TARGET" in beta.py's comment.
     assert len(insensitive.matches) > len(sensitive.matches)
 
@@ -419,6 +446,7 @@ async def test_grep_glob_filter_scopes_files(tree):
     out = await GrepTool(tree).acall(
         GrepInput(pattern="i", glob="*.txt"), call_context(GrepTool(tree))
     )
+    assert isinstance(out, GrepResult)
     assert all(m.path.endswith(".txt") for m in out.matches)
     # The glob matches at any depth: a file directly in the root and one below it.
     assert {"data/notes.txt", "top.txt"} <= set(out.files_searched)
@@ -461,6 +489,7 @@ async def test_grep_no_match_names_at_most_twenty_files(tmp_path, count, ending)
     out = await GrepTool(tmp_path).acall(
         GrepInput(pattern="zzz"), call_context(GrepTool(tmp_path))
     )
+    assert isinstance(out, GrepResult)
     assert out.files_searched == [f"f{i:02}.txt" for i in range(min(count, 20))]
     assert out.searched_count == count
     assert out.render().endswith(ending)
@@ -505,10 +534,11 @@ async def test_a_partial_double_star_is_refused_whatever_pathlib_accepts(
 
     monkeypatch.setattr(Path, "glob", _accepting)
     monkeypatch.setattr(Path, "rglob", _accepting)
-    for tool, request in (
+    pairs: List[Tuple[AbstractTool, object]] = [
         (GlobTool(tree), GlobInput(pattern=bad_glob)),
         (GrepTool(tree), GrepInput(pattern="def", glob=bad_glob)),
-    ):
+    ]
+    for tool, request in pairs:
         with pytest.raises(ToolInvocationError) as caught:
             await tool.acall(request, call_context(tool))
         assert f"Invalid glob '{bad_glob}'" in str(caught.value)
@@ -520,6 +550,7 @@ async def test_grep_path_scopes_search(tree):
     out = await GrepTool(tree).acall(
         GrepInput(pattern="second", path="data"), call_context(GrepTool(tree))
     )
+    assert isinstance(out, GrepResult)
     assert all(m.path.startswith("data/") for m in out.matches)
 
 
@@ -528,6 +559,7 @@ async def test_grep_skips_binary(tree):
     out = await GrepTool(tree).acall(
         GrepInput(pattern="binary"), call_context(GrepTool(tree))
     )
+    assert isinstance(out, GrepResult)
     # blob.bin contains the bytes "binary" but is binary and must be skipped.
     assert all(not m.path.endswith(".bin") for m in out.matches)
 
@@ -543,6 +575,7 @@ async def test_grep_max_matches_truncates(tree):
     out = await GrepTool(tree).acall(
         GrepInput(pattern=".", max_matches=2), call_context(GrepTool(tree))
     )
+    assert isinstance(out, GrepResult)
     assert len(out.matches) == 2
     assert out.truncated is True
     assert out.files_searched == ["data/blob.bin", "data/notes.txt"]
@@ -557,6 +590,7 @@ async def test_read_file_byte_cap_reads_settings(tree, restore_settings_singleto
     out = await ReadFileTool(tree).acall(
         ReadFileInput(path="readme.md"), call_context(ReadFileTool(tree))
     )
+    assert isinstance(out, FileContent)
     assert out.content == "# Title"
     assert out.truncated is True
     assert out.size_bytes > 7
@@ -902,6 +936,7 @@ async def test_grep_reads_no_file_a_link_in_a_granted_prefix_points_outside_it(
             GrepInput(pattern="TOPSECRET", path="public"),
             call_context(GrepTool(tmp_path)),
         )
+        assert isinstance(out, GrepResult)
     assert [m.path for m in out.matches] == ["public/plain.txt"]
 
 
@@ -916,6 +951,7 @@ async def test_glob_equal_mtimes_come_back_in_path_order(tree):
         out = await GlobTool(tree).acall(
             GlobInput(pattern="same/*.txt"), call_context(GlobTool(tree))
         )
+        assert isinstance(out, GlobMatches)
         assert [m.path for m in out.matches] == [
             "same/a.txt",
             "same/b.txt",

@@ -92,14 +92,14 @@ class _DuckBudget:
 
 class _SpoofedDuckBudget(_DuckBudget):
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         self.class_reads += 1
         return CostBudget
 
 
 class _HostileDuckBudget(_DuckBudget):
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         self.class_reads += 1
         raise AssertionError("budget must be classified by its real type")
 
@@ -365,9 +365,9 @@ def test_a_settle_past_the_wait_survives_a_process_exit(tmp_path: Path) -> None:
         stderr=subprocess.PIPE,
     )
     try:
+        assert child.stdout is not None
         ready, _, _ = select.select([child.stdout], [], [], 60)
         assert ready, "the child never reported its deferral"
-        assert child.stdout is not None
         assert child.stdout.readline().strip() == b"deferred"
     finally:
         child.send_signal(signal.SIGKILL)

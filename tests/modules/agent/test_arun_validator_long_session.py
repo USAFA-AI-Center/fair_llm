@@ -55,19 +55,15 @@ _SUMMARY = "Summary of dialog covering quadratic-minimum tutoring."
 class _ScriptedPlanner(AbstractPlanner):
     """Planner double that yields FinalAnswers from a turn-indexed script.
 
-    It states no tools, no model and no count as class attributes.
+    It keeps the defaults: no tools, no model and no count.
     """
 
     model_needs = ModelNeeds()
 
-    tool_registry = None
-    llm = None
-    max_actions_per_turn = None
-
     def __init__(self):
         self._call = 0
 
-    def bind_event_bus(self, bus):
+    def bind_event_bus(self, events):
         # No-op, matching the AbstractPlanner default. The agent now binds
         # the bus on every planner unconditionally (no hasattr probe).
         pass
@@ -79,7 +75,7 @@ class _ScriptedPlanner(AbstractPlanner):
             "Planner does not support prompt configuration capture."
         )
 
-    async def aplan(self, history, request, *, step, generation_options):
+    async def aplan(self, messages, request, *, step, generation_options):
         self._call += 1
         # Each planner.aplan call produces a distinct response string.
         # planner.aplan is called once per turn (for the first attempt).
@@ -87,12 +83,10 @@ class _ScriptedPlanner(AbstractPlanner):
         text = f"tutor turn response {self._call}"
         return FinalAnswer(text=text)
 
-    def render_step(self, plan_result):
-        if isinstance(plan_result, FinalAnswer):
-            return Message.assistant(plan_result.text)
-        # Tuple form not used in this test
-        thought, action = plan_result
-        return Message.assistant(thought.text)
+    def render_step(self, step):
+        if isinstance(step, FinalAnswer):
+            return Message.assistant(step.text)
+        return Message.assistant(step.thought.text)
 
     def render_observation(self, tool_name, observation, call_id):
         return Message.user(observation)

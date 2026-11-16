@@ -62,6 +62,7 @@ from __future__ import annotations
 import array
 import asyncio
 import collections
+import collections.abc
 import copy
 import dataclasses
 import datetime
@@ -434,12 +435,12 @@ class _Grammar:
         if kind == "recursive":
             return _RecursiveDeclared if self.has_allow else _Recursive
         if kind == "frozen":
-            return create_model(
+            return create_model(  # pyright: ignore[reportCallIssue]
                 self.fresh("Frozen"),
                 __config__=ConfigDict(
                     frozen=True, extra="forbid" if self.has_allow else "ignore"
                 ),
-                **{f.name: (int, ...) for f in spec.fields},
+                **{f.name: (int, ...) for f in spec.fields},  # pyright: ignore[reportArgumentType]
             )
         # A spec reused under two fields builds one class; the memo holds
         # the spec too, so its id is never reused.
@@ -582,9 +583,10 @@ class _Grammar:
             given: dict = {}
             for key in drawn:
                 text = str(key)
+                assert spec.inner is not None
                 given[text] = self.value(
                     spec.inner, slots, path + (text,), parent, in_json
-                )  # type: ignore[arg-type]
+                )
             level = "map" if keys in ("str", "any") else "keyed_map"
             slots.append((given, level, path, spec.inner, in_json))
             return given
@@ -1308,8 +1310,8 @@ def _mixin_member(kind: str, inner: Any) -> Any:
         "it": lambda: ([inner],),
         "gi": lambda: ([inner],),
     }[kind]()
-    made = enum.Enum(_enum_name("E" + kind), {"A": held}, type=base)  # type: ignore[call-overload]
-    return made.A
+    made: type[enum.Enum] = enum.Enum(_enum_name("E" + kind), {"A": held}, type=base)  # type: ignore[call-overload]
+    return made["A"]
 
 
 def _dataclass_member(inner: Any) -> Any:
@@ -1385,8 +1387,8 @@ def _number_with_attribute(inner: Any) -> Any:
 
 
 def _enum_key(inner: Any) -> Any:
-    made = enum.Enum(_enum_name("EK"), {"A": (inner,)}, type=tuple)  # type: ignore[call-overload]
-    return {made.A: 1}
+    made: type[enum.Enum] = enum.Enum(_enum_name("EK"), {"A": (inner,)}, type=tuple)  # type: ignore[call-overload]
+    return {made["A"]: 1}
 
 
 _WRAPS: dict[str, Any] = {

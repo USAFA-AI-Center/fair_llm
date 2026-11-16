@@ -1831,7 +1831,10 @@ class TestTheSharedPrctl:
             and isinstance(node.func, ast.Name)
             and node.func.id == "_libc_call"
         ]
-        made = [(call.args[0].value, ast.unparse(call.args[1])) for call in calls]
+        made = [
+            (ast.literal_eval(call.args[0]), ast.unparse(call.args[1]))
+            for call in calls
+        ]
         assert sorted(made) == [
             ("prctl", "_PR_GET_DUMPABLE"),
             ("prctl", "_PR_SET_DUMPABLE"),
@@ -1971,7 +1974,7 @@ class TestALandlockRuleOnALinkIsNeverAdded:
         path = str(
             linked_tree["file_link"] if kind == "read_files" else linked_tree["link"]
         )
-        fields = {
+        fields: dict[str, tuple[str, ...]] = {
             "read_dirs": (),
             "list_dirs": (),
             "write_dirs": (),

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # scripts/pyright_baseline.py
-"""Hold pyright's errors on fairlib/ to a committed, ratcheting baseline.
+"""Hold pyright's errors on fairlib/ and tests/ to a committed, ratcheting baseline.
 
 The check runs pyright in standard mode with this interpreter, using the
 tool.pyright table in pyproject.toml, keeps error-severity diagnostics, and
@@ -42,8 +42,8 @@ FLOOR_FILE = Path(__file__).resolve().parent / "pyright-floor.txt"
 CONTRACT_PREFIX = "fairlib/core/interfaces/"
 CONTRACT_FILE = "fairlib/__init__.py"
 HEADER = (
-    "# pyright standard-mode errors on fairlib/. One entry per line: count, path,\n"
-    "# rule and message, separated by tabs. Record fixes with\n"
+    "# pyright standard-mode errors on fairlib/ and tests/. One entry per line:\n"
+    "# count, path, rule and message, separated by tabs. Record fixes with\n"
     "# python scripts/pyright_baseline.py --update\n"
 )
 NO_MARKER = "No py.typed file found"

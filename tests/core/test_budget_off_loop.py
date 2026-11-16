@@ -570,12 +570,12 @@ def _meet_on_the_ledger_thread(
     real = ledger_module.write_text_atomic
     met: list[bool] = []
 
-    def held(path: Any, text: str, **kwargs: Any) -> Path:
+    def holds_the_first_write(path: Any, text: str, **kwargs: Any) -> Path:
         if not met:
             met.append(both_queued.wait(_BOUND_SECONDS))
         return real(path, text, **kwargs)
 
-    monkeypatch.setattr(ledger_module, "write_text_atomic", held)
+    monkeypatch.setattr(ledger_module, "write_text_atomic", holds_the_first_write)
     return met
 
 

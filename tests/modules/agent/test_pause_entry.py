@@ -2,7 +2,7 @@
 """How a run enters on a log a pause may have left: one row per line of the stated outcomes."""
 
 import asyncio
-from typing import Any, Callable, List, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 import pytest
 
@@ -18,7 +18,7 @@ from fairlib.core.events import (
     AuthorizerChainChangedEvent,
     Verdict,
 )
-from fairlib.core.message import Action, Message, Thought, ToolCallBatch
+from fairlib.core.message import Action, Message, Observation, Thought, ToolCallBatch
 from fairlib.core.security_manager import SecurityManager
 from fairlib.core.session_records import (
     Commit,
@@ -33,6 +33,7 @@ from fairlib.modules.security.local_workspace import LocalWorkspace
 from tests.core.recorded_run import _Policy, _yes_to
 from tests.modules.agent.test_agent_authorizers import _Probe, _StepsPlanner
 from tests.modules.agent.test_input_screen_sites import _agent
+from tests.modules.agent.test_input_screen_sites import _StepsPlanner as _Plays
 from tests.modules.agent.test_pause import (
     _asks_the_writer,
     _go,
@@ -82,8 +83,20 @@ def _user_turns(agent: SimpleAgent) -> List[str]:
     return [
         r.content.text
         for r in _records(agent)
-        if type(r) is Commit and r.kind == "user"
+        if type(r) is Commit and r.kind == "user" and isinstance(r.content, Message)
     ]
+
+
+def _inputs(agent: SimpleAgent, name: str) -> List[str]:
+    """The inputs the named probe tool of the agent was called with."""
+    tool = agent.tool_executor.tool_registry.get_by_name(name)
+    assert isinstance(tool, _Probe)
+    return tool.inputs
+
+
+def _planner_calls(agent: SimpleAgent) -> int:
+    assert isinstance(agent.planner, _Plays)
+    return agent.planner.calls
 
 
 def _refused_writing_nothing(
@@ -109,7 +122,7 @@ def resume_on_a_paused_log_returns_what_waits_and_reads_no_goal() -> None:
     started: List[AgentRunStartEvent] = []
     agent.events.subscribe(AgentRunStartEvent, started.append)
     assert _go(agent.arun("goal", resume=True)) == waiting
-    assert (_records(agent), agent.planner.calls, perceived) == (records, 1, ["go"])
+    assert (_records(agent), _planner_calls(agent), perceived) == (records, 1, ["go"])
     assert started == []
 
 
@@ -122,7 +135,7 @@ def resume_on_an_unfinished_log_runs_what_can_run_and_reads_no_goal() -> None:
     agent.events.subscribe(AgentRunStartEvent, starts.append)
     assert _go(agent.arun("goal", resume=True)) == "done"
     assert [s.input.text for s in starts] == ["go"] and perceived == ["go"]
-    assert agent.tool_executor.tool_registry.get_by_name("writer").inputs == ["b"]
+    assert _inputs(agent, "writer") == ["b"]
 
 
 def resume_on_a_finished_log_reads_the_goal() -> None:
@@ -184,7 +197,7 @@ def a_similarity_threshold_at_a_resume_is_not_read() -> None:
         return Verdict.reject("no")
 
     agent, waiting, _ = _paused_perceiving("writer:b", validator=rejects, max_retries=0)
-    resumed = agent.arun(_yes_to(waiting), validator=rejects, similarity_threshold="x")
+    resumed = agent.arun(_yes_to(waiting), validator=rejects, similarity_threshold="x")  # pyright: ignore[reportArgumentType]
     assert type(_go(resumed)) is ValidatorRejectedError
 
 
@@ -200,12 +213,14 @@ def a_lower_max_steps_applies_at_the_next_model_call() -> None:
     agent, waiting, _ = _paused_perceiving("writer:b")
     agent.max_steps = 1
     assert type(_go(agent.arun(_yes_to(waiting)))) is MaxStepsExceeded
-    assert agent.tool_executor.tool_registry.get_by_name("writer").inputs == ["b"]
-    assert agent.planner.calls == 1
+    assert _inputs(agent, "writer") == ["b"]
+    assert _planner_calls(agent) == 1
 
 
 class _OneCall(_StepsPlanner):
-    max_actions_per_turn = 1
+    @property
+    def max_actions_per_turn(self) -> Optional[int]:
+        return 1
 
 
 def a_planner_with_a_smaller_batch_limit_is_refused_at_run_entry() -> None:
@@ -239,10 +254,12 @@ def a_fork_after_a_pending_copies_the_pause() -> None:
     fork = asyncio.run(log.fork("copy", log.position))
     assert (fork.status, fork.pending) == (SessionStatus.PAUSED, log.pending)
     other, _ = _entering(session_log=fork)
-    asked = log.turn.step.call_ids
+    step = log.turn.step
+    assert step is not None
+    asked = step.call_ids
     for resumer in (agent, other):
         assert _go(resumer.arun(_yes_to(waiting))) == "done"
-        assert resumer.tool_executor.tool_registry.get_by_name("writer").inputs == ["b"]
+        assert _inputs(resumer, "writer") == ["b"]
     observed = [
         r.call_ids
         for each in (log, fork)
@@ -261,13 +278,15 @@ def a_planner_input_that_is_not_json_is_a_failed_call() -> None:
     (observation,) = [
         r for r in _records(agent) if type(r) is Commit and r.kind == "observation"
     ]
+    assert isinstance(observation.content, Observation)
     assert "JSON" in observation.content.tool_output
-    assert agent.tool_executor.tool_registry.get_by_name("probe").inputs == []
+    assert _inputs(agent, "probe") == []
 
 
 def the_external_count_is_restored_by_the_owning_manager_alone() -> None:
     agent, waiting, _ = _paused_perceiving("outside:a", "writer:b")
     manager = agent.tool_executor.security_manager
+    assert manager is not None
     assert _go(agent.arun(_yes_to(waiting))) == "done"
     manager.with_capability_bag(CapabilityBag()).restore_external_tool_count(5)
     assert manager.get_external_tool_count() == 1

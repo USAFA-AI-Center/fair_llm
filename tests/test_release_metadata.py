@@ -346,7 +346,11 @@ def test_the_readme_installs_every_extra() -> None:
     assert named <= extras, named - extras
     assert re.search(r"^pip install fair-llm\s", install, re.MULTILINE)
     table = [line for line in install.splitlines() if line.startswith("| `")]
-    rows = {re.match(r"\| `([a-z]+)`", line).group(1) for line in table}
+    rows: set[str] = set()
+    for line in table:
+        match = re.match(r"\| `([a-z]+)`", line)
+        assert match is not None, line
+        rows.add(match.group(1))
     assert rows == extras, rows ^ extras
 
 

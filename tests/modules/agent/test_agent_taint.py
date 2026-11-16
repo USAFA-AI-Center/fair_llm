@@ -165,7 +165,7 @@ class _StepsPlanner(AbstractPlanner):
             raise step
         return step
 
-    async def aplan(self, history, request, *, step, generation_options):
+    async def aplan(self, messages, request, *, step, generation_options):
         return self._next()
 
     def render_step(self, step) -> Message:

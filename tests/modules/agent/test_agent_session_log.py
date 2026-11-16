@@ -69,6 +69,7 @@ from fairlib.core.types import (
     ToolOutput,
     VerificationContext,
     VerificationResult,
+    WorkerSummaryResult,
 )
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.agent.worker_manager import build_worker_manager
@@ -105,7 +106,9 @@ class _ScriptPlanner(AbstractPlanner):
         self._plans = list(plans)
         self.read: List[List[str]] = []
 
-    async def aplan(self, messages, request, *, step, generation_options) -> _Plan:
+    async def aplan(
+        self, messages, request, *, step, generation_options
+    ) -> Union[ToolCallBatch, FinalAnswer]:
         self.read.append([message.text for message in messages])
         plan = self._plans.pop(0)
         if isinstance(plan, FairlibError):
@@ -142,6 +145,12 @@ def _agent(plans: Sequence[_Plan] = (), **options) -> SimpleAgent:
     )
 
 
+def _reads(agent: SimpleAgent) -> List[List[str]]:
+    """The text of what each aplan call of the agent's script planner read."""
+    assert isinstance(agent.planner, _ScriptPlanner)
+    return agent.planner.read
+
+
 def _commits(log: SessionLog) -> List[Commit]:
     return [record for record in log.records if isinstance(record, Commit)]
 
@@ -153,7 +162,8 @@ class TestTheAgentHoldsALog:
         heard: List[Commit] = []
         agent.events.subscribe(Commit, heard.append)
         await agent.session_log.append([Commit("user", Message.user("hi"))])
-        assert [record.content.text for record in heard] == ["hi"]
+        (record,) = heard
+        assert isinstance(record.content, Message) and record.content.text == "hi"
 
     @pytest.mark.asyncio
     async def test_a_log_a_runner_sets_is_bound_and_read(self):
@@ -210,8 +220,9 @@ class TestTheAgentHoldsALog:
         result = await asyncio.wait_for(
             tool.acall(WorkerSubtaskInput(subtask="task"), call_context(tool)), 5
         )
+        assert isinstance(result, WorkerSummaryResult)
         assert result.summary == "done"
-        (read,) = worker.planner.read
+        (read,) = _reads(worker)
         assert read == ["task"]
         assert worker.session_log is log
         assert [m.text for m in TranscriptView(log, worker.planner).messages] == ["old"]
@@ -223,7 +234,7 @@ class TestTheAgentHoldsALog:
         entered, release = asyncio.Event(), asyncio.Event()
 
         class _Held(_ScriptPlanner):
-            async def aplan(self, *args, **kwargs) -> _Plan:
+            async def aplan(self, *args, **kwargs) -> Union[ToolCallBatch, FinalAnswer]:
                 entered.set()
                 await release.wait()
                 return await super().aplan(*args, **kwargs)
@@ -425,7 +436,7 @@ class TestCallIdsAreFairlibs:
             lifecycle_hooks=LifecycleHooks(post_tool=on_post),
             action_verifier=verify,
         )
-        heard: List[object] = []
+        heard: List[Union[LifecycleHookEvent, ActionVerificationEvent]] = []
         for kind in (LifecycleHookEvent, ActionVerificationEvent):
             agent.events.subscribe(kind, heard.append)
         assert await agent.arun("go") == "done"
@@ -494,8 +505,10 @@ class TestCallIdsAreFairlibs:
             (step.call_ids[0],),
             (step.call_ids[1],),
         ]
-        assert "not JSON" in observations[0].content.tool_output
-        assert "echo b" in observations[1].content.tool_output
+        first, second = (c.content for c in observations)
+        assert isinstance(first, Observation) and isinstance(second, Observation)
+        assert "not JSON" in first.tool_output
+        assert "echo b" in second.tool_output
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -514,6 +527,7 @@ class TestCallIdsAreFairlibs:
         step = next(c for c in commits if c.kind == "step" and c.call_ids)
         assert seen == [step.call_ids[1]]
         observation = next(c for c in commits if c.kind == "observation")
+        assert isinstance(observation.content, Observation)
         assert "Its input is not JSON data." in observation.content.tool_output
 
 
@@ -534,6 +548,7 @@ class TestFactsAreTakenAtCommit:
             c for c in _commits(agent.session_log) if c.kind == "observation"
         )
         assert [e.observation for e in posted] == ["echo a"]
+        assert isinstance(observation.content, Observation)
         assert "rewritten" in observation.content.tool_output
         assert "echo a" not in observation.content.tool_output
 
@@ -666,7 +681,8 @@ def _react_agent(
     registry = ToolRegistry()
     registry.register_tool(tool or _EchoTool())
     adapter = FakeAdapter(
-        replies, capabilities=fake_capabilities(streaming=False, **capabilities)
+        replies,  # pyright: ignore[reportArgumentType]
+        capabilities=fake_capabilities(streaming=False, **capabilities),
     )
     model = ChatModel(adapter)
     planner = ReActPlanner(model, registry, stream=False)
@@ -699,6 +715,7 @@ class TestAToolResultsMedia:
         assert media_bytes(turn) == (PNG,)
         assert '<observation tool="snapshot">' in turn.text and "image/png" in turn.text
         (commit,) = [c for c in _commits(agent.session_log) if c.kind == "observation"]
+        assert isinstance(commit.content, Observation)
         assert commit.content.media == (MediaBlock("image/png", PNG),)
         later, again = _react_agent(
             [_final_text("again")], Snapshot(), input_media=media
@@ -735,7 +752,7 @@ class TestTheUserTurnCommitsUpFront:
     async def test_the_first_planner_call_reads_the_user_turn_from_the_history(self):
         agent = _agent([FinalAnswer("done")])
         await agent.arun("go")
-        assert agent.planner.read == [["go"]]
+        assert _reads(agent) == [["go"]]
         assert _appends(agent.session_log)[0] == ["running", "user"]
 
     @pytest.mark.asyncio
@@ -768,6 +785,7 @@ class TestTheUserTurnCommitsUpFront:
         agent = _agent([FinalAnswer("done")])
         await agent.arun(request)
         stored = _commits(agent.session_log)[0].content
+        assert isinstance(stored, Message)
         tags.append("added later")
         assert stored.text == "go"
         assert tuple(stored.metadata["tags"]) == ("first",)
@@ -782,7 +800,9 @@ class _RenderingPlanner(_ScriptPlanner):
         self._llm = llm
         self.requests: List[Optional[str]] = []
 
-    async def aplan(self, messages, request, *, step, generation_options) -> _Plan:
+    async def aplan(
+        self, messages, request, *, step, generation_options
+    ) -> Union[ToolCallBatch, FinalAnswer]:
         self.requests.append(None if request is None else request.text)
         await self._llm.ainvoke([Message.system("custom"), *messages])
         return await super().aplan(
@@ -795,7 +815,7 @@ def _rendering_agent(plans: Sequence[_Plan], **options) -> tuple:
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
     adapter = FakeAdapter(
-        ["reply"] * 8,
+        ["reply"] * 8,  # pyright: ignore[reportArgumentType]
         capabilities=fake_capabilities(
             streaming=False, input_media=frozenset({"image/png"})
         ),
@@ -893,8 +913,8 @@ class TestTheAgentWritesStatus:
             ["observation", "Pending"],
             ["step", "completed"],
         ]
-        assert agent.planner.read[0][0] == "first"
-        assert "go" not in agent.planner.read[0]
+        assert _reads(agent)[0][0] == "first"
+        assert "go" not in _reads(agent)[0]
 
     @pytest.mark.asyncio
     async def test_resume_continues_a_turn_whose_step_settled_with_no_answer(self):
@@ -924,7 +944,7 @@ class TestTheAgentWritesStatus:
             ["running"],
             ["step", "completed"],
         ]
-        assert agent.planner.read[0] == [
+        assert _reads(agent)[0] == [
             "first",
             "looking",
             observation_text("echo", "seen c1"),
@@ -944,7 +964,7 @@ class TestTheAgentWritesStatus:
             ["running"],
             ["step", "completed"],
         ]
-        assert agent.planner.read[1] == ["go"]
+        assert _reads(agent)[1] == ["go"]
 
     @pytest.mark.asyncio
     async def test_resume_on_a_completed_log_appends_a_user_turn_and_plans_again(self):
@@ -957,7 +977,7 @@ class TestTheAgentWritesStatus:
             ["running", "user"],
             ["step", "completed"],
         ]
-        assert agent.planner.read[1] == ["first", "one", "first"]
+        assert _reads(agent)[1] == ["first", "one", "first"]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("reset_first", [False, True], ids=["empty", "reset"])
@@ -967,7 +987,7 @@ class TestTheAgentWritesStatus:
             await agent.arun("first")
             await agent.session_log.reset()
         assert await agent.arun("go", resume=True) in ("one", "done")
-        assert agent.planner.read[-1] == ["go"]
+        assert _reads(agent)[-1] == ["go"]
         assert _appends(agent.session_log)[-2:] == [
             ["running", "user"],
             ["step", "completed"],
@@ -999,7 +1019,7 @@ class TestARequestLeftWithoutAnAnswer:
         with pytest.raises(MaxStepsExceeded):
             await agent.arun("Use echo.")
         assert await agent.arun("What is 6 * 7?") == "42"
-        assert agent.planner.read[-1][-2:] == [
+        assert _reads(agent)[-1][-2:] == [
             "The previous request ended without an answer. The next message is a "
             "new request.",
             "What is 6 * 7?",
@@ -1010,6 +1030,7 @@ class TestARequestLeftWithoutAnAnswer:
             "user",
         ]
         note = _commits(agent.session_log)[-3]
+        assert isinstance(note.content, Message)
         assert note.content.provenance is Provenance.CORRECTION
 
     @pytest.mark.asyncio
@@ -1035,7 +1056,7 @@ class TestARequestLeftWithoutAnAnswer:
         with pytest.raises(DegradedResponse):
             await agent.arun("lost")
         assert await agent.arun("third") == "two"
-        assert agent.planner.read[-1] == ["first", "one", "third"]
+        assert _reads(agent)[-1] == ["first", "one", "third"]
         assert _appends(agent.session_log)[-2] == ["Rewound", "running", "user"]
         rewound = next(r for r in agent.session_log.records if isinstance(r, Rewound))
         assert rewound.to_position == 4
@@ -1056,7 +1077,7 @@ class TestARequestLeftWithoutAnAnswer:
             ["failed"],
         ]
         assert await agent.arun("third") == "two"
-        assert agent.planner.read[-1] == ["first", "one", "third"]
+        assert _reads(agent)[-1] == ["first", "one", "third"]
         assert _appends(agent.session_log)[-2] == ["Rewound", "running", "user"]
         history = [m.text for m in agent.transcript.messages]
         assert history == ["first", "one", "third", "two"]
@@ -1068,7 +1089,7 @@ class TestARequestLeftWithoutAnAnswer:
             [Commit("user", Message.user("rule", importance="pinned"))]
         )
         await agent.arun("go")
-        assert agent.planner.read == [["rule", "go"]]
+        assert _reads(agent) == [["rule", "go"]]
         assert not any(isinstance(r, Rewound) for r in agent.session_log.records)
 
     @pytest.mark.asyncio
@@ -1079,7 +1100,7 @@ class TestARequestLeftWithoutAnAnswer:
             [Status(SessionStatus.RUNNING), Commit("user", Message.user("first"))]
         )
         await agent.arun("first", resume=True)
-        assert agent.planner.read == [["first"]]
+        assert _reads(agent) == [["first"]]
         assert not any(isinstance(r, Rewound) for r in agent.session_log.records)
         assert _appends(agent.session_log)[1:] == [["running"], ["step", "completed"]]
 
@@ -1115,7 +1136,8 @@ class TestTheAgentTakesALogAtConstruction:
         heard: List[Commit] = []
         agent.events.subscribe(Commit, heard.append)
         await log.append([Commit("user", Message.user("hi"))])
-        assert [record.content.text for record in heard] == ["hi"]
+        (record,) = heard
+        assert isinstance(record.content, Message) and record.content.text == "hi"
 
     @pytest.mark.parametrize("value", [object(), "log"])
     def test_anything_but_a_session_log_is_refused(self, value):
@@ -1178,7 +1200,9 @@ class TestTheAgentTakesALogAtConstruction:
 class _Recording(Compactor):
     """Records each ask and each bind; drops the oldest group past keep groups."""
 
-    id = "recording"
+    @property
+    def id(self) -> str:
+        return "recording"
 
     def __init__(self, order: List[str], keep: int = 100) -> None:
         self.order = order
@@ -1201,7 +1225,9 @@ class _OrderedPlanner(_ScriptPlanner):
         super().__init__(plans)
         self.order = order
 
-    async def aplan(self, messages, request, *, step, generation_options) -> _Plan:
+    async def aplan(
+        self, messages, request, *, step, generation_options
+    ) -> Union[ToolCallBatch, FinalAnswer]:
         self.order.append(f"plan {len(messages)}")
         return await super().aplan(
             messages, request, step=step, generation_options=generation_options
@@ -1297,20 +1323,22 @@ class TestTheAgentTakesNoMemory:
         agent = _agent()
         log = agent.session_log
         with pytest.raises(ConfigurationError, match="SessionLog"):
-            agent.session_log = None  # type: ignore[assignment]
+            agent.session_log = None  # pyright: ignore[reportAttributeAccessIssue]
         assert agent.session_log is log
 
     @pytest.mark.parametrize("value", [SessionLog(), 5])
     def test_an_argument_after_the_planner_is_refused_by_position(self, value):
         with pytest.raises(TypeError, match="positional"):
-            SimpleAgent(  # type: ignore[misc]
-                ChatModel(ScriptedAdapter([])), _ScriptPlanner([]), value
+            SimpleAgent(
+                ChatModel(ScriptedAdapter([])),
+                _ScriptPlanner([]),
+                value,  # pyright: ignore[reportCallIssue]
             )
 
     @pytest.mark.parametrize("keyword", ["memory", "stateless"])
     def test_memory_and_stateless_are_not_keywords(self, keyword):
         with pytest.raises(TypeError, match=keyword):
-            _agent(**{keyword: True})
+            _agent(**{keyword: True})  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize("value", [0, -1, True, 2.0, "3", None])
     def test_max_steps_that_is_not_an_exact_int_of_at_least_one_is_refused(self, value):

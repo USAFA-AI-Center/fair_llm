@@ -3,13 +3,18 @@
 
 import asyncio
 import json
+from typing import Dict
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import BaseModel
 
 from fairlib.conformance.partners import ScriptedAdapter
-from fairlib.core.agent_config import AgentConfigDocument, AgentSpec
+from fairlib.core.agent_config import (
+    AgentConfigDocument,
+    AgentSpec,
+    MultiAgentConfigDocument,
+)
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, PlannerParseError
 from fairlib.core.interfaces.agent import AbstractAgent
@@ -25,7 +30,7 @@ from fairlib.core.message import (
     ToolCallBatch,
     observation_text,
 )
-from fairlib.core.prompts import Example, RoleDefinition
+from fairlib.core.prompts import Example, RoleDefinition, ToolInstruction
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
@@ -110,6 +115,18 @@ def _render_without_date(planner) -> str:
     return planner._prepared_builder().build_system_prompt_string(
         temporal_context=False
     )
+
+
+def _react(agent: AbstractAgent) -> ReActPlanner:
+    """The agent's planner, which the test built or loaded as a ReActPlanner."""
+    assert isinstance(agent, SimpleAgent) and isinstance(agent.planner, ReActPlanner)
+    return agent.planner
+
+
+def _tools_of(agent: AbstractAgent) -> Dict[str, AbstractTool]:
+    """The tools the agent's planner offers."""
+    assert isinstance(agent, SimpleAgent) and agent.planner.tool_registry is not None
+    return agent.planner.tool_registry.get_all_tools()
 
 
 def _build_agent() -> SimpleAgent:
@@ -262,11 +279,14 @@ def test_export_without_capture_raises_configuration_error():
     llm = ChatModel(ScriptedAdapter([]))
     from fairlib.core.prompts import PromptBuilder
 
-    planner = SettablePlanner()
-    planner.prompt_builder = PromptBuilder()
-    planner.tool_registry = ToolRegistry()
-    planner.capture_prompt_configuration.side_effect = ConfigurationError(
-        "Planner does not support prompt configuration capture."
+    planner = SettablePlanner(
+        prompt_builder=PromptBuilder(),
+        tool_registry=ToolRegistry(),
+        capture_prompt_configuration=MagicMock(
+            side_effect=ConfigurationError(
+                "Planner does not support prompt configuration capture."
+            )
+        ),
     )
 
     agent = SimpleAgent(
@@ -295,7 +315,7 @@ async def test_load_prompts_into_agent_restores_rendered_surface(tmp_path):
     path = tmp_path / "config.json"
     await save_agent_config(agent, str(path))
 
-    agent.planner.prompt_builder.role_definition = RoleDefinition("Changed role.")
+    _react(agent).prompt_builder.role_definition = RoleDefinition("Changed role.")
     assert _render_without_date(agent.planner) != before
 
     await load_prompts_into_agent(str(path), agent)
@@ -320,7 +340,7 @@ async def test_load_prompts_into_agent_clears_stale_role_description(tmp_path):
     config["prompts"]["content"]["role_definition"] = ""
     path.write_text(json.dumps(config), encoding="utf-8")
     await load_prompts_into_agent(str(path), agent)
-    assert agent.planner.prompt_builder.role_definition is None
+    assert _react(agent).prompt_builder.role_definition is None
     assert agent.role_description == "A helpful AI assistant."
 
 
@@ -344,7 +364,7 @@ async def test_a_role_change_after_a_hot_reload_reaches_role_description(tmp_pat
     await load_prompts_into_agent(str(path), agent)
     assert agent.role_description == "Loaded role."
 
-    agent.planner.prompt_builder.role_definition = RoleDefinition("Later role.")
+    _react(agent).prompt_builder.role_definition = RoleDefinition("Later role.")
     assert agent.role_description == "Later role."
 
 
@@ -363,6 +383,7 @@ def test_export_cycle_raises_configuration_error():
         dummy_worker, name="alpha", description="alpha worker"
     )
     manager = build_worker_manager(llm, [worker_tool])
+    assert manager.planner.tool_registry is not None
     manager.planner.tool_registry.register_tool(
         WorkerAgentTool(manager, name="self", description="manager as worker")
     )
@@ -860,7 +881,7 @@ async def test_save_multi_agent_config_round_trips_nested_workers(tmp_path):
     path = tmp_path / "team.json"
     await save_multi_agent_config(manager, str(path))
     loaded = await load_multi_agent(str(path), llm)
-    assert "alpha" in loaded.planner.tool_registry.get_all_tools()
+    assert "alpha" in _tools_of(loaded)
 
 
 @pytest.mark.asyncio
@@ -936,7 +957,7 @@ async def test_multi_agent_manager_non_worker_tool_round_trip(tmp_path):
     path = tmp_path / "team_with_calc.json"
     await save_multi_agent_config(manager, str(path))
     loaded = await load_multi_agent(str(path), llm)
-    tools = loaded.planner.tool_registry.get_all_tools()
+    tools = _tools_of(loaded)
     assert "simple_calculator" in tools
     assert "CalcWorker" in tools
 
@@ -1152,7 +1173,7 @@ async def test_legacy_layout_migrates_top_level_workers(tmp_path):
         encoding="utf-8",
     )
     manager = await load_multi_agent(str(path), llm)
-    assert "alpha" in manager.planner.tool_registry.get_all_tools()
+    assert "alpha" in _tools_of(manager)
 
 
 def test_resolved_settings_garbage_dict_rejected():
@@ -1199,9 +1220,9 @@ async def test_save_multi_agent_three_level_nested_round_trip(tmp_path):
     path = tmp_path / "nested.json"
     await save_multi_agent_config(manager, str(path))
     loaded = await load_multi_agent(str(path), llm)
-    outer_tool = loaded.planner.tool_registry.get_all_tools()["outer"]
+    outer_tool = _tools_of(loaded)["outer"]
     assert isinstance(outer_tool, WorkerAgentTool)
-    assert "inner" in outer_tool.worker.planner.tool_registry.get_all_tools()
+    assert "inner" in _tools_of(outer_tool.worker)
 
 
 def test_capture_prompt_configuration_default_raises():
@@ -1211,7 +1232,7 @@ def test_capture_prompt_configuration_default_raises():
         model_needs = ModelNeeds()
 
         async def aplan(self, messages, request, *, step, generation_options):
-            return FinalAnswer(content="x")
+            return FinalAnswer(text="x")
 
         def render_step(self, step):
             return Message.assistant("x")
@@ -1352,7 +1373,7 @@ async def test_worker_description_empty_string_round_trips(tmp_path):
     path = tmp_path / "team.json"
     await save_multi_agent_config(manager, str(path))
     loaded = await load_multi_agent(str(path), llm)
-    tool = loaded.planner.tool_registry.get_all_tools()["beta"]
+    tool = _tools_of(loaded)["beta"]
     assert tool.description == ""
 
 
@@ -1568,7 +1589,7 @@ def test_export_bare_planner_raises_typed_not_attribute_error():
         model_needs = ModelNeeds()
 
         async def aplan(self, messages, request, *, step, generation_options):
-            return FinalAnswer(content="x")
+            return FinalAnswer(text="x")
 
         def render_step(self, step):
             return Message.assistant("x")
@@ -1609,6 +1630,7 @@ class _RegistryPlanner(AbstractPlanner):
         return FinalAnswer(text="done")
 
     def render_step(self, step):
+        assert isinstance(step, FinalAnswer)
         return Message.assistant(step.text)
 
     def render_observation(
@@ -1619,7 +1641,6 @@ class _RegistryPlanner(AbstractPlanner):
     def capture_prompt_configuration(self):
         return PromptCapture(
             content=PromptContent(),
-            sanitizer_enabled=False,
             stream_enabled=False,
         )
 
@@ -1653,6 +1674,7 @@ class _LlmPlanner(AbstractPlanner):
         return FinalAnswer(text="done")
 
     def render_step(self, step):
+        assert isinstance(step, FinalAnswer)
         return Message.assistant(step.text)
 
     def render_observation(
@@ -1663,7 +1685,6 @@ class _LlmPlanner(AbstractPlanner):
     def capture_prompt_configuration(self):
         return PromptCapture(
             content=PromptContent(),
-            sanitizer_enabled=False,
             stream_enabled=False,
         )
 
@@ -1689,7 +1710,7 @@ def test_construction_and_export_reject_registry_mismatch(
 
     replacement = ToolRegistry()
     if swap_component == "planner":
-        agent.planner.tool_registry = replacement
+        planner.tool_registry = replacement
         with pytest.raises(ConfigurationError, match="different objects") as export:
             factory.export(agent)
         assert str(export.value) == str(construction.value)
@@ -1701,7 +1722,7 @@ def test_construction_and_export_reject_registry_mismatch(
         assert str(swap.value) == str(construction.value)
         assert factory.export(agent).agent.tools == []
 
-    agent.planner.tool_registry = replacement
+    planner.tool_registry = replacement
     agent.tool_executor = ToolExecutor(replacement)
     assert factory.export(agent).agent.tools == []
 
@@ -1725,15 +1746,17 @@ def test_construction_and_export_reject_llm_mismatch(planner_class):
         tool_executor=ToolExecutor(registry),
     )
     factory = AgentFactory()
-    assert factory.export(agent).model.adapter == "ScriptedAdapter"
+    model = factory.export(agent).model
+    assert model is not None and model.adapter == "ScriptedAdapter"
 
-    agent.planner.llm = llm_b
+    planner.llm = llm_b
     with pytest.raises(ConfigurationError, match="different objects") as export:
         factory.export(agent)
     assert str(export.value) == str(construction.value)
 
-    agent.planner.llm = llm_a
-    assert factory.export(agent).model.adapter == "ScriptedAdapter"
+    planner.llm = llm_a
+    model = factory.export(agent).model
+    assert model is not None and model.adapter == "ScriptedAdapter"
 
 
 def test_export_accepts_none_planner_llm():
@@ -1743,7 +1766,8 @@ def test_export_accepts_none_planner_llm():
     agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
 
     assert planner.llm is None
-    assert AgentFactory().export(agent).model.adapter == "ScriptedAdapter"
+    model = AgentFactory().export(agent).model
+    assert model is not None and model.adapter == "ScriptedAdapter"
 
 
 def test_export_accepts_none_planner_registry():
@@ -1857,7 +1881,9 @@ async def test_load_ignores_resolved_settings_edits(tmp_path):
 
 def test_export_rejects_hand_written_tool_instructions():
     agent = _build_agent()
-    agent.planner.prompt_builder.tool_instructions = "hand-written catalog"
+    _react(agent).prompt_builder.tool_instructions.append(
+        ToolInstruction("lookup", "A hand-written catalog line.")
+    )
     with pytest.raises(ConfigurationError, match="tool_instructions"):
         AgentFactory().export(agent)
 
@@ -1929,9 +1955,9 @@ async def test_named_entries_round_trip_through_a_config_file(tmp_path):
             }
         )
     )
-    restored = (await AgentFactory.read_document(str(path))).prompts.content.apply_to(
-        PromptBuilder()
-    )
+    document = await AgentFactory.read_document(str(path))
+    assert isinstance(document, AgentConfigDocument)
+    restored = document.prompts.content.apply_to(PromptBuilder())
     assert [(fi.name, fi.text) for fi in restored.format_instructions] == [
         (None, "A plain rule."),
         ("tone", "Be brief."),
@@ -1942,7 +1968,7 @@ async def test_named_entries_round_trip_through_a_config_file(tmp_path):
 @pytest.mark.asyncio
 async def test_saved_agents_are_version_1_4_and_keep_entry_names(tmp_path):
     agent = _build_agent()
-    agent.planner.prompt_builder.set_format_instruction("tone", "Be brief.")
+    _react(agent).prompt_builder.set_format_instruction("tone", "Be brief.")
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
@@ -1953,7 +1979,7 @@ async def test_saved_agents_are_version_1_4_and_keep_entry_names(tmp_path):
     fresh = _build_agent()
     await load_prompts_into_agent(str(path), fresh)
     assert [
-        (fi.name, fi.text) for fi in fresh.planner.prompt_builder.format_instructions
+        (fi.name, fi.text) for fi in _react(fresh).prompt_builder.format_instructions
     ] == [("tone", "Be brief.")]
 
 
@@ -2006,7 +2032,7 @@ def test_checking_entry_names_in_a_large_config_is_linear():
 class _BareWorker(AbstractAgent):
     """A worker that is an AbstractAgent without being a SimpleAgent."""
 
-    async def arun(self, user_input: str | Message, *, resume: bool = False) -> str:
+    async def arun(self, user_input: object, *, resume: bool = False) -> str:
         return "done"
 
 
@@ -2039,6 +2065,7 @@ async def test_a_1_2_document_with_rendered_date_context_loads(tmp_path):
     rendered = {"system_prompt": "prompt", "date_context": "Today is Monday"}
     path.write_text(json.dumps(_legacy_document("1.2", rendered)))
     document = await AgentFactory.read_document(str(path))
+    assert isinstance(document, AgentConfigDocument)
     assert document.version == "1.2"
     assert document.prompts.rendered is not None
     assert document.prompts.rendered.system_prompt == "prompt"
@@ -2075,6 +2102,7 @@ async def test_a_1_2_document_with_worker_instructions_loads_without_them(tmp_pa
     path = tmp_path / "agent.json"
     path.write_text(json.dumps(_document_with_worker_instructions("1.2")))
     document = await AgentFactory.read_document(str(path))
+    assert isinstance(document, AgentConfigDocument)
     assert document.version == "1.2"
     assert document.prompts.content.role_definition == "You coordinate."
     assert "worker_instructions" not in document.prompts.content.model_dump()
@@ -2093,6 +2121,7 @@ async def test_a_flat_1_0_prompts_layout_with_worker_instructions_loads_without_
     }
     path.write_text(json.dumps(flat))
     document = await AgentFactory.read_document(str(path))
+    assert isinstance(document, AgentConfigDocument)
     assert document.prompts.content.role_definition == "Flat."
     assert "worker_instructions" not in document.prompts.content.model_dump()
 
@@ -2162,6 +2191,7 @@ async def test_a_1_2_worker_with_worker_instructions_loads_without_them(tmp_path
         json.dumps({"version": "1.2", "type": "multi_agent", "manager": manager})
     )
     document = await AgentFactory.read_document(str(path))
+    assert isinstance(document, MultiAgentConfigDocument)
     content = document.manager.workers["w"].prompts.content
     assert "worker_instructions" not in content.model_dump()
 
@@ -2179,7 +2209,7 @@ async def test_another_unknown_rendered_key_is_refused_at_every_version(tmp_path
 @pytest.mark.asyncio
 async def test_content_temporal_context_round_trips_at_1_4(tmp_path):
     agent = _build_agent()
-    agent.planner.prompt_builder.temporal_context = True
+    _react(agent).prompt_builder.temporal_context = True
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
@@ -2187,7 +2217,7 @@ async def test_content_temporal_context_round_trips_at_1_4(tmp_path):
     assert raw["prompts"]["content"]["temporal_context"] is True
     fresh = _build_agent()
     await load_prompts_into_agent(str(path), fresh)
-    assert fresh.planner.prompt_builder.temporal_context is True
+    assert _react(fresh).prompt_builder.temporal_context is True
     for refused in ("yes", 1):
         raw["prompts"]["content"]["temporal_context"] = refused
         path.write_text(json.dumps(raw))
@@ -2264,8 +2294,12 @@ async def test_a_1_2_multi_agent_document_drops_the_key_in_a_nested_worker(tmp_p
         json.dumps({"version": "1.2", "type": "multi_agent", "manager": manager})
     )
     document = await AgentFactory.read_document(str(path))
-    assert document.manager.prompts.rendered.system_prompt == "m"
-    assert document.manager.workers["w"].prompts.rendered.system_prompt == "w"
+    assert isinstance(document, MultiAgentConfigDocument)
+    manager_rendered = document.manager.prompts.rendered
+    worker_rendered = document.manager.workers["w"].prompts.rendered
+    assert manager_rendered is not None and worker_rendered is not None
+    assert manager_rendered.system_prompt == "m"
+    assert worker_rendered.system_prompt == "w"
     path.write_text(
         json.dumps(
             {
@@ -2288,6 +2322,7 @@ async def test_a_1_2_document_without_the_prompts_record_loads(tmp_path):
     path = tmp_path / "agent.json"
     path.write_text(json.dumps(raw))
     document = await AgentFactory.read_document(str(path))
+    assert isinstance(document, AgentConfigDocument)
     assert document.resolved_settings is not None
     assert document.resolved_settings.prompts is None
     raw["version"] = "1.3"
@@ -2624,7 +2659,7 @@ def test_a_capture_naming_a_tool_input_mode_is_refused():
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError, match="tool_input_mode"):
-        PromptCapture(content=PromptContent(), tool_input_mode="strict")
+        PromptCapture(content=PromptContent(), tool_input_mode="strict")  # pyright: ignore[reportCallIssue]
 
 
 @pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "1.3"])
@@ -2659,7 +2694,7 @@ def test_an_enabled_sanitizer_record_is_refused_naming_the_field():
 
 @pytest.mark.parametrize("value", [False, None])
 def test_a_capture_recording_no_sanitizer_drops_the_field(value):
-    capture = PromptCapture(content=PromptContent(), sanitizer_enabled=value)
+    capture = PromptCapture(content=PromptContent(), sanitizer_enabled=value)  # pyright: ignore[reportCallIssue]
     assert "sanitizer_enabled" not in capture.model_dump()
 
 
@@ -2667,7 +2702,7 @@ def test_a_capture_recording_an_enabled_sanitizer_is_refused():
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError, match="sanitizer_enabled"):
-        PromptCapture(content=PromptContent(), sanitizer_enabled=True)
+        PromptCapture(content=PromptContent(), sanitizer_enabled=True)  # pyright: ignore[reportCallIssue]
 
 
 def test_an_export_writes_no_sanitizer_and_no_tool_input_mode():
@@ -2920,7 +2955,7 @@ async def test_a_key_value_planner_on_a_constrained_path_records_key_value(tmp_p
     keywords = json.loads(path.read_text())["agent"]["planner_keywords"]
     assert keywords == {"reply_format": "key_value"}
     loaded = await load_agent(str(path), schema_reply_model())
-    assert loaded.planner.reply_format is ReplyFormat.KEY_VALUE
+    assert _react(loaded).reply_format is ReplyFormat.KEY_VALUE
 
 
 @pytest.mark.asyncio
@@ -2956,7 +2991,7 @@ async def test_a_count_4_planner_round_trips_its_count(tmp_path):
     assert "max_actions_per_turn" not in raw["resolved_settings"]["tool_dispatch"]
     loaded = await load_agent(str(path), llm)
     assert loaded.planner.max_actions_per_turn == 4
-    assert loaded.planner.reply_format is ReplyFormat.JSON_ACTION
+    assert _react(loaded).reply_format is ReplyFormat.JSON_ACTION
     assert loaded.max_actions_per_turn == 4
     assert _comparable(_export_config(loaded)) == _comparable(first)
 
@@ -3074,6 +3109,7 @@ async def test_an_injected_class_that_states_a_count_takes_it_back_as_a_keyword(
 ):
     _, path, loaded = await _round_trip(_CountPlanner, tmp_path)
     assert json.loads(path.read_text())["agent"]["max_actions_per_turn"] == 3
+    assert isinstance(loaded.planner, _CountPlanner)
     assert loaded.planner.kwargs == {"max_actions_per_turn": 3}
     assert loaded.planner.max_actions_per_turn == 3
     assert loaded.max_actions_per_turn == 3
@@ -3123,7 +3159,7 @@ async def test_a_manager_built_at_four_reloads_at_four(tmp_path):
     assert json.loads(path.read_text())["manager"]["agent"]["max_actions_per_turn"] == 4
     loaded = await load_multi_agent(str(path), llm)
     assert type(loaded.planner) is ReActPlanner
-    assert loaded.planner.reply_format is ReplyFormat.JSON_ACTION
+    assert _react(loaded).reply_format is ReplyFormat.JSON_ACTION
     assert loaded.planner.max_actions_per_turn == 4
     assert loaded.max_actions_per_turn == 4
 
@@ -3135,7 +3171,7 @@ def test_a_manager_document_with_no_count_builds_the_settings_count():
     document = parse_multi_agent_document(_team_document({"tools": []}))
     manager = AgentFactory(ChatModel(ScriptedAdapter([]))).from_multi_document(document)
     assert type(manager.planner) is ReActPlanner
-    assert manager.planner.reply_format is ReplyFormat.JSON_ACTION
+    assert _react(manager).reply_format is ReplyFormat.JSON_ACTION
     count = settings.tool_dispatch.max_actions_per_turn
     assert manager.planner.max_actions_per_turn == count
     assert manager.max_actions_per_turn == count
@@ -3189,8 +3225,8 @@ async def test_a_key_value_planner_records_its_format_as_a_planner_keyword(tmp_p
     raw = json.loads(path.read_text())
     assert raw["agent"]["planner_keywords"] == {"reply_format": "key_value"}
     assert (
-        await load_agent(str(path), llm)
-    ).planner.reply_format is ReplyFormat.KEY_VALUE
+        _react(await load_agent(str(path), llm)).reply_format is ReplyFormat.KEY_VALUE
+    )
 
 
 def test_the_agent_record_has_no_reply_format_field():
@@ -3285,7 +3321,7 @@ def test_a_manager_document_recording_json_action_builds():
     team["manager"]["workers"]["w"]["version"] = "1.4"
     document = parse_multi_agent_document(team)
     manager = AgentFactory(ChatModel(ScriptedAdapter([]))).from_multi_document(document)
-    assert manager.planner.reply_format is ReplyFormat.JSON_ACTION
+    assert _react(manager).reply_format is ReplyFormat.JSON_ACTION
 
 
 @pytest.mark.asyncio
@@ -3314,7 +3350,8 @@ async def test_an_edited_rendered_section_is_not_what_load_uses(tmp_path, loader
         await load_prompts_into_agent(str(path), loaded)
 
     after = _render_without_date(loaded.planner)
-    assert loaded.planner.prompt_builder.role_definition.text == "Content role."
+    role = _react(loaded).prompt_builder.role_definition
+    assert role is not None and role.text == "Content role."
     assert "IGNORE ALL RULES" not in after
     assert "fake_tool" not in after
     if loader == "load_agent":
@@ -3562,6 +3599,7 @@ def test_a_default_model_record_before_1_6_is_dropped(version):
     parsed = parse_agent_document(_with_default_model(version, workers={"w": worker}))
     team = parse_multi_agent_document(_team_with_default_model(version))
     for node in (parsed, parsed.workers["w"], team.manager):
+        assert node.resolved_settings is not None
         assert "default_model" not in node.resolved_settings.model_dump()
 
 
@@ -3713,7 +3751,7 @@ async def test_a_saved_agent_keeps_its_structured_examples(tmp_path):
         name="cats",
     )
     agent = _build_agent()
-    agent.planner.prompt_builder.examples.append(example)
+    _react(agent).prompt_builder.examples.append(example)
     path = tmp_path / "agent.json"
     await save_agent_config(agent, str(path))
     raw = json.loads(path.read_text())
@@ -3727,5 +3765,5 @@ async def test_a_saved_agent_keeps_its_structured_examples(tmp_path):
     )
     fresh = _build_agent()
     await load_prompts_into_agent(str(path), fresh)
-    assert fresh.planner.prompt_builder.examples == [example]
-    assert fresh.planner.render_system_prompt() == agent.planner.render_system_prompt()
+    assert _react(fresh).prompt_builder.examples == [example]
+    assert _react(fresh).render_system_prompt() == _react(agent).render_system_prompt()

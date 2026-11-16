@@ -23,7 +23,8 @@ from fairlib.modules.planning.key_value_reply import (
     ],
 )
 def test_a_name_holding_a_label_in_any_case_is_refused(name: str, label: str) -> None:
-    assert repr(label) in key_value_name_refusal(name)
+    refusal = key_value_name_refusal(name)
+    assert refusal is not None and repr(label) in refusal
 
 
 @pytest.mark.parametrize("name", ["lookup capital", "ns:get", "thought"])

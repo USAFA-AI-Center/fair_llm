@@ -83,7 +83,7 @@ def test_what_is_not_vectors_is_refused_typed(answer):
 
 def test_an_answer_that_reads_only_once_is_refused():
     with pytest.raises(ConfigurationError, match="is not vectors of one length"):
-        checked_embedding_batch((vector for vector in [[1.0], [2.0]]), 2)
+        checked_embedding_batch((vector for vector in [[1.0], [2.0]]), 2)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_vector_of_the_held_length_is_returned_as_it_came():

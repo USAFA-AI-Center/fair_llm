@@ -125,7 +125,7 @@ markers = [
 ]
 
 [tool.pyright]
-include = ["fairlib"]
+include = ["fairlib", "tests"]
 typeCheckingMode = "standard"
 pythonVersion = "3.11"
 

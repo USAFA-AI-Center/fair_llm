@@ -158,7 +158,9 @@ class TestTheTrim:
 class _Once(Compactor):
     """A compactor asking for one fixed change."""
 
-    id = "once"
+    @property
+    def id(self) -> str:
+        return "once"
 
     def __init__(self, change: Compaction) -> None:
         self.change = change

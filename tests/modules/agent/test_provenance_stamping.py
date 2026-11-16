@@ -43,7 +43,7 @@ class _Planner(AbstractPlanner):
     def __init__(self, steps: List[Any]) -> None:
         self._steps = list(steps)
 
-    async def aplan(self, history, request, *, step, generation_options):
+    async def aplan(self, messages, request, *, step, generation_options):
         return self._next()
 
     def _next(self):

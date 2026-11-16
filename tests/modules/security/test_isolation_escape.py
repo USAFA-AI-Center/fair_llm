@@ -172,8 +172,12 @@ def _bounded_attempts(arguments: dict[str, Any]) -> dict[str, str]:
     assert result.isolation is IsolationLevel.BOUNDED
     assert result.completed, result.raised
     assert isinstance(result.value, dict)
-    _reap(int(result.value["clone parent pid"]))
-    return result.value
+    attempts: dict[str, str] = {}
+    for name, answer in result.value.items():
+        assert isinstance(answer, str)
+        attempts[name] = answer
+    _reap(int(attempts["clone parent pid"]))
+    return attempts
 
 
 @pytest.fixture
@@ -1567,6 +1571,7 @@ class TestARefusedLoaderGrantIsNamedOnTheLoadFailure:
             )
         )
         assert result.completed, result.raised
+        assert isinstance(result.value, list)
         assert protocol.LIBRARY_REFUSAL_VARIABLE not in result.value
 
     def test_a_load_failure_where_the_grant_took_names_nothing(self, project):

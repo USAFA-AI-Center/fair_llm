@@ -1241,13 +1241,18 @@ class TestWiring:
             CostBudget(pricing=bad)
 
     @pytest.mark.parametrize(
-        "ceilings", [{"session_usd_ceiling": 1.0}, {"day_usd_ceiling": 1.0}]
+        "build",
+        [
+            lambda: CostBudget(session_usd_ceiling=1.0),
+            lambda: CostBudget(day_usd_ceiling=1.0),
+        ],
+        ids=["session", "day"],
     )
     def test_a_ceiling_with_no_pricing_is_refused(
-        self, ceilings: Dict[str, float]
+        self, build: Callable[[], CostBudget]
     ) -> None:
         with pytest.raises(ConfigurationError, match="pricing"):
-            CostBudget(**ceilings)
+            build()
 
     def test_rates_and_a_path_are_no_keywords(self) -> None:
         for retired in ({"rates": _RATES}, {"day_ledger_path": "x.json"}):

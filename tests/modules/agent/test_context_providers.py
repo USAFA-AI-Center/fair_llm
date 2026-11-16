@@ -127,8 +127,8 @@ class _StepsPlanner(AbstractPlanner):
         self._answer = answer
         self.reads: List[Tuple[List[Message], Optional[Message]]] = []
 
-    async def aplan(self, history, request, *, step, generation_options):
-        self.reads.append((list(history), request))
+    async def aplan(self, messages, request, *, step, generation_options):
+        self.reads.append((list(messages), request))
         if not self._steps:
             self._steps = [*self._script, FinalAnswer(text=self._answer)]
         planned = self._steps.pop(0)
@@ -268,7 +268,9 @@ def test_a_provider_is_asked_once_per_step_with_the_view_and_the_stored_request(
     for view, request in provider.calls:
         assert request is not None and request.text == "the question"
         assert request.provenance is None
-        assert view[current_request_index(view)] == request
+        at = current_request_index(view)
+        assert at is not None
+        assert view[at] == request
     assert [(e.step, e.attempt, e.provider_id) for e in events] == [
         (0, 1, "notes"),
         (1, 1, "notes"),
@@ -287,11 +289,14 @@ def test_the_contribution_sits_just_before_the_request_and_is_not_read_as_it():
     assert first_request is not None and first_request.text == "the question"
     assert [m.text for m in first[-2:]] == [CONTEXT, "the question"]
     assert first[-2].provenance is Provenance.CONTEXT
-    assert first[current_request_index(first)].text == "the question"
+    first_at = current_request_index(first)
+    assert first_at is not None
+    assert first[first_at].text == "the question"
     # A continuation step reads the contribution before the request, never
     # after the step and its observation.
     assert second_request is None
     at = current_request_index(second)
+    assert at is not None
     assert second[at].text == "the question"
     assert second[at - 1].text == CONTEXT
     assert second[at - 1].provenance is Provenance.CONTEXT
@@ -426,7 +431,7 @@ def test_an_answer_that_is_not_user_messages_fails_the_run_typed(answer):
 
 def test_a_provider_whose_provide_gives_nothing_to_await_fails_the_run_typed():
     class _Sync(_Provider):
-        def provide(self, view, request):  # type: ignore[override]
+        def provide(self, view, request):  # pyright: ignore[reportIncompatibleMethodOverride]
             return (Message.user("not awaited"),)
 
     with pytest.raises(ConfigurationError, match="'notes'"):
@@ -558,6 +563,7 @@ def test_an_approved_rewrite_is_committed_with_the_rewrite_contribution_taint():
         for record in agent.session_log.records
         if isinstance(record, Commit) and record.kind == "step"
     ]
+    assert isinstance(step.content, FinalAnswer)
     assert step.content.text == "rewritten"
     assert agent.transcript.messages[-1].text == "final:rewritten"
     assert step.taint is Taint.UNTRUSTED

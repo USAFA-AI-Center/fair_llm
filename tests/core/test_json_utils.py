@@ -521,7 +521,9 @@ class TestReadLeadingJson:
     def test_an_invalid_escape_in_a_broken_value_keeps_the_first_error(self):
         with pytest.raises(PlannerParseError) as caught:
             _leading(r'{"a": "\(x\)", } Done.')
-        assert "Invalid \\escape" in caught.value.__cause__.msg
+        cause = caught.value.__cause__
+        assert isinstance(cause, json.JSONDecodeError)
+        assert "Invalid \\escape" in cause.msg
         assert "Invalid \\escape" in str(caught.value)
 
     def test_deep_nesting_with_trailing_text_is_a_planner_parse_error(self):

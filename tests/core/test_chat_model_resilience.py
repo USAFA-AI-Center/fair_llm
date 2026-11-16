@@ -161,7 +161,9 @@ def _ainvoke(model: ChatModel) -> Message:
     return asyncio.run(asyncio.wait_for(model.ainvoke(list(HELLO)), BOUND))
 
 
-def _astream(model: ChatModel) -> Tuple[List[Message], Optional[Exception]]:
+def _astream(
+    model: ChatModel,
+) -> Tuple[List[Message], Optional[DegradedResponse]]:
     """The chunks a stream gave, and the failure that ended it, if one did."""
     chunks: List[Message] = []
 
@@ -209,7 +211,9 @@ class TestConstruction:
 
     def test_what_was_set_is_described(self) -> None:
         described = ChatModel(
-            _Transport(), timeout="30", max_retries=2
+            _Transport(),
+            timeout="30",  # pyright: ignore[reportArgumentType]
+            max_retries=2,
         ).describe_config()
         assert described.adapter_kwargs["timeout"] == 30.0
         assert described.adapter_kwargs["max_retries"] == 2
@@ -378,7 +382,7 @@ class TestDeadlineOnAstream:
 
     def test_it_bounds_each_chunk_not_the_whole_stream(self) -> None:
         gap = SHORT / 3
-        events = [TextDelta(f"{n} ") for n in range(6)]
+        events: List[ModelEvent] = [TextDelta(f"{n} ") for n in range(6)]
         events.append(ModelFinished(Message.assistant(""), _USAGE))
         adapter = _Spaced(gap, events)
         started = time.monotonic()

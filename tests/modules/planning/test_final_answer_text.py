@@ -34,7 +34,7 @@ _SETTINGS = {
 }
 
 
-def _planner(kind: str, llm: object) -> object:
+def _planner(kind: str, llm: ChatModel) -> ReActPlanner:
     return ReActPlanner(
         llm=llm, tool_registry=ToolRegistry(), stream=False, **_SETTINGS[kind]
     )

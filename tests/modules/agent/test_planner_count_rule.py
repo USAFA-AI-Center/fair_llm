@@ -7,7 +7,7 @@ and when a run starts, so a refused assignment keeps the current planner and a
 refused run appends nothing. A Range's literal messages are not steps.
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -28,11 +28,12 @@ from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 def _planner(count=None) -> SettablePlanner:
     """A planner stating count that renders as TEXT and answers "done"."""
-    planner = SettablePlanner(max_actions_per_turn=count)
-    planner.render_step = MagicMock(side_effect=TEXT.render_step)
-    planner.render_observation = MagicMock(side_effect=TEXT.render_observation)
-    planner.aplan.return_value = FinalAnswer("done")
-    return planner
+    return SettablePlanner(
+        max_actions_per_turn=count,
+        render_step=MagicMock(side_effect=TEXT.render_step),
+        render_observation=MagicMock(side_effect=TEXT.render_observation),
+        aplan=AsyncMock(return_value=FinalAnswer("done")),
+    )
 
 
 def _agent(planner: AbstractPlanner, log: SessionLog) -> SimpleAgent:
@@ -142,6 +143,7 @@ class TestTheRunEntry:
         assert "SettablePlanner states max_actions_per_turn=2" in str(caught.value)
         assert "holds 3 calls" in str(caught.value)
         assert log.records == before
+        assert isinstance(planner.aplan, AsyncMock)
         planner.aplan.assert_not_called()
 
     @pytest.mark.asyncio

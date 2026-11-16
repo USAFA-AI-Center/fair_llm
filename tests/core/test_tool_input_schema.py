@@ -40,6 +40,7 @@ from pydantic import (
     Discriminator,
     Field,
     Json,
+    ModelWrapValidatorHandler,
     PlainValidator,
     RootModel,
     StringConstraints,
@@ -595,7 +596,9 @@ class _WrapModel(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _wrap(cls, value: object, handler: Callable[[object], object]) -> object:
+    def _wrap(
+        cls, value: object, handler: ModelWrapValidatorHandler[_WrapModel]
+    ) -> _WrapModel:
         return handler(value)
 
 
@@ -685,7 +688,7 @@ _REFUSED_CONSTRUCTS = [
     ),
     (_named("_Wj", t=(Annotated[int, WithJsonSchema({})], ...)), "_Wj.t has a custom"),
     (
-        _named("_Sk", t=(Annotated[int, SkipJsonSchema()], 0)),
+        _named("_Sk", t=(Annotated[int, SkipJsonSchema()], 0)),  # pyright: ignore[reportCallIssue]
         "_Sk.t has a custom JSON Schema annotation",
     ),
     (
@@ -805,7 +808,7 @@ class _ClosedSub(BaseModel):
 
 class _Extras(BaseModel):
     model_config = ConfigDict(extra="allow")
-    __pydantic_extra__: Dict[str, _ClosedSub]
+    __pydantic_extra__: Dict[str, _ClosedSub]  # pyright: ignore[reportIncompatibleVariableOverride]
 
     query: str
 
@@ -1185,7 +1188,7 @@ def test_unlisted_keys_input_has_no_fields_and_takes_any_key():
     from fairlib.core.tool_input_schema import UnlistedKeysInput
 
     assert UnlistedKeysInput.model_fields == {}
-    assert UnlistedKeysInput(a=1, b="x").model_extra == {"a": 1, "b": "x"}
+    assert UnlistedKeysInput(a=1, b="x").model_extra == {"a": 1, "b": "x"}  # pyright: ignore[reportCallIssue]
     assert input_json_schema(UnlistedKeysInput).get("additionalProperties") is not False
     assert "UnlistedKeysInput" in tool_input_schema.__all__
 
@@ -1203,7 +1206,7 @@ def test_unlisted_keys_input_renders_the_declared_line_and_is_no_top_level_expor
 
     assert render_schema_fields(UnlistedKeysInput) == NO_FIELDS_UNLISTED_LINE
     assert render_schema_fields(_Subclass) == NO_FIELDS_UNLISTED_LINE
-    assert _Subclass(k=2).model_extra == {"k": 2}
+    assert _Subclass(k=2).model_extra == {"k": 2}  # pyright: ignore[reportCallIssue]
     assert not hasattr(fairlib, "UnlistedKeysInput")
 
 

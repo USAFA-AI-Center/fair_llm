@@ -187,6 +187,7 @@ def test_an_open_bag_refusal_hint_lists_the_keys_the_server_declares(monkeypatch
     with pytest.raises(ToolInputValidationError, match="'colour'") as caught:
         asyncio.run(adapter.acall(tool_input, call_context(adapter)))
     hint = caught.value.schema_hint
+    assert hint is not None
     assert NO_FIELDS_CLOSED_LINE not in hint
     for key in ("path", "mode", "depth"):
         assert f"    {key} (declared by the server)" in hint
@@ -288,6 +289,7 @@ def test_a_permissive_tool_says_declared_in_its_catalog_and_its_refusal(
     with pytest.raises(ToolInputValidationError, match="'colour'") as caught:
         asyncio.run(adapter.acall(tool_input, call_context(adapter)))
     hint = caught.value.schema_hint
+    assert hint is not None
     for key in ("path", "mode", "depth"):
         assert f"    {key} (declared by the server)" in hint
     assert client.call_tool.await_count == 0
@@ -304,6 +306,7 @@ def test_a_permissive_tool_refusal_quotes_a_long_key_bounded(monkeypatch):
     message = str(caught.value)
     assert "k" * (MAX_QUOTED_KEY_CHARS + 1) not in message
     assert "k" * (MAX_QUOTED_KEY_CHARS // 2) in message
+    assert caught.value.schema_hint is not None
     assert "    path (declared by the server)" in caught.value.schema_hint
     assert client.call_tool.await_count == 0
 

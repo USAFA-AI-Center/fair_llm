@@ -76,11 +76,11 @@ BOUNDARY = "\n<observation"
 def test_a_registered_tool_reaches_the_next_prompt():
     registry = _registry(2)
     planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
-    before = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    before = planner._prepare_and_build_messages(HISTORY, Message.user("go"))[0].text
     assert "tool_99" not in before
 
     registry.register_tool(_make_tool("tool_99"))
-    after = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    after = planner._prepare_and_build_messages(HISTORY, Message.user("go"))[0].text
     assert "tool_99" in after, "a newly registered tool must appear in the prompt"
 
 
@@ -89,7 +89,7 @@ def test_an_assigned_registry_reaches_the_next_prompt():
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(2)
     )
-    planner._prepare_and_build_messages(HISTORY, "go")
+    planner._prepare_and_build_messages(HISTORY, Message.user("go"))
 
     class _Replacement(AbstractTool):
         name = "tool_00"
@@ -105,7 +105,7 @@ def test_an_assigned_registry_reaches_the_next_prompt():
     replacement.register_tool(_Replacement())
     replacement.register_tool(_make_tool("tool_01"))
     planner.tool_registry = replacement
-    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    prompt = planner._prepare_and_build_messages(HISTORY, Message.user("go"))[0].text
     assert "A replacement description." in prompt
 
 
@@ -115,12 +115,12 @@ def test_an_assigned_builder_reaches_the_next_prompt():
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(2)
     )
-    planner._prepare_and_build_messages(HISTORY, "go")
+    planner._prepare_and_build_messages(HISTORY, Message.user("go"))
 
     replacement = PromptBuilder()
     replacement.role_definition = RoleDefinition("A very different role.")
     planner.prompt_builder = replacement
-    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    prompt = planner._prepare_and_build_messages(HISTORY, Message.user("go"))[0].text
     assert "A very different role." in prompt
     # The mandatory rules survive the swap - the parser contract cannot be
     # customized away.
@@ -133,9 +133,10 @@ def test_prepared_builder_is_not_mutated_by_repeat_builds():
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(2)
     )
-    first = planner._prepare_and_build_messages(HISTORY, "go")[0].text
-    for _ in range(5):
-        again = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    first = planner._prepare_and_build_messages(HISTORY, Message.user("go"))[0].text
+    for _ in range(4):
+        planner._prepare_and_build_messages(HISTORY, Message.user("go"))
+    again = planner._prepare_and_build_messages(HISTORY, Message.user("go"))[0].text
     assert first.count("Your entire response is exactly one JSON object") == 1
     assert again.count("Your entire response is exactly one JSON object") == 1
     assert again.count("- tool_00:") == 1
@@ -177,7 +178,7 @@ def test_a_same_name_replacement_reaches_the_next_prompt():
     still renders the replacement."""
     registry = _registry(2)
     planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
-    planner._prepare_and_build_messages(HISTORY, "go")
+    planner._prepare_and_build_messages(HISTORY, Message.user("go"))
 
     class _Replacement(AbstractTool):
         name = "tool_00"
@@ -193,13 +194,13 @@ def test_a_same_name_replacement_reaches_the_next_prompt():
     # the replacement.
     del registry._tools["tool_00"]
     registry.register_tool(_Replacement())
-    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    prompt = planner._prepare_and_build_messages(HISTORY, Message.user("go"))[0].text
     assert "Replacement registered after the original was freed." in prompt
 
 
 def _catalog_names(planner: ReActPlanner) -> list:
     """The tool names the planner's rendered catalog lists, in order."""
-    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    prompt = planner._prepare_and_build_messages(HISTORY, Message.user("go"))[0].text
     catalog = prompt.split("# --- Available Tools ---", 1)[1].split("# ---", 1)[0]
     return [
         line[2:].split(":", 1)[0] for line in catalog.splitlines() if line[:2] == "- "
@@ -239,10 +240,10 @@ def test_an_in_place_builder_edit_reaches_the_next_prompt():
     planner = ReActPlanner(
         llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry(1)
     )
-    planner._prepare_and_build_messages(HISTORY, "go")
+    planner._prepare_and_build_messages(HISTORY, Message.user("go"))
 
     planner.prompt_builder.role_definition = RoleDefinition("Hot-swapped role.")
-    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    prompt = planner._prepare_and_build_messages(HISTORY, Message.user("go"))[0].text
     assert "Hot-swapped role." in prompt
     assert planner.render_system_prompt().count("Hot-swapped role.") == 1
 
@@ -251,10 +252,10 @@ def test_an_in_place_tool_edit_reaches_the_next_prompt():
     """A tool whose description changes in place is rendered anew on the next build."""
     registry = _registry(1)
     planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
-    planner._prepare_and_build_messages(HISTORY, "go")
+    planner._prepare_and_build_messages(HISTORY, Message.user("go"))
 
     registry.get_by_name("tool_00").description = "Edited in place."
-    prompt = planner._prepare_and_build_messages(HISTORY, "go")[0].text
+    prompt = planner._prepare_and_build_messages(HISTORY, Message.user("go"))[0].text
     assert "Edited in place." in prompt
     assert "Test tool tool_00." not in prompt
 

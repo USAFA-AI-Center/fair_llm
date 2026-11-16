@@ -89,7 +89,7 @@ class _NotFinite(MinimalEmbedder):
 
 
 class _NotFloats(MinimalEmbedder):
-    async def aembed_documents(self, texts):
+    async def aembed_documents(self, texts):  # pyright: ignore[reportIncompatibleMethodOverride]
         return [[1, 2, 3, 4] for _ in texts]
 
 
@@ -144,7 +144,7 @@ class _LongBatchComesShort(MinimalEmbedder):
 
 
 class _LongBatchIsNotAList(MinimalEmbedder):
-    async def aembed_documents(self, texts):
+    async def aembed_documents(self, texts):  # pyright: ignore[reportIncompatibleMethodOverride]
         if any(len(text) > 1000 for text in texts):
             return "too long"
         return await super().aembed_documents(texts)

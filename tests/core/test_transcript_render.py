@@ -173,7 +173,9 @@ class TestTheView:
         planner = _Recording()
         messages = TranscriptView(log, planner).messages
         assert messages == (user, correction, literal)
-        assert messages[2] is log.records[-1].messages[0]
+        summary = log.records[-1]
+        assert isinstance(summary, Range)
+        assert messages[2] is summary.messages[0]
         assert planner.steps == [] and planner.observations == []
         assert TranscriptView(log, TEXT).messages == messages
 
@@ -227,12 +229,17 @@ class TestTheRenderersInput:
                 return super().render_step(step)
 
         log = await _one_call()
-        first = TranscriptView(log, _Mutates()).messages
-        assert tuple(first[1].content[0].arguments["x"]) == (1, 2, 3)
-        stored = log.records[1].content.actions[0].tool_input
+        first = TranscriptView(log, _Mutates()).messages[1].content[0]
+        assert isinstance(first, ToolCallBlock)
+        assert tuple(first.arguments["x"]) == (1, 2, 3)
+        record = log.records[1]
+        assert isinstance(record, Commit)
+        assert isinstance(record.content, ToolCallBatch)
+        stored = record.content.actions[0].tool_input
         assert dict(stored) == {"x": (1, 2)}
-        again = TranscriptView(log, _Mutates()).messages
-        assert tuple(again[1].content[0].arguments["x"]) == (1, 2, 3)
+        again = TranscriptView(log, _Mutates()).messages[1].content[0]
+        assert isinstance(again, ToolCallBlock)
+        assert tuple(again.arguments["x"]) == (1, 2, 3)
 
     @pytest.mark.asyncio
     async def test_a_raw_raise_is_refused_typed_naming_the_planner(self) -> None:

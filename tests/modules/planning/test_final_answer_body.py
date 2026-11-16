@@ -225,7 +225,7 @@ def test_a_whitespace_only_body_is_refused_and_streams_nothing(body):
 def test_the_parser_reads_only_the_text_object(case_id, text, answer):
     planner = _key_value_planner()
     if case_id in _STRICT_READ:
-        assert planner._parse_response(text).text == answer
+        assert _key_value_parse(text).text == answer
         return
     with pytest.raises(PlannerParseError):
         planner._parse_response(text)

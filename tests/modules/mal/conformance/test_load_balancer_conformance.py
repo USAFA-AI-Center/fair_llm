@@ -11,7 +11,7 @@ the transport tells their scenarios apart.
 import asyncio
 import itertools
 import json
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 from unittest.mock import patch
 
 import httpx
@@ -25,7 +25,7 @@ from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 _MODEL = "conformance-model"
 _DECLARED = frozenset({"max_tokens", "temperature", "top_p", "stop", "response_schema"})
 
-_Serve = Callable[[httpx.Request], httpx.Response]
+_Serve = Callable[[httpx.Request], Awaitable[httpx.Response]]
 _SERVED: Dict[str, _Serve] = {}
 _HOSTS = itertools.count(1)
 

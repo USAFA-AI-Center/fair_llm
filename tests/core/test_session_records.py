@@ -3,6 +3,7 @@
 
 import dataclasses
 import json
+from collections.abc import Mapping
 from typing import Any, Dict, Tuple, get_args
 
 import pytest
@@ -20,11 +21,13 @@ from fairlib.core.message import (
     ToolCallBatch,
     Usage,
 )
+from fairlib.core.sandbox import JsonValue
 from fairlib.core.session_records import (
     SESSION_LOG_FORMAT_VERSION,
     SESSION_RECORD_TYPES,
     Answered,
     Commit,
+    CommitKind,
     InputRequest,
     InputResponse,
     LogRecord,
@@ -323,7 +326,7 @@ def test_commit_call_ids_follow_its_kind() -> None:
     answer = FinalAnswer("x")
     seen = Observation("echo", "x")
     assert Commit("step", answer).call_ids == ()
-    assert Commit("step", _batch("a", "b"), call_ids=["a", "b"]).call_ids == (
+    assert Commit("step", _batch("a", "b"), call_ids=["a", "b"]).call_ids == (  # pyright: ignore[reportArgumentType]
         "a",
         "b",
     )
@@ -341,9 +344,9 @@ def test_commit_call_ids_follow_its_kind() -> None:
     with pytest.raises(ConfigurationError):
         Commit("step", _batch(""), call_ids=("",))
     with pytest.raises(ConfigurationError):
-        Commit("step", _batch("a"), call_ids=(1,))
+        Commit("step", _batch("a"), call_ids=(1,))  # pyright: ignore[reportArgumentType]
     with pytest.raises(ConfigurationError):
-        Commit("step", _batch("a"), call_ids=3)
+        Commit("step", _batch("a"), call_ids=3)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize("kind", ["final", "", None])
@@ -354,7 +357,7 @@ def test_commit_refuses_a_kind_outside_its_vocabulary(kind: Any) -> None:
 
 def test_commit_refuses_a_message_that_is_not_one() -> None:
     with pytest.raises(ConfigurationError):
-        Commit("user", "plain text")
+        Commit("user", "plain text")  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize(
@@ -370,7 +373,9 @@ def test_commit_refuses_a_message_that_is_not_one() -> None:
         ("observation", FinalAnswer("a")),
     ],
 )
-def test_a_commits_content_is_the_type_its_kind_holds(kind: str, content: Any) -> None:
+def test_a_commits_content_is_the_type_its_kind_holds(
+    kind: CommitKind, content: Any
+) -> None:
     call_ids = ("a",) if kind == "observation" else ()
     with pytest.raises(ConfigurationError, match=f"{kind} Commit holds"):
         Commit(kind, content, call_ids=call_ids)
@@ -395,16 +400,17 @@ def test_a_step_names_exactly_its_actions_call_ids() -> None:
 @pytest.mark.parametrize(
     "content",
     [
-        FinalAnswer(3),
-        FinalAnswer("a", usage={"model": "m"}),
-        ToolCallBatch(Thought(4), (Action("echo", {}, call_id="a"),)),
-        ToolCallBatch(Thought("t"), (Action(5, {}, call_id="a"),)),
+        FinalAnswer(3),  # pyright: ignore[reportArgumentType]
+        FinalAnswer("a", usage={"model": "m"}),  # pyright: ignore[reportArgumentType]
+        ToolCallBatch(Thought(4), (Action("echo", {}, call_id="a"),)),  # pyright: ignore[reportArgumentType]
+        ToolCallBatch(Thought("t"), (Action(5, {}, call_id="a"),)),  # pyright: ignore[reportArgumentType]
         ToolCallBatch(Thought("t"), (Action("echo", {"when": object()}, call_id="a"),)),
         ToolCallBatch(Thought("t"), (Action("echo", float("inf"), call_id="a"),)),
         ToolCallBatch(
-            Thought("t"), (Action("echo", {}, call_id="a", provider_call_id=6),)
+            Thought("t"),
+            (Action("echo", {}, call_id="a", provider_call_id=6),),  # pyright: ignore[reportArgumentType]
         ),
-        ToolCallBatch(Thought("t"), ("not an action",)),
+        ToolCallBatch(Thought("t"), ("not an action",)),  # pyright: ignore[reportArgumentType]
     ],
 )
 def test_a_step_holding_what_its_document_cannot_is_refused(content: Any) -> None:
@@ -413,7 +419,7 @@ def test_a_step_holding_what_its_document_cannot_is_refused(content: Any) -> Non
         Commit("step", content, call_ids=call_ids)
 
 
-@pytest.mark.parametrize("seen", [Observation("echo", 3), Observation(None, "x")])
+@pytest.mark.parametrize("seen", [Observation("echo", 3), Observation(None, "x")])  # pyright: ignore[reportArgumentType]
 def test_an_observation_is_a_tool_name_and_its_text(seen: Observation) -> None:
     with pytest.raises(ConfigurationError, match="Commit"):
         Commit("observation", seen, call_ids=("a",))
@@ -423,6 +429,7 @@ def test_a_stored_step_keeps_no_raw_text_and_holds_its_input_frozen() -> None:
     action = Action("echo", {"items": [1, {"k": "v"}]}, call_id="a")
     batch = ToolCallBatch(Thought("t"), (action,), raw_text="the reply")
     commit = Commit("step", batch, call_ids=("a",))
+    assert isinstance(commit.content, ToolCallBatch)
     assert commit.content.raw_text is None
     stored = commit.content.actions[0].tool_input
     with pytest.raises(TypeError):
@@ -431,6 +438,7 @@ def test_a_stored_step_keeps_no_raw_text_and_holds_its_input_frozen() -> None:
     assert not hasattr(stored["items"], "append")
     assert action.tool_input == {"items": [1, {"k": "v"}]}
     answer = Commit("step", FinalAnswer("a", raw_text="ANSWER a")).content
+    assert isinstance(answer, FinalAnswer)
     assert answer.raw_text is None
 
 
@@ -445,11 +453,12 @@ def test_a_stored_step_keeps_no_raw_text_and_holds_its_input_frozen() -> None:
     ],
 )
 def test_every_kind_reads_back_equal(
-    kind: str, content: Any, call_ids: Tuple[str, ...]
+    kind: CommitKind, content: Any, call_ids: Tuple[str, ...]
 ) -> None:
     built = Commit(kind, content, call_ids=call_ids, session_id="s1", position=0)
     back = record_from_dict(_through_json(built.to_dict()))
     assert back == built
+    assert isinstance(back, Commit)
     assert type(back.content) is type(built.content)
 
 
@@ -481,11 +490,11 @@ def test_range_refuses_coordinates_that_are_not_positions(start: Any, end: Any) 
 
 def test_range_refuses_a_cause_or_replacement_outside_its_shape() -> None:
     with pytest.raises(ConfigurationError):
-        Range(0, 1, "tidy")
+        Range(0, 1, "tidy")  # pyright: ignore[reportArgumentType]
     with pytest.raises(ConfigurationError):
-        Range(0, 1, "trim", messages=("text",))
+        Range(0, 1, "trim", messages=("text",))  # pyright: ignore[reportArgumentType]
     with pytest.raises(ConfigurationError):
-        Range(0, 1, "trim", compactor_id=4)
+        Range(0, 1, "trim", compactor_id=4)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_range_cannot_cover_what_comes_after_it() -> None:
@@ -537,7 +546,7 @@ def test_a_rewound_cannot_point_past_itself() -> None:
     with pytest.raises(ConfigurationError, match="own position"):
         Rewound(6, position=5)
     with pytest.raises(ConfigurationError):
-        Rewound("3")
+        Rewound("3")  # pyright: ignore[reportArgumentType]
     with pytest.raises(ConfigurationError):
         Rewound(-1)
     with pytest.raises(ConfigurationError):
@@ -547,15 +556,15 @@ def test_a_rewound_cannot_point_past_itself() -> None:
 def test_status_holds_a_session_status_and_json_metadata() -> None:
     assert Status(SessionStatus.FAILED).metadata == {}
     with pytest.raises(ConfigurationError):
-        Status("running")
+        Status("running")  # pyright: ignore[reportArgumentType]
     with pytest.raises(ConfigurationError):
-        Status(SessionStatus.RUNNING, metadata={"when": object()})
+        Status(SessionStatus.RUNNING, metadata={"when": object()})  # pyright: ignore[reportArgumentType]
 
 
 def test_answered_reads_its_request_id_from_its_response() -> None:
     assert Answered(_response()).request_id == "r1"
     with pytest.raises(ConfigurationError):
-        Answered({"request_id": "r1"})
+        Answered({"request_id": "r1"})  # pyright: ignore[reportArgumentType]
 
 
 class TestRunState:
@@ -579,16 +588,18 @@ class TestRunState:
 
     def test_a_run_id_is_text(self) -> None:
         with pytest.raises(ConfigurationError):
-            RunState(run_id=4)
+            RunState(run_id=4)  # pyright: ignore[reportArgumentType]
 
     def test_it_holds_read_only_values(self) -> None:
-        state = {"cursor": [1]}
-        built = RunState(run_id="r", tool_state={"t": state}, guard=["d"])
-        state["cursor"].append(2)
-        assert built.tool_state["t"]["cursor"] == (1,)
+        cursor: list[JsonValue] = [1]
+        built = RunState(run_id="r", tool_state={"t": {"cursor": cursor}}, guard=["d"])  # pyright: ignore[reportArgumentType]
+        cursor.append(2)
+        held = built.tool_state["t"]
+        assert isinstance(held, Mapping)
+        assert held["cursor"] == (1,)
         assert built.guard == ("d",)
         with pytest.raises(TypeError):
-            built.tool_state["x"] = 1
+            built.tool_state["x"] = 1  # pyright: ignore[reportIndexIssue]
         with pytest.raises(dataclasses.FrozenInstanceError):
             setattr(built, "step", 2)
 
@@ -598,11 +609,11 @@ class TestRunState:
         built = RunState(run_id="r", generation_options={"seed": marker})
         assert built.generation_options["seed"] is marker
         with pytest.raises(TypeError):
-            built.generation_options["seed"] = 1
+            built.generation_options["seed"] = 1  # pyright: ignore[reportIndexIssue]
 
     def test_generation_options_must_be_a_mapping(self) -> None:
         with pytest.raises(ConfigurationError):
-            RunState(run_id="r", generation_options=["temperature"])
+            RunState(run_id="r", generation_options=["temperature"])  # pyright: ignore[reportArgumentType]
 
     def test_a_missing_field_is_refused_on_read(self) -> None:
         document = _run_state().to_dict()
@@ -698,7 +709,7 @@ class TestRunState:
 
     def test_an_entry_of_in_step_is_a_call_id_a_digest_and_its_flags(self) -> None:
         entry = {"call_id": "c1", "digest": "d1", "succeeded": True, "external": False}
-        built = RunState(run_id="r", in_step=[entry])
+        built = RunState(run_id="r", in_step=[entry])  # pyright: ignore[reportArgumentType]
         assert built.in_step == (entry,)
 
     def test_generation_options_are_read_only_at_every_depth(self) -> None:
@@ -770,7 +781,7 @@ class TestGuardDigest:
 
     def test_an_input_json_does_not_have_is_refused(self) -> None:
         with pytest.raises(ConfigurationError):
-            guard_digest("t", {"a": object()}, "o")
+            guard_digest("t", {"a": object()}, "o")  # pyright: ignore[reportArgumentType]
 
 
 class TestPending:
@@ -784,25 +795,25 @@ class TestPending:
         self, field_name: str
     ) -> None:
         with pytest.raises(ConfigurationError, match=field_name):
-            PendingCall("c1", **{field_name: object()})
+            PendingCall("c1", **{field_name: object()})  # pyright: ignore[reportArgumentType]
 
     def test_a_request_must_be_one(self) -> None:
         with pytest.raises(ConfigurationError):
-            PendingCall("c1", requests=("Which region?",))
+            PendingCall("c1", requests=("Which region?",))  # pyright: ignore[reportArgumentType]
 
     def test_it_holds_a_run_state(self) -> None:
         with pytest.raises(ConfigurationError):
-            Pending({"run_id": "r"}, ())
+            Pending({"run_id": "r"}, ())  # pyright: ignore[reportArgumentType]
 
     def test_it_holds_pending_calls(self) -> None:
         with pytest.raises(ConfigurationError):
-            Pending(RunState(run_id="r"), ({"call_id": "c1"},))
+            Pending(RunState(run_id="r"), ({"call_id": "c1"},))  # pyright: ignore[reportArgumentType]
 
     def test_a_call_id_is_required_text(self) -> None:
         with pytest.raises(ConfigurationError):
             PendingCall("")
         with pytest.raises(ConfigurationError):
-            PendingCall(3)
+            PendingCall(3)  # pyright: ignore[reportArgumentType]
 
 
 class TestInputValues:
@@ -845,7 +856,7 @@ class TestInputValues:
 
     def test_a_response_never_defaults_to_yes(self) -> None:
         with pytest.raises(TypeError):
-            InputResponse("r1")
+            InputResponse("r1")  # pyright: ignore[reportCallIssue]
 
     @pytest.mark.parametrize("allowed", ["no", 0, 1, None])
     def test_allowed_is_a_real_bool(self, allowed: Any) -> None:
@@ -867,34 +878,35 @@ class TestInputValues:
             InputResponse(**kwargs)
 
     def test_needs_input_holds_its_requests_as_a_tuple(self) -> None:
-        assert NeedsInput([_request()]).requests == (_request(),)
+        assert NeedsInput([_request()]).requests == (_request(),)  # pyright: ignore[reportArgumentType]
 
     def test_needs_input_with_nothing_to_ask_is_refused(self) -> None:
         """A caller's while loop would answer it with nothing, forever."""
         with pytest.raises(ConfigurationError):
-            NeedsInput([])
+            NeedsInput([])  # pyright: ignore[reportArgumentType]
         with pytest.raises(ConfigurationError):
-            NeedsInput(["Which region?"])
+            NeedsInput(["Which region?"])  # pyright: ignore[reportArgumentType]
         with pytest.raises(ConfigurationError):
-            NeedsInput(_request())
+            NeedsInput(_request())  # pyright: ignore[reportArgumentType]
 
     def test_resume_input_holds_its_responses_as_a_tuple(self) -> None:
-        assert ResumeInput([_response()]).responses == (_response(),)
+        assert ResumeInput([_response()]).responses == (_response(),)  # pyright: ignore[reportArgumentType]
 
     def test_an_empty_resume_input_is_refused(self) -> None:
         """session_log.pending is the read, so an empty answer means nothing."""
         with pytest.raises(InvalidAgentInputError, match="pending"):
-            ResumeInput([])
+            ResumeInput([])  # pyright: ignore[reportArgumentType]
 
     def test_a_resume_input_holds_responses(self) -> None:
         with pytest.raises(ConfigurationError):
-            ResumeInput(["yes"])
+            ResumeInput(["yes"])  # pyright: ignore[reportArgumentType]
 
 
 class TestARecordHoldsItsMessagesFrozen:
     def test_a_commits_message_metadata_is_read_only_through_every_level(self) -> None:
         message = Message.user("a", metadata={"tags": ["x"], "by": {"name": "me"}})
         commit = Commit("user", message)
+        assert isinstance(commit.content, Message)
         with pytest.raises(TypeError):
             commit.content.metadata["by"]["name"] = "them"
         assert not hasattr(commit.content.metadata["tags"], "append")

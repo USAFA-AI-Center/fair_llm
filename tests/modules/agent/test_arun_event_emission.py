@@ -10,7 +10,7 @@ subscribers on the agent.events bus, run arun(), and assert the event
 payloads and order.
 """
 
-from typing import List
+from typing import List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -225,7 +225,9 @@ class TestPlannerParseErrorEvent:
             await agent.arun("hi")
 
         assert events  # at least the first attempt fired
-        assert all(len(e.raw_output) == 500 for e in events)
+        assert all(
+            e.raw_output is not None and len(e.raw_output) == 500 for e in events
+        )
         assert all(e.raw_output == "x" * 497 + "..." for e in events)
 
 
@@ -593,7 +595,7 @@ class TestParseErrorEventStepAndRetryOrdering:
         # that references it, and the retry step then runs as a normal
         # continuation step (current_request drops to None).
         agent = build_agent(mock_components, max_steps=3)
-        seen_inputs: List[object] = []
+        seen_inputs: List[Optional[Message]] = []
 
         calls = {"n": 0}
 
@@ -629,6 +631,7 @@ class TestParseErrorEventStepAndRetryOrdering:
         assert user_idx < retry_idx
         # First plan call carried the request; the retry step is a
         # continuation step with the user turn already in history.
+        assert seen_inputs[0] is not None
         assert seen_inputs[0].text == "What is 2+2?"
         assert seen_inputs[1] is None
 
@@ -654,7 +657,7 @@ class TestRunScopedModelBus:
         called = asyncio.Event()
 
         class _CallingPlanner(_FakePlanner):
-            async def aplan(self, history, request, *, step, generation_options):
+            async def aplan(self, messages, request, *, step, generation_options):
                 await model.ainvoke([Message.user("in the run")])
                 called.set()
                 if ending == "raises":
@@ -693,7 +696,7 @@ class TestRunScopedModelBus:
         model = ChatModel(ScriptedAdapter(["ready.", "ready."]))
 
         class _AskingPlanner(_FakePlanner):
-            async def aplan(self, history, request, *, step, generation_options):
+            async def aplan(self, messages, request, *, step, generation_options):
                 await model.ainvoke([Message.user("hi")])
                 return FinalAnswer(text="done")
 
@@ -779,7 +782,7 @@ class TestRunStartAndEnd:
         self, mock_components, build_agent
     ):
         from fairlib import AgentRunStartEvent, AgentStepEvent
-        from fairlib.core.session_records import SESSION_RECORD_TYPES
+        from fairlib.core.session_records import LogRecord
         from fairlib.modules.memory.compactors import WindowCompactor
         from tests.core.log_view import view_of
 
@@ -796,15 +799,13 @@ class TestRunStartAndEnd:
         start = next(e for e in seen if isinstance(e, AgentRunStartEvent))
         step = next(e for e in seen if isinstance(e, AgentStepEvent))
         before_step = seen[seen.index(start) + 1 : seen.index(step)]
-        records = [e for e in before_step if type(e) in SESSION_RECORD_TYPES]
+        records = [e for e in before_step if isinstance(e, LogRecord)]
         assert len(start.view) < len(agent.session_log.records)
         assert (
             len(await view_of((*start.view, *records), agent.planner))
             == step.history_length
         )
-        after = [
-            e for e in seen[seen.index(start) + 1 :] if type(e) in SESSION_RECORD_TYPES
-        ]
+        after = [e for e in seen[seen.index(start) + 1 :] if isinstance(e, LogRecord)]
         view = agent.transcript.messages
         assert await view_of((*start.view, *after), agent.planner) == view
 
@@ -989,7 +990,7 @@ class TestDraftRejectedEvent:
             (1, "draft one", "too short"),
             (2, "draft two", "still short"),
         ]
-        start = next(e for e in seen if type(e).__name__ == "AgentRunStartEvent")
+        start = next(e for e in seen if isinstance(e, AgentRunStartEvent))
         assert {e.run_id for e in rejections} == {start.run_id}
         assert {e.step for e in rejections} == {0}
         names = _names(seen)
@@ -997,8 +998,8 @@ class TestDraftRejectedEvent:
         first_rejection = names.index("DraftRejectedEvent")
         assert requests and first_rejection < requests[-1]
         assert names[-3:] == ["DraftRejectedEvent", "Status", "AgentRunEndEvent"]
-        assert seen[-1].status is SessionStatus.FAILED
         assert isinstance(seen[-1], AgentRunEndEvent)
+        assert seen[-1].status is SessionStatus.FAILED
 
     @pytest.mark.asyncio
     async def test_an_approved_rewrite_follows_one_rejection(

@@ -236,7 +236,8 @@ def test_a_contribution_is_never_read_as_the_request():
     """The observation after the request still starts the continuation."""
     planner = _plain_planner()
     history = with_context(HISTORIES["success"], [CONTRIBUTION])
-    assert history[current_request_index(history)] is REQUEST
+    index = current_request_index(history)
+    assert index is not None and history[index] is REQUEST
     assert history.index(CONTRIBUTION) == history.index(REQUEST) - 1
     messages = planner._prepare_and_build_messages(history, None)
     assert messages[-1].text.endswith(planner._continuation_prompt())

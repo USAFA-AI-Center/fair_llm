@@ -11,7 +11,7 @@ from typing import Any, Callable, List
 import pytest
 
 import fairlib
-import fairlib.conformance
+import fairlib.conformance.partners
 from fairlib import AuthorizerCase, check_conformance
 from fairlib.conformance import CheckStatus, ConformanceReport
 from fairlib.conformance.authorizers import SUITE

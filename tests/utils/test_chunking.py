@@ -109,9 +109,10 @@ _PINNED = {
 
 
 @pytest.mark.parametrize(("name", "max_chars"), sorted(_PINNED))
-def test_a_named_strategy_gives_its_exact_chunks(name, max_chars):
+@pytest.mark.asyncio
+async def test_a_named_strategy_gives_its_exact_chunks(name, max_chars):
     chunker = resolve_chunking_strategy(name)
-    assert asyncio.run(chunker(_TEXT, max_chars)) == _PINNED[(name, max_chars)]
+    assert await chunker(_TEXT, max_chars) == _PINNED[(name, max_chars)]
 
 
 _LIST = (
@@ -150,10 +151,13 @@ _LIST = (
         ("Run it.\n\n# set up\nx = 1", 1000, ["Run it. # set up\nx = 1"]),
     ],
 )
-def test_the_semantic_strategy_keeps_a_heading_with_its_list(text, max_chars, chunks):
+@pytest.mark.asyncio
+async def test_the_semantic_strategy_keeps_a_heading_with_its_list(
+    text, max_chars, chunks
+):
     """A heading paragraph starts a chunk and each list item line is a unit."""
     chunker = resolve_chunking_strategy("semantic")
-    assert asyncio.run(chunker(text, max_chars)) == chunks
+    assert await chunker(text, max_chars) == chunks
 
 
 def test_fixed_size_chunks_is_the_fixed_strategy():
@@ -163,15 +167,17 @@ def test_fixed_size_chunks_is_the_fixed_strategy():
 
 @pytest.mark.parametrize("name", ["semantic", "sentence", "fixed"])
 @pytest.mark.parametrize("blank", ["", "  \n "])
-def test_blank_text_gives_no_chunks(name, blank):
-    assert asyncio.run(resolve_chunking_strategy(name)(blank, 10)) == []
+@pytest.mark.asyncio
+async def test_blank_text_gives_no_chunks(name, blank):
+    assert await resolve_chunking_strategy(name)(blank, 10) == []
 
 
 @pytest.mark.parametrize("name", ["semantic", "sentence", "fixed"])
 @pytest.mark.parametrize("max_chars", [0, -1])
-def test_a_width_below_one_is_refused(name, max_chars):
+@pytest.mark.asyncio
+async def test_a_width_below_one_is_refused(name, max_chars):
     with pytest.raises(ConfigurationError, match="max_chars must be > 0"):
-        asyncio.run(resolve_chunking_strategy(name)(_TEXT, max_chars))
+        await resolve_chunking_strategy(name)(_TEXT, max_chars)
 
 
 @pytest.mark.parametrize("name", ["semantic", "sentence", "fixed"])

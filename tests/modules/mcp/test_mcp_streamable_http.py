@@ -21,6 +21,7 @@ pytest.importorskip("mcp")
 
 import uvicorn
 from mcp.server.fastmcp import FastMCP
+from pydantic import SecretStr
 from starlette.responses import JSONResponse, Response
 
 from fairlib import (
@@ -213,16 +214,22 @@ def test_each_transport_builds_with_its_own_fields() -> None:
         transport="streamable_http",
         url="https://h.example/mcp",
         headers={"X-Team": "fair"},
-        auth_token="t",
+        auth_token=SecretStr("t"),
     )
     MCPServerConfig(
-        name="d", transport="sse", url="http://localhost/sse", auth_token="t"
+        name="d", transport="sse", url="http://localhost/sse", auth_token=SecretStr("t")
     )
     MCPServerConfig(
-        name="e", transport="streamable_http", url="http://127.0.0.1:8/", auth_token="t"
+        name="e",
+        transport="streamable_http",
+        url="http://127.0.0.1:8/",
+        auth_token=SecretStr("t"),
     )
     MCPServerConfig(
-        name="f", transport="streamable_http", url="http://[::1]:8/mcp", auth_token="t"
+        name="f",
+        transport="streamable_http",
+        url="http://[::1]:8/mcp",
+        auth_token=SecretStr("t"),
     )
 
 
@@ -669,7 +676,7 @@ async def test_sse_sends_the_token_and_the_headers_on_every_request() -> None:
             name="srv",
             transport="sse",
             url=served.url,
-            auth_token=TOKEN,
+            auth_token=SecretStr(TOKEN),
             headers={name: value},
             timeout=10,
         )
@@ -691,7 +698,7 @@ async def test_sse_with_a_wrong_token_is_an_mcp_error_naming_401() -> None:
             name="srv",
             transport="sse",
             url=served.url,
-            auth_token=WRONG_TOKEN,
+            auth_token=SecretStr(WRONG_TOKEN),
             timeout=10,
         )
         client = MCPClient(config)

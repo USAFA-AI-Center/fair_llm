@@ -497,15 +497,15 @@ class _RecordingBudget(CostBudget):
         self.reserve = reserve
         self.calls = []
 
-    async def reserve_before_model(self, llm, messages):
+    async def reserve_before_model(self, llm, messages, *, completion_tokens=None):
         self.calls.append(("reserve", self.reserve))
         return self.reserve
 
-    async def release_reservation(self, amount):
-        self.calls.append(("release", amount))
+    async def release_reservation(self, estimated_usd):
+        self.calls.append(("release", estimated_usd))
 
-    async def consume_reservation(self, amount, usage):
-        self.calls.append(("consume", amount))
+    async def consume_reservation(self, reserved_usd, usage):
+        self.calls.append(("consume", reserved_usd))
 
 
 class TestFanOut:

@@ -69,7 +69,7 @@ def test_an_option_name_outside_the_neutral_vocabulary_is_refused():
 
 def test_an_option_name_that_is_not_a_str_is_refused():
     with pytest.raises(ConfigurationError, match="outside the neutral vocabulary"):
-        ModelNeeds(generation_options=frozenset({3}))
+        ModelNeeds(generation_options=frozenset({3}))  # pyright: ignore[reportArgumentType]
 
 
 def test_an_unknown_field_is_refused_by_the_record():

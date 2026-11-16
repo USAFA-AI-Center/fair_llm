@@ -1128,7 +1128,9 @@ class _CountsBounds(SecurityManager):
         super().__init__(LocalWorkspace())
         self.asked = 0
 
-    def compute_bounds_for(self, tool: AbstractTool, *, tool_name: str) -> Any:
+    def compute_bounds_for(
+        self, tool: AbstractTool, *, tool_name: Optional[str] = None
+    ) -> Any:
         self.asked += 1
         return super().compute_bounds_for(tool, tool_name=tool_name)
 
@@ -1192,6 +1194,7 @@ class _AddsAHost(Authorizer):
     name = "adds_a_host"
 
     async def authorize(self, request: AuthorizationRequest) -> Decision:
+        assert isinstance(request.network_egress, list)
         request.network_egress.append(("bad.example", 443))
         return Allow()
 
@@ -1311,7 +1314,9 @@ class _RefusesBounds(SecurityManager):
     def __init__(self) -> None:
         super().__init__(LocalWorkspace())
 
-    def compute_bounds_for(self, tool: AbstractTool, *, tool_name: str) -> Any:
+    def compute_bounds_for(
+        self, tool: AbstractTool, *, tool_name: Optional[str] = None
+    ) -> Any:
         raise ConfigurationError(f"No bounds for '{tool_name}'.")
 
 
@@ -1362,6 +1367,7 @@ def test_a_child_run_refused_after_its_child_ran_may_have_reached_the_tool() -> 
     [result] = _batch(_executor(_MustBeIsolated(), manager=manager), [_call()])
     assert manager.runs == 1
     assert not result.succeeded
+    assert result.error is not None
     assert isinstance(result.error.__cause__, SandboxUnavailableError)
     assert result.dispatched is True
 
@@ -1381,7 +1387,7 @@ class _IsolatedRatio(AbstractTool):
         self.name = "ratio"
 
     async def acall(self, tool_input: _Ratio, context: ToolCallContext) -> ToolOutput:
-        return TextResult(text=str(tool_input.x))
+        return TextResult(result=str(tool_input.x))
 
 
 def test_an_input_that_cannot_cross_to_a_child_reached_no_tool() -> None:
