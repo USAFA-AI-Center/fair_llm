@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/session_store_checks.py
 """The checks every AbstractSessionStore makes, for a store to call.
 

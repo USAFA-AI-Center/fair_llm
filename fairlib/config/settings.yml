@@ -299,7 +299,9 @@ limits:
     # must be > 0. max_attempts defaults to 0 (unlimited); set a positive value
     # to bound reclaim / release crash loops. The backoff is the wait a queue
     # writes on a job back to pending, which JobRunner waits before the retry.
+    # poll_seconds is how long JobRunner.run waits when no job is pending.
     claim_lease_seconds: 300
+    poll_seconds: 1.0
     max_attempts: 0
     base_backoff_seconds: 0.5
     max_backoff_seconds: 30.0

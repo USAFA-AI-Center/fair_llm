@@ -877,6 +877,36 @@ async def test_run_one_records_the_answer_on_the_job(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_run_until_empty_runs_every_pending_job_and_returns(tmp_path: Path):
+    queue = _file_queue(tmp_path / "q")
+    for job_id in ("a", "b", "c"):
+        await queue.enqueue({"goal": "do work"}, job_id=job_id)
+    await _runner(queue, tmp_path).run(_FakeAgent(), until_empty=True)
+    jobs = await queue.list_jobs()
+    assert sorted(job.job_id for job in jobs) == ["a", "b", "c"]
+    assert {(job.status, job.result) for job in jobs} == {(JobStatus.SUCCEEDED, "ok")}
+
+
+@pytest.mark.asyncio
+async def test_run_polls_for_a_job_queued_later_until_cancelled(tmp_path: Path):
+    """run waits poll_seconds, read when the runner is built, between empty claims."""
+    queue = _file_queue(tmp_path / "q")
+    with _caps(poll_seconds=0.01):
+        runner = _runner(queue, tmp_path)
+    worker = asyncio.ensure_future(runner.run(_FakeAgent()))
+    await asyncio.sleep(0.05)
+    await queue.enqueue({"goal": "do work"}, job_id="late")
+    deadline = time.monotonic() + _PATIENCE_SECONDS
+    while (await queue.get("late")).status is not JobStatus.SUCCEEDED:
+        assert time.monotonic() < deadline, "run never took the job queued later"
+        await asyncio.sleep(0.01)
+    assert not worker.done()
+    worker.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await worker
+
+
+@pytest.mark.asyncio
 async def test_run_one_failure_carries_no_result(tmp_path: Path):
     bus = AgentEventBus()
     completed = []
@@ -982,6 +1012,8 @@ def test_the_runner_reads_its_lease_from_settings_at_construction(tmp_path: Path
     [
         ("claim_lease_seconds", 0),
         ("claim_lease_seconds", -1),
+        ("poll_seconds", 0),
+        ("poll_seconds", -1),
         ("max_attempts", -1),
         ("base_backoff_seconds", -0.5),
         ("max_backoff_seconds", -1),

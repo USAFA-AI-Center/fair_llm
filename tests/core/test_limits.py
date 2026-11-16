@@ -56,6 +56,7 @@ def test_shipped_defaults_are_unlimited_and_off() -> None:
         if group == "orchestration":
             assert section.max_attempts == 0
             assert section.claim_lease_seconds > 0
+            assert section.poll_seconds > 0
             assert section.base_backoff_seconds >= 0
             assert section.max_backoff_seconds >= 0
             continue

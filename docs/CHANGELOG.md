@@ -10,6 +10,7 @@ project follows Semantic Versioning 2.0.0 as
 ## [Unreleased]
 
 ### Added
+- `JobRunner.run(agent, *, goal_key="goal", until_empty=False)` keeps a worker going: it runs jobs one after another, each as `run_one` runs it. When no job is pending it waits `limits.orchestration.poll_seconds` (new, default 1.0, must be > 0, read when the runner is built) and looks again; with `until_empty=True` it returns instead. A cancel leaves the job in hand claimed until its lease runs out. `demos/persistence/demo_orchestration_layer.py` is rewritten around it: an instructor queues five cadet answers and two workers grade them with `run(agent, until_empty=True)`, then the grades are read back with `queue.list_jobs()`.
 - `FailedCall` (`fairlib.core.types`, exported from `fairlib`), a frozen value type naming one failed tool call of a worker run: `tool_name`, `kind` (`ToolInvocationError.Kind`) and `retryable`.
 - `AbstractTool.bind_event_bus(events)` routes a tool's own events, such as its collaborators', to `events`; the default does nothing. `ToolExecutor.run` binds every tool the run reads, at entry, at `refresh_tools` or at a dispatch, to the executor's bus, and on every exit detaches it with None unless another run of the executor still holds it.
 - `RememberTool` and `RecallTool` forward `bind_event_bus` to their long-term memory, so a memory that publishes events reaches the agent's bus when it is wired through the tools alone.

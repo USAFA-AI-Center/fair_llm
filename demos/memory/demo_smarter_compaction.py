@@ -202,8 +202,6 @@ async def main() -> None:
             max_context_tokens=budget,
             overhead_token_count=overhead,
             observation_snip_chars=600,
-            # The summary body is cut to 160 characters, which keeps the
-            # summary's first sentence, so the fact the last turn needs survives.
             max_summary_chars=160,
             generation_options={"max_tokens": 160},
         )

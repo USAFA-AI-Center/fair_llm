@@ -1,6 +1,6 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/modules/orchestration/job_runner.py
-"""JobRunner: run one job a WorkQueue hands out, on the job's session log.
+"""JobRunner: run the jobs a WorkQueue hands out, each on its own session log.
 
 A runner claims a job, renews the lease while working, opens the job's
 SessionLog over an AbstractSessionStore keyed by job_id as the agent's log, and
@@ -59,7 +59,9 @@ def _answer_text(value: object) -> str:
 
 
 class JobRunner:
-    """Claim one job from a WorkQueue, run the agent on the job's session log, complete.
+    """Claim jobs from a WorkQueue and run the agent on each job's session log.
+
+    run keeps a worker going; run_one runs a single job.
 
     sessions is the AbstractSessionStore every job's log is opened over,
     keyed by job_id. The runner saves nothing itself: a log opened on a store
@@ -88,9 +90,26 @@ class JobRunner:
         self._queue = queue
         self._worker_id = worker
         self._sessions = sessions
-        lease = float(settings.limits.orchestration.claim_lease_seconds)
+        limits = settings.limits.orchestration
         # Renew at half the lease so a slow turn cannot be reclaimed mid-work.
-        self._renew_interval = max(0.05, lease / 2.0)
+        self._renew_interval = max(0.05, float(limits.claim_lease_seconds) / 2.0)
+        self._poll_seconds = float(limits.poll_seconds)
+
+    async def run(
+        self, agent: AbstractAgent, *, goal_key: str = "goal", until_empty: bool = False
+    ) -> None:
+        """Run jobs one after another, each as run_one runs it, until cancelled.
+
+        When no job is pending, wait settings.limits.orchestration.poll_seconds,
+        read when the runner is built, and look again. With until_empty, return
+        instead. A cancel leaves the job in hand claimed until its lease runs out.
+        """
+        while True:
+            if await self.run_one(agent, goal_key=goal_key) is not None:
+                continue
+            if until_empty:
+                return
+            await asyncio.sleep(self._poll_seconds)
 
     async def run_one(
         self, agent: AbstractAgent, *, goal_key: str = "goal"

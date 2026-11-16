@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/file_session_store.py
 """A session store keeping each session as one JSON file in a directory."""
 

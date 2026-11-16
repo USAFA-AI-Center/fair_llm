@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/modules/orchestration/file_job_store.py
 """A job store keeping each job record as one JSON file in a directory."""
 

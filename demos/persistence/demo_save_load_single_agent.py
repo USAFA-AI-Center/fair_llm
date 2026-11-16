@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/persistence/demo_save_load_single_agent.py
 """
 Save an agent to a file, edit the file, and load it back as a changed agent.
@@ -152,6 +152,7 @@ async def main() -> None:
     print("\nEdited in the file:")
     print(f"  role_definition: {WORDS_ROLE}")
 
+    # when loading from a custom tool, you must load through the factory.
     try:
         await load_agent(str(path), llm)
     except ConfigurationError as exc:

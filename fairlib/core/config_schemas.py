@@ -875,6 +875,9 @@ class OrchestrationSettings(BaseModel):
     claim_lease_seconds: float = Field(default=300.0, gt=0)
     """Seconds a claim stays live without renew(); must be > 0."""
 
+    poll_seconds: float = Field(default=1.0, gt=0)
+    """Seconds JobRunner.run waits before it looks again when no job is pending; must be > 0."""
+
     max_attempts: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Claim generations before dead-letter; 0 means unlimited."""
 

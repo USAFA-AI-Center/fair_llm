@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/persistence/demo_session_crash_recovery.py
 """
 A session a crash interrupted is recovered from its store by a later process.

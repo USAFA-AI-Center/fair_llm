@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/sqlite_session_store.py
 """A session store keeping every session's records as rows of one SQLite file."""
 
