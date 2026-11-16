@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/models/demo_custom_chat_model.py
 """
 Write a model adapter for Ollama's HTTP API, prove it with the conformance suite, and run an agent on it.

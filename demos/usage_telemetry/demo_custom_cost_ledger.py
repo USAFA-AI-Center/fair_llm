@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/usage_telemetry/demo_custom_cost_ledger.py
 """
 Write your own cost ledger by implementing AbstractCostLedger, prove it, then share it between two budgets.
@@ -154,8 +154,11 @@ async def by_model(usage: Usage) -> float:
     return prompt * per_prompt + completion * per_completion
 
 
-def print_charge(usage: Usage, charged: float) -> None:
+def print_charge(usage: Optional[Usage], charged: float) -> None:
     """Print a call's usage and charge, enough to work the charge from the rates."""
+    if usage is None:
+        print(f"  the model reported no usage, charged {charged:.4f} USD")
+        return
     print(
         f"  {usage.model}: {usage.prompt_tokens} prompt and "
         f"{usage.completion_tokens} completion tokens, charged {charged:.4f} USD"

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/models/demo_model_manager.py
 """
 Ask for models by role; a settings file picks the provider and model.
@@ -265,8 +265,8 @@ async def main() -> None:
         await _run_named(
             lab,
             intro=(
-                "The deployment moves to the lab GPU box; the application is not "
-                "edited, one settings row is:"
+                "The deployment moves to the lab GPU box. The application is not "
+                "edited; one settings row changes:"
             ),
             diff_from=laptop,
             cache_role="student",

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/modules/mal/gemini_adapter.py
 """The model adapter for Google's Gemini models.
 
