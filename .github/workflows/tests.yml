@@ -33,7 +33,7 @@ concurrency:
 jobs:
   unit-tests:
     name: unit-tests
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -70,7 +70,7 @@ jobs:
 
   slim-install-tests:
     name: slim-install-tests
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -111,7 +111,7 @@ jobs:
 
   package-smoke:
     name: package-smoke
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -145,7 +145,7 @@ jobs:
   extra:
     name: extra-${{ matrix.extra }}
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -234,7 +234,7 @@ jobs:
   resolution:
     name: resolution-${{ matrix.resolution }}
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -275,7 +275,7 @@ jobs:
   standalone-security:
     name: standalone-security
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
