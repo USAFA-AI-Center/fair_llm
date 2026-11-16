@@ -65,7 +65,7 @@ from fairlib import (
     ToolRunContext,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 QUESTIONS = (
     "Record my lunch for $12.50 and a book for $30, one expense per call, "

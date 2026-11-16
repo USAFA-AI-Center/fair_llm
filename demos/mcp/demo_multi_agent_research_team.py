@@ -72,7 +72,7 @@ from fairlib import (
 )
 
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 QUERY = (
     "I have $5,000 to invest. Find the current price of Bitcoin, and "

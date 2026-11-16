@@ -25,13 +25,14 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[documents,local,rag]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/rag/demo_faiss_rag_from_readme.py
 """
 
 import asyncio
+import os
 import re
 import shutil
 from pathlib import Path
@@ -57,6 +58,8 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -94,7 +97,7 @@ async def main():
     rerank_k = 15
 
     llm = ChatModel(
-        HuggingFaceAdapter("qwen25-7b", do_sample=False),
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False),
         options={"max_tokens": 512},
     )
     embedder = SentenceTransformerEmbedder(model_name=embed_model)

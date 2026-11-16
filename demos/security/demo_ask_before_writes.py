@@ -88,7 +88,7 @@ from fairlib import (
     build_worker_manager,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # The notebook the tool writes to, kept in memory for the demo.
 NOTES: Dict[str, str] = {}

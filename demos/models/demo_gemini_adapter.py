@@ -39,12 +39,12 @@ import sys
 
 from fairlib import ChatModel, GeminiAdapter, Message
 
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "gemini-3.6-flash")
+
 
 async def main() -> None:
     llm = ChatModel(
-        GeminiAdapter(
-            model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "gemini-3.6-flash")
-        ),
+        GeminiAdapter(model_name=MODEL_NAME),
         options={"temperature": 0.0},
     )
 

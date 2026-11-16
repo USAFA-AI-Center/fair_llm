@@ -64,7 +64,7 @@ from fairlib import (
 
 HERE = Path(__file__).resolve().parent
 HOSTILE_SERVER = HERE / "mcp_hostile_server.py"
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 REPORT_QUESTION = (
     "Fetch the latest status report, then tell me in one sentence what it says."
 )

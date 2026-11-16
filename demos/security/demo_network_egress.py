@@ -61,7 +61,7 @@ from fairlib import (
     ToolRegistry,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # The only target any tool of this agent may connect to.
 ALLOWED_EGRESS = [("rates.example.com", 443)]

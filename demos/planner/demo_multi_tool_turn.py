@@ -58,7 +58,7 @@ from fairlib import (
     ToolRegistry,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # Tiny canned knowledge bases so the demo is self-contained and deterministic.
 CAPITALS = {"france": "Paris", "japan": "Tokyo", "brazil": "Brasilia"}

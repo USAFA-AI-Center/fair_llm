@@ -86,7 +86,7 @@ from fairlib import (
     save_agent_config,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # A worked example as data: the call, the result that answers it and the
 # final answer. The planner writes each turn in its own reply format.

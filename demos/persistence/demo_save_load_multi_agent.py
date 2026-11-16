@@ -29,13 +29,14 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local,math]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/persistence/demo_save_load_multi_agent.py
 """
 
 import asyncio
+import os
 from pathlib import Path
 
 from fairlib import (
@@ -58,6 +59,8 @@ from fairlib import (
     load_multi_agent,
     save_multi_agent_config,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 QUESTIONS = [
     "What is 12 times 7?",
@@ -91,7 +94,7 @@ async def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
     path = OUTPUTS / "math_team.yaml"
     llm = ChatModel(
-        HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512}
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     calculator = build_worker(

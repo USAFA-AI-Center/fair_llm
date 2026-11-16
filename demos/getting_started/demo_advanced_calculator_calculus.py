@@ -28,13 +28,14 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local,math]"
     - Hardware: a GPU with about 30 GB
-    - Model: qwen25-14b
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/getting_started/demo_advanced_calculator_calculus.py
 """
 
 import asyncio
+import os
 import sys
 
 from fairlib import (
@@ -51,6 +52,8 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -78,8 +81,7 @@ async def main():
     print("Initializing the Advanced Calculator + Calculus Agent...")
 
     # === (a) Brain: Language Model ===
-    # qwen25-14b (Qwen2.5-14B-Instruct).
-    llm = ChatModel(HuggingFaceAdapter("qwen25-14b", do_sample=False))
+    llm = ChatModel(HuggingFaceAdapter(MODEL_NAME, do_sample=False))
 
     # === (b) Toolbelt: Register both calculator and calculus tools ===
     tool_registry = ToolRegistry()

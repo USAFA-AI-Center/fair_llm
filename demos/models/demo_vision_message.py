@@ -41,7 +41,7 @@ from fairlib import (
     TextBlock,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
 OUTPUTS = Path(__file__).parent / "outputs"
 
 # A 96x96 JPEG: a red square with a blue circle, on white. Embedded so the

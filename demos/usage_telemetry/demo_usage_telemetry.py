@@ -35,7 +35,7 @@ from typing import Optional
 
 from fairlib import ChatModel, DoneReason, Message, OllamaAdapter, Usage
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
 QUESTION = "Reply with only the three primary colors of paint, separated by commas."
 
 

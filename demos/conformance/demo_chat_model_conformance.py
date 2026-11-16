@@ -62,7 +62,7 @@ from fairlib import (
     probe_live_adapter,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # What a stand-in generates: this text, counted as this many tokens.
 STAND_IN_REPLY = "A stand-in reply."

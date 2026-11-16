@@ -65,9 +65,9 @@ from fairlib import (
     ToolCallBlock,
 )
 
-VISION_MODEL = os.environ.get("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
-TEXT_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
-GEMINI_MODEL = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
+VISION_MODEL = os.getenv("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
+TEXT_MODEL = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+GEMINI_MODEL = os.getenv("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 
 # A thinking model (Gemini) spends output tokens on its thoughts before it
 # writes the reply, so every call gets room for both; a local model stops at

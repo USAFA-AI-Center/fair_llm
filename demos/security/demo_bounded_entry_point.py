@@ -73,7 +73,7 @@ from fairlib import (
     ToolRegistry,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # The entry point's module path and function name. It is a constant of the
 # application, never taken from model or tool input.

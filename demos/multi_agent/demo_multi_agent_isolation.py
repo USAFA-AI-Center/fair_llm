@@ -76,7 +76,7 @@ from fairlib import (
     build_worker_manager,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 class _ShellTool(AbstractTool):

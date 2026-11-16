@@ -21,13 +21,14 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/getting_started/demo_single_agent_calculator.py
 """
 
 import asyncio
+import os
 import sys
 
 # --- Step 1: Import the necessary framework components ---
@@ -43,6 +44,8 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -63,7 +66,7 @@ async def main():
     # An agent is composed of several key parts, which we instantiate here.
 
     # a) The "Brain": The Language Model
-    llm = ChatModel(HuggingFaceAdapter("qwen25-7b", do_sample=False))
+    llm = ChatModel(HuggingFaceAdapter(MODEL_NAME, do_sample=False))
 
     # b) The "Toolbelt": The Tool Registry and Tools
     # The registry holds all the tools the agent can use.

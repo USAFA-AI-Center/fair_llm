@@ -101,7 +101,7 @@ from fairlib import (
 
 # Default matches demos/getting_started/demo_single_agent_calculator.py; override with
 # FAIR_LLM_DEMO_MODEL for a stronger instruct model if needed.
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # Users address the help desk the way a chat channel does.
 MENTION = "@helpdesk "

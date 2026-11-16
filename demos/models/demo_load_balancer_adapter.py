@@ -42,14 +42,14 @@ import os
 
 from fairlib import ChatModel, LoadBalancerAdapter, Message
 
+MANAGER_IP = os.getenv("FAIR_LLM_LB_HOST", "localhost")
+MANAGER_PORT = int(os.getenv("FAIR_LLM_LB_PORT", "8123"))
+MODEL_NAME = os.getenv("FAIR_LLM_LB_MODEL", "mistralai/Mistral-7B-Instruct-v0.3")
+
 
 async def main() -> None:
     llm = ChatModel(
-        LoadBalancerAdapter(
-            os.environ.get("FAIR_LLM_LB_HOST", "localhost"),
-            os.environ.get("FAIR_LLM_LB_MODEL", "mistralai/Mistral-7B-Instruct-v0.3"),
-            port=int(os.environ.get("FAIR_LLM_LB_PORT", "8123")),
-        ),
+        LoadBalancerAdapter(MANAGER_IP, MODEL_NAME, port=MANAGER_PORT),
         options={"temperature": 0.0},
     )
 

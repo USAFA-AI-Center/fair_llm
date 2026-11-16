@@ -72,7 +72,7 @@ from fairlib import (
     check_conformance,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "llama3.1:8b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "llama3.1:8b")
 QUESTION = "What is 1234 multiplied by 5678?"
 
 OLLAMA_PORT = 11434

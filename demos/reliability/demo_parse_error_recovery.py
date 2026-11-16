@@ -49,7 +49,8 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 4 GB
-    - Model: Qwen/Qwen2.5-1.5B-Instruct, small enough to break the reply
+    - Model: Qwen/Qwen2.5-1.5B-Instruct (set FAIR_LLM_DEMO_MODEL to override),
+        small enough to break the reply
         format on its own
 
 Run:
@@ -57,6 +58,7 @@ Run:
 """
 
 import asyncio
+import os
 
 from fairlib import (
     ChatModel,
@@ -71,7 +73,7 @@ from fairlib import (
     ToolRegistry,
 )
 
-MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-1.5B-Instruct")
 QUESTION = "Explain photosynthesis in one sentence."
 
 

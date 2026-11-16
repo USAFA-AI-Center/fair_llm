@@ -106,7 +106,7 @@ from fairlib import (
     observation_text,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 QUESTION = "What is 4821 * 37?"
 
 

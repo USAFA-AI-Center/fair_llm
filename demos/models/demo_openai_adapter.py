@@ -38,10 +38,12 @@ import sys
 
 from fairlib import ChatModel, Message, OpenAIAdapter
 
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "gpt-4o")
+
 
 async def main() -> None:
     llm = ChatModel(
-        OpenAIAdapter(model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "gpt-4o")),
+        OpenAIAdapter(model_name=MODEL_NAME),
         options={"temperature": 0.0},
     )
 

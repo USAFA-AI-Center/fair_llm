@@ -80,7 +80,7 @@ from fairlib import (
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 READ_NOTES = (
     "Read the file public/notes.txt with the read_file tool and "

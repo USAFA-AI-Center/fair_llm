@@ -72,7 +72,7 @@ from fairlib import (
 
 # qwen25-14b by default: after compaction the 7B model sometimes answers the
 # summarized earlier question instead of the one just asked.
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # The build log is long on purpose: one read of it is far over the token
 # budget. The line the user asks about is the last one, so the snip, which

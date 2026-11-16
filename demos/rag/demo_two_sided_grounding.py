@@ -80,7 +80,7 @@ from fairlib import (
     extract_citations,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # The link catalog lives in demos/rag/outputs/; the run removes it at the end.
 CATALOG_PATH = Path(__file__).resolve().parent / "outputs" / "link_catalog.json"

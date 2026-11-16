@@ -35,7 +35,7 @@ Prerequisites:
         docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
           --name brave-search-mcp shoofio/brave-search-mcp-sse:latest
     - Keys: a Brave Search API key, given to the server as BRAVE_API_KEY
-    - Model: qwen25-14b
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/mcp/demo_mcp_agent_tool_calling.py
@@ -63,6 +63,8 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
 SERVER_NAME = "brave-search"
@@ -154,7 +156,7 @@ async def main() -> int:
         print_tools_by_source(registry, brave)
 
         print("\nLoading LLM (Qwen2.5-14B)...")
-        llm = ChatModel(HuggingFaceAdapter("qwen25-14b", do_sample=False))
+        llm = ChatModel(HuggingFaceAdapter(MODEL_NAME, do_sample=False))
 
         bus = AgentEventBus()
         bus.subscribe(ToolCallPostEvent, on_tool_call)

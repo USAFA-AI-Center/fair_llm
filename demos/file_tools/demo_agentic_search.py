@@ -24,13 +24,14 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: two GPUs, about 60 GB in total
-    - Model: qwen3-coder-30b
+    - Model: qwen3-coder-30b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/file_tools/demo_agentic_search.py
 """
 
 import asyncio
+import os
 import tempfile
 from pathlib import Path
 
@@ -56,7 +57,7 @@ from fairlib import (
 )
 
 # The local model that drives the search
-MODEL_NAME = "qwen3-coder-30b"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # The most bytes of a file one read_file call returns
 READ_MAX_BYTES = 4096

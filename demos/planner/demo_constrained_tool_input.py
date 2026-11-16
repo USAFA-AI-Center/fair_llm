@@ -62,8 +62,8 @@ from fairlib import (
     ToolRegistry,
 )
 
-OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")
-HF_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+OLLAMA_MODEL = os.getenv("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")
+HF_MODEL = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 QUESTION = (
     "What is 98.6 degrees Fahrenheit in Celsius? Give the result in one sentence."

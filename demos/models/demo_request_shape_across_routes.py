@@ -80,11 +80,11 @@ from fairlib import (
     ToolRegistry,
 )
 
-HF_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+HF_MODEL = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 # A base model: its tokenizer carries no chat template.
-UNTEMPLATED_MODEL = os.environ.get("FAIR_LLM_DEMO_UNTEMPLATED", "gpt2")
-OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")
-GEMINI_MODEL = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
+UNTEMPLATED_MODEL = os.getenv("FAIR_LLM_DEMO_UNTEMPLATED", "gpt2")
+OLLAMA_MODEL = os.getenv("FAIR_LLM_DEMO_OLLAMA", "qwen2.5:14b")
+GEMINI_MODEL = os.getenv("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 
 QUESTION = "What is 17 * 23?"
 

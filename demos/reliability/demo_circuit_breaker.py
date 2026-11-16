@@ -58,7 +58,7 @@ from fairlib import (
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "llama3.1:8b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "llama3.1:8b")
 OLLAMA_PORT = 11434
 FAILURE_THRESHOLD = 5
 COOLDOWN_SECONDS = 10.0

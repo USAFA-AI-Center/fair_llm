@@ -27,13 +27,14 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/events/demo_event_bus.py
 """
 
 import asyncio
+import os
 import sys
 import time
 
@@ -41,7 +42,6 @@ from fairlib import (
     AgentEventBus,
     AgentStepEvent,
     ChatModel,
-    EventBusError,
     FairlibError,
     HuggingFaceAdapter,
     MemorySummarizedEvent,
@@ -55,6 +55,8 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # The opening every run plays before handing the prompt to you.
 SCRIPTED_OPENING = (
@@ -185,7 +187,7 @@ async def main() -> None:
     recorder = FlightRecorder(bus)
 
     llm = ChatModel(
-        HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512}
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     tool_registry = ToolRegistry()

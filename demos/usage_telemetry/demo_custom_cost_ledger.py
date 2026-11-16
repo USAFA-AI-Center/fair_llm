@@ -70,7 +70,7 @@ from fairlib import (
     cost_budget_scope,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 QUESTION = [Message.user("Reply with exactly the word ok.")]
 # USD per prompt token and per completion token, by the name a model reports.
 USD_PER_TOKEN = {"Qwen/Qwen2.5-7B-Instruct": (0.001, 0.002)}

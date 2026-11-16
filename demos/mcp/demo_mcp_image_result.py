@@ -54,7 +54,7 @@ from fairlib import (
 
 HERE = Path(__file__).resolve().parent
 CHART_SERVER = HERE / "chart_mcp_server.py"
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
 REQUEST = "Look at the sales chart and tell me which quarter had the highest sales."
 
 

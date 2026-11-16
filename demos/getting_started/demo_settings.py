@@ -72,7 +72,7 @@ from fairlib import (
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # A settings file holds only what it sets. Every section it leaves out takes
 # the schema's default, not the packaged file's value.

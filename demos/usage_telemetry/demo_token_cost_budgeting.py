@@ -82,7 +82,7 @@ from fairlib import (
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 QUESTION = "Reply with exactly the word ok."
 USD_PER_PROMPT_TOKEN = 0.001
 USD_PER_COMPLETION_TOKEN = 0.002

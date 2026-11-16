@@ -67,7 +67,7 @@ from fairlib import (
 
 HERE = Path(__file__).resolve().parent
 NOTEBOOK_SERVER = HERE / "notebook_mcp_server.py"
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 REQUESTS = (
     'Save this note word for word: "Dentist appointment moved to Friday at 3pm."',

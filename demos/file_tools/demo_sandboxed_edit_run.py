@@ -29,13 +29,14 @@ Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: two GPUs, about 60 GB in total
     - Sandbox: Linux x86_64 with Landlock ABI 4 or later and seccomp
-    - Model: qwen3-coder-30b
+    - Model: qwen3-coder-30b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/file_tools/demo_sandboxed_edit_run.py
 """
 
 import asyncio
+import os
 import tempfile
 from pathlib import Path
 
@@ -67,7 +68,7 @@ from fairlib import (
     settings_overlay,
 )
 
-MODEL_NAME = "qwen3-coder-30b"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # Every shell call that passes no timeout of its own runs under this one.
 SHELL_TIMEOUT_SECONDS = 60

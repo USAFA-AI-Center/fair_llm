@@ -33,13 +33,14 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/persistence/demo_save_load_single_agent.py
 """
 
 import asyncio
+import os
 from pathlib import Path
 
 import yaml
@@ -64,6 +65,8 @@ from fairlib import (
     load_agent,
     save_agent_config,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 QUESTION = "What is 25 times 4?"
 WORDS_ROLE = (
@@ -119,7 +122,7 @@ async def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
     path = OUTPUTS / "calculator_agent.yaml"
     llm = ChatModel(
-        HuggingFaceAdapter("qwen25-7b", do_sample=False), options={"max_tokens": 512}
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     agent = build_agent(llm)

@@ -66,7 +66,7 @@ from fairlib import (
 )
 
 # The local model that drives the agent.
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # A small self-contained project the agent will navigate to answer the question.
 FIXTURE_FILES = {

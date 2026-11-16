@@ -87,6 +87,12 @@ from fairlib import (
     settings,
 )
 
+# One model plays every seat for the whole batch. The grade must tell an
+# excellent submission from an average one, and a 7B grader scores them
+# alike, so the default is a 14B instruct model; override with
+# FAIR_LLM_DEMO_MODEL to experiment.
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct")
+
 # The wall clock each test run may take, the child's start-up included.
 # A submission that loops forever is reported as timed out at this bound.
 GRADING_WALL_SECONDS = 60
@@ -576,13 +582,9 @@ async def main(
         print(f"No submissions found in {submissions_dir}.")
         return
 
-    # One model plays every seat for the whole batch. The grade must tell an
-    # excellent submission from an average one, and a 7B grader scores them
-    # alike, so the default is a 14B instruct model; override with
-    # FAIR_LLM_DEMO_MODEL to experiment.
     llm = ChatModel(
         HuggingFaceAdapter(
-            os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct"),
+            MODEL_NAME,
             do_sample=False,
         ),
         options={"max_tokens": 2048},

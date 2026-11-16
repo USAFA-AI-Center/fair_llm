@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/memory/demo_pinned_messages.py
 """
 Pinned messages survive compaction verbatim, and each compaction is an event.
@@ -52,6 +52,8 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 
 def announce_compaction(event: MemorySummarizedEvent) -> None:
@@ -109,10 +111,9 @@ def show_view(agent: SimpleAgent) -> None:
 
 
 async def main() -> None:
-    model = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
-    print(f"Loading {model}...\n")
+    print(f"Loading {MODEL_NAME}...\n")
     llm = ChatModel(
-        HuggingFaceAdapter(model, do_sample=False), options={"max_tokens": 512}
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     bus = AgentEventBus()

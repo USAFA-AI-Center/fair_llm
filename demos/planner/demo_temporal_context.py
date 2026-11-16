@@ -48,7 +48,7 @@ from fairlib import (
     SimpleAgent,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 QUESTION = "What is the date and time right now, and what day of the week is it?"
 
 

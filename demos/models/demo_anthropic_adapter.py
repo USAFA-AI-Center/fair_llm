@@ -39,13 +39,11 @@ import sys
 
 from fairlib import AnthropicAdapter, ChatModel, Message
 
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "claude-opus-4-8")
+
 
 async def main() -> None:
-    llm = ChatModel(
-        AnthropicAdapter(
-            model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "claude-opus-4-8")
-        )
-    )
+    llm = ChatModel(AnthropicAdapter(model_name=MODEL_NAME))
 
     messages = [
         Message.system("You are a concise assistant."),

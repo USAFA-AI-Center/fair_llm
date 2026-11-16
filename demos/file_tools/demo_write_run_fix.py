@@ -62,7 +62,7 @@ from fairlib import (
     settings,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # Each run of a script is stopped after this many seconds.
 RUN_WALL_SECONDS = 30

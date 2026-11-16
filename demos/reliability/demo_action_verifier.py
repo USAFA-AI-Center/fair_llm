@@ -70,7 +70,7 @@ from fairlib import (
     WindowCompactor,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # The settings file the demo writes for the agent to change.
 SETTINGS = {

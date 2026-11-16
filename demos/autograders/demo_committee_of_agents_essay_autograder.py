@@ -84,6 +84,12 @@ from fairlib import (
     build_worker_manager,
 )
 
+# One model plays every seat for the whole batch. The grade must tell an
+# excellent submission from an average one, and a 7B grader scores them
+# alike, so the default is a 14B instruct model; override with
+# FAIR_LLM_DEMO_MODEL to experiment.
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct")
+
 # The files of one essay's case folder.
 ESSAY_FILE = "essay.txt"
 RUBRIC_FILE = "rubric.txt"
@@ -604,13 +610,9 @@ async def main(
         await setup_knowledge_base(materials_dir) if materials_dir else None
     )
 
-    # One model plays every seat for the whole batch. The grade must tell an
-    # excellent submission from an average one, and a 7B grader scores them
-    # alike, so the default is a 14B instruct model; override with
-    # FAIR_LLM_DEMO_MODEL to experiment.
     llm = ChatModel(
         HuggingFaceAdapter(
-            os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct"),
+            MODEL_NAME,
             do_sample=False,
         ),
         options={"max_tokens": 2048},

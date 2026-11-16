@@ -52,7 +52,8 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 4 GB
-    - Model: Qwen/Qwen2.5-1.5B-Instruct, small enough to check an unchanged
+    - Model: Qwen/Qwen2.5-1.5B-Instruct (set FAIR_LLM_DEMO_MODEL to override),
+        small enough to check an unchanged
         status again
 
 Run:
@@ -60,6 +61,7 @@ Run:
 """
 
 import asyncio
+import os
 
 from pydantic import BaseModel, Field
 
@@ -82,7 +84,7 @@ from fairlib import (
     settings_overlay,
 )
 
-MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-1.5B-Instruct")
 QUESTION = "When will order 1042 arrive? It should have shipped by now."
 
 

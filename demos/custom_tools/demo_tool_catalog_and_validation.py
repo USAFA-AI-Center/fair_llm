@@ -26,7 +26,7 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/custom_tools/demo_tool_catalog_and_validation.py
@@ -34,6 +34,7 @@ Run:
 
 import asyncio
 import enum
+import os
 from typing import List, Literal
 
 from pydantic import BaseModel, Field
@@ -53,7 +54,7 @@ from fairlib import (
     ToolRegistry,
 )
 
-MODEL_NAME = "qwen25-7b"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 # --- A deliberately non-trivial schema: nested model + enum + list of literals ---

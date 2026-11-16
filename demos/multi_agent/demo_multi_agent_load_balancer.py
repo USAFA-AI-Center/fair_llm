@@ -48,9 +48,9 @@ from fairlib import (
     ToolRegistry,
 )
 
-MANAGER_IP = os.environ.get("FAIR_LLM_LB_HOST", "localhost")
-MANAGER_PORT = int(os.environ.get("FAIR_LLM_LB_PORT", "8123"))
-MODEL = os.environ.get("FAIR_LLM_LB_MODEL", "mistralai/Mistral-7B-Instruct-v0.3")
+MANAGER_IP = os.getenv("FAIR_LLM_LB_HOST", "localhost")
+MANAGER_PORT = int(os.getenv("FAIR_LLM_LB_PORT", "8123"))
+MODEL_NAME = os.getenv("FAIR_LLM_LB_MODEL", "mistralai/Mistral-7B-Instruct-v0.3")
 NUM_AGENTS = 4
 
 
@@ -72,11 +72,11 @@ def create_calculator_agent(llm: ChatModel, agent_id: int) -> SimpleAgent:
 
 async def main() -> None:
     print(f"Manager: http://{MANAGER_IP}:{MANAGER_PORT}")
-    print(f"Model: {MODEL}")
+    print(f"Model: {MODEL_NAME}")
     print(f"Agents: {NUM_AGENTS}")
 
     print("\nConnecting to vllm_load_manager...")
-    adapter = LoadBalancerAdapter(MANAGER_IP, MODEL, port=MANAGER_PORT)
+    adapter = LoadBalancerAdapter(MANAGER_IP, MODEL_NAME, port=MANAGER_PORT)
     llm = ChatModel(adapter, options={"temperature": 0.0}, timeout=900)
 
     print("\nCluster Status:")

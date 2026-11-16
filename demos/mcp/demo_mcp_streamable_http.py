@@ -61,7 +61,7 @@ from fairlib import (
     ToolRegistry,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 OFFICES = {
     "vega": ("Fairchild Hall 2F31", "Tuesday and Thursday, 1400 to 1600"),

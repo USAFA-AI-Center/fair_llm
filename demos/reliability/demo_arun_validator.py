@@ -64,7 +64,7 @@ from fairlib import (
     WindowCompactor,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # Two consecutive rewrites at least this alike fire ResponseRepeatEvent. The
 # default is 0.95, which only near-identical text crosses; 0.8 also catches a

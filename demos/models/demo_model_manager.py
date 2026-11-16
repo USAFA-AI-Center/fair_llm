@@ -59,9 +59,9 @@ from fairlib import (
     load_settings,
 )
 
-OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
-HF_MODEL = os.environ.get("FAIR_LLM_DEMO_HF_MODEL", "qwen25-7b")
-GEMINI_MODEL = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
+OLLAMA_MODEL = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
+HF_MODEL = os.getenv("FAIR_LLM_DEMO_HF_MODEL", "qwen25-7b")
+GEMINI_MODEL = os.getenv("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 
 ROLES = ("tutor", "student", "judge")
 PROBLEM = "3x + 5 = 20"

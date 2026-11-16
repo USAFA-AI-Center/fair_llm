@@ -37,11 +37,13 @@ import sys
 
 from fairlib import ChatModel, Message, OllamaAdapter
 
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
+
 
 async def main() -> None:
     llm = ChatModel(
         OllamaAdapter(
-            model_name=os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k"),
+            model_name=MODEL_NAME,
             host="http://localhost:11434",
         ),
         options={"temperature": 0.0},

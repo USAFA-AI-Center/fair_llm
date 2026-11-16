@@ -95,7 +95,7 @@ from fairlib import (
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # The manager's ceiling: no bounded dispatch of this manager gets more.
 CEILING = ComputeBounds(cpu_seconds=20, wall_seconds=30)

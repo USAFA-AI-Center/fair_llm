@@ -53,7 +53,7 @@ from fairlib import (
     ToolRegistry,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
 
 QUESTION = "What is 6 times 7?"
 

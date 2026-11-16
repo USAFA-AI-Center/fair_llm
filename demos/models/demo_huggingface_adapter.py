@@ -37,11 +37,12 @@ import sys
 
 from fairlib import ChatModel, HuggingFaceAdapter, Message
 
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+
 
 async def main() -> None:
-    model_name = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
-    print(f"Loading {model_name} onto the GPU...")
-    llm = ChatModel(HuggingFaceAdapter(model_name=model_name, do_sample=False))
+    print(f"Loading {MODEL_NAME} onto the GPU...")
+    llm = ChatModel(HuggingFaceAdapter(model_name=MODEL_NAME, do_sample=False))
 
     messages = [
         Message.system("You are a concise assistant."),
