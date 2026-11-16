@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/rag/demo_two_sided_grounding.py
 """
 Two-sided RAG grounding: cite-only retrieval, then citation verification.

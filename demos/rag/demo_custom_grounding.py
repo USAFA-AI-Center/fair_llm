@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/rag/demo_custom_grounding.py
 """
 Write your own grounder: present retrieved passages your way, keep citations checkable.

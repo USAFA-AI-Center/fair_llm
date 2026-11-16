@@ -1,13 +1,16 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/file_tools/demo_sandboxed_edit_run.py
 """
 An agent fixes a bug with the file tools and checks the fix in a sandboxed shell.
 
 Overview:
-    A tiny project's check script fails. A SimpleAgent with the read, edit and
-    shell tools, all confined to the project directory, finds the bug, edits the
-    source and reruns the check. Last, an isolated read_file with no capability
-    bag reads inside its root and is refused outside it.
+    A tiny project's check script fails. A SimpleAgent searches the project
+    for the bug, edits the source and reruns the check through a shell. Every
+    tool is confined to the project directory, and the shell runs only the
+    programs the application allows. Last, an isolated read_file with no
+    capability bag reads inside its root and is refused outside it. This demo
+    gives the agent a confined shell. demo_write_run_fix gives it a tool that
+    runs only Python, with no shell.
 
 Teaches:
     - ShellTool, EditFileTool, ReadFileTool: tools confined to one root directory

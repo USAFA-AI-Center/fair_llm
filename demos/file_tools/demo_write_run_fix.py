@@ -1,14 +1,17 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/file_tools/demo_write_run_fix.py
 """
 Run, fix: an agent repairs buggy code until the application's check passes.
 
 Overview:
-    The application writes task.md, the spec of one function, a solution.py
-    that implements it with bugs, and check.py, its own check of that
-    function, into a temporary case folder. The agent reads check.py,
-    rewrites solution.py, and runs check.py until it exits 0; that exit
-    code, not the model's claim, decides whether it works.
+    The application writes three files into a case folder: task.md, the
+    spec of one function; solution.py, which implements it with bugs; and
+    check.py, the application's own check. The agent reads check.py,
+    rewrites solution.py and runs check.py until it exits 0. That exit code
+    decides whether the fix works, not the model's claim. The agent runs
+    code only through RunPythonTool, which runs a script of the folder in an
+    isolated child and gives no shell. demo_sandboxed_edit_run gives the
+    agent a confined shell instead.
 
 Teaches:
     - EditFileTool, ReplaceFileTool, ReadFileTool: change, rewrite and read

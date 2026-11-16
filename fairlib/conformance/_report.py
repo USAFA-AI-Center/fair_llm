@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/conformance/_report.py
 """What every conformance suite reports: a status per check, gathered per subject.
 

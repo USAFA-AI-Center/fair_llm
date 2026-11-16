@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/security_manager.py
 """The security manager: input screening, capability grants, egress policy and bounded runs."""
 

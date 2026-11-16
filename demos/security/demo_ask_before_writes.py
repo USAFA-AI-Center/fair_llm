@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/security/demo_ask_before_writes.py
 """
 An authorizer asks a person before every write, and the person answers in process.

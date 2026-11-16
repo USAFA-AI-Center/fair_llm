@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/conformance/vector_stores.py
 """The vector-store conformance suite.
 

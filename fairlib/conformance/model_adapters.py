@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/conformance/model_adapters.py
 """The model adapter conformance suite.
 

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # fairlib/core/interfaces/grounding.py
 """Contracts for two-sided RAG grounding: the context builder and the source lookup."""
 

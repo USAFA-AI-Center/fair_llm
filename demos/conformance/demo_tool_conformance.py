@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# <REVIEWED_APPROVED>
 # demos/conformance/demo_tool_conformance.py
 """
 Check a tool you wrote with the tool conformance suite, then use it in an agent.
