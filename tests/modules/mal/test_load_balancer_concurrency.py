@@ -1,40 +1,47 @@
+# tests/modules/mal/test_load_balancer_concurrency.py
 """LoadBalancerAdapter under concurrent callers, on a loopback load manager stub.
 
 The stub speaks the manager's wire (GET /supported_models, POST /chat) on
 127.0.0.1 and answers each request by the call id in its last user message,
 never by arrival order, so a retried request meets the same outcome and
 every assertion is about the call, not the scheduling. Each property runs
-on the sync entry (one thread per caller), the async entry (tasks on one
-loop) and the stream entry (consume_model_stream over astream).
+on ainvoke from one thread per caller, each on a loop of its own, on ainvoke from
+tasks on one loop, and on the stream entry (consume_model_stream over astream).
 """
 
 import asyncio
+import contextvars
 import json
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, TypedDict
 
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import BudgetExceededError, DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelStreamEndEvent, StreamSource
 from fairlib.core.message import Message, Usage
 from fairlib.core.model_invocation import request_digest
 from fairlib.core.streaming import consume_model_stream
-from fairlib.modules.mal import load_balancer_adapter as lb_module
 from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 from tests.wall_clock import within
 
 MODEL = "stub-model"
-MODES = ["sync", "async", "stream"]
+MODES = ["threads", "async", "stream"]
 _RATES = CostRates(usd_per_prompt_token=1e-6, usd_per_completion_token=2e-6)
 
 
-def _usage_of(call_id: int) -> Dict[str, int]:
+class _Counts(TypedDict):
+    prompt_tokens: int
+    completion_tokens: int
+
+
+def _usage_of(call_id: int) -> _Counts:
     """The usage the stub reports for a call: distinct per call, so a crossed charge shows."""
     return {"prompt_tokens": call_id + 1, "completion_tokens": 2 * call_id + 1}
 
@@ -45,7 +52,7 @@ class _Stub:
     script maps a call id to an outcome: ok, busy (503), rate (429),
     error (500), malformed (a body that is not JSON), refusal (a billed
     refusal), drop (the connection closes with no reply) or stall (no reply
-    until the stub stops or two seconds pass). together, when set, holds
+    until the stub stops or ten seconds pass). together, when set, holds
     every chat request until that many are inside the stub at once.
     """
 
@@ -71,7 +78,7 @@ class _Stub:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 stub._chat(self, body)
 
-            def log_message(self, *args: object) -> None:
+            def log_message(self, format: str, *args: object) -> None:
                 pass
 
         class _Server(ThreadingHTTPServer):
@@ -134,7 +141,7 @@ class _Stub:
             handler.close_connection = True
             return
         if outcome == "stall":
-            self._released.wait(2.0)
+            self._released.wait(10.0)
             outcome = "ok"
         if outcome == "ok":
             self._reply(
@@ -170,25 +177,13 @@ class _Stub:
             )
 
 
-@pytest.fixture(autouse=True)
-def no_backoff(monkeypatch):
-    """The adapter's retry back-off returns at once; the delays are recorded."""
-    slept: List[float] = []
-
-    async def back_off(seconds: float) -> None:
-        slept.append(seconds)
-
-    monkeypatch.setattr(lb_module, "back_off", back_off)
-    return slept
-
-
 @pytest.fixture
 def stubs():
     """Builds stubs for a test and stops every one of them after it."""
     built: List[_Stub] = []
 
     def build(**kwargs: object) -> _Stub:
-        stub = _Stub(**kwargs)  # type: ignore[arg-type]
+        stub = _Stub(**kwargs)  # pyright: ignore[reportArgumentType]
         built.append(stub)
         return stub
 
@@ -197,38 +192,42 @@ def stubs():
         stub.stop()
 
 
-def _adapter(stub: _Stub, timeout: float = 10.0) -> LoadBalancerAdapter:
-    return LoadBalancerAdapter(
-        manager_ip="127.0.0.1",
-        port=stub.port,
-        model=MODEL,
-        timeout=timeout,
-        preload_model=False,
-        verbose=False,
+def _adapter(stub: _Stub, timeout: float = 10.0) -> ChatModel:
+    return ChatModel(
+        LoadBalancerAdapter("127.0.0.1", MODEL, port=stub.port), timeout=timeout
     )
 
 
 def _request(call_id: int) -> List[Message]:
-    return [Message(role="user", content=f"call {call_id}")]
+    return [Message.user(f"call {call_id}")]
 
 
 def _call_all(
-    adapter: LoadBalancerAdapter,
+    adapter: ChatModel,
     mode: str,
     call_ids: List[int],
     bus: Optional[AgentEventBus] = None,
 ) -> List[object]:
     """Every call at once on one entry; each outcome is a reply Message or the exception."""
-    if mode == "sync":
+    if mode == "threads":
 
         def one(call_id: int) -> object:
             try:
-                return adapter.invoke(_request(call_id))
+                return asyncio.run(adapter.ainvoke(_request(call_id)))
             except Exception as exc:
                 return exc
 
+        # Each caller thread runs in a copy of this context, as an agent's do,
+        # so the budget in force reaches it.
+        contexts = [contextvars.copy_context() for _ in call_ids]
         with ThreadPoolExecutor(max_workers=min(len(call_ids), 64)) as pool:
-            return list(pool.map(one, call_ids))
+            return list(
+                pool.map(
+                    lambda context, call_id: context.run(one, call_id),
+                    contexts,
+                    call_ids,
+                )
+            )
 
     async def aone(call_id: int) -> object:
         if mode == "async":
@@ -236,7 +235,7 @@ def _call_all(
         result = await consume_model_stream(
             adapter, _request(call_id), events=bus, source=StreamSource.PLANNER
         )
-        return Message(role="assistant", content=result.text, usage=result.usage)
+        return Message.assistant(result.text, usage=result.usage)
 
     async def main() -> List[object]:
         return list(
@@ -249,7 +248,7 @@ def _call_all(
 def _kind(outcome: object) -> str:
     """A reply's content, or the DegradedResponse kind; anything else is named as untyped."""
     if isinstance(outcome, Message):
-        return outcome.content
+        return outcome.text
     if type(outcome) is DegradedResponse:
         return outcome.kind.value
     return f"untyped {type(outcome).__name__}"
@@ -271,13 +270,13 @@ def test_every_call_is_sent_once_and_answered_with_its_own_reply(mode, stubs):
     call_ids = list(range(64))
     outcomes = within(10, lambda: _call_all(adapter, mode, call_ids))
     assert [_kind(o) for o in outcomes] == [f"reply {i}" for i in call_ids]
-    assert [o.usage for o in outcomes] == [  # type: ignore[union-attr]
+    assert [o.usage for o in outcomes] == [  # pyright: ignore[reportAttributeAccessIssue]
         Usage(
             prompt_tokens=_usage_of(i)["prompt_tokens"],
             completion_tokens=_usage_of(i)["completion_tokens"],
             model=MODEL,
-            done_reason=outcomes[i].usage.done_reason,  # type: ignore[union-attr]
-            raw_done_reason=outcomes[i].usage.raw_done_reason,  # type: ignore[union-attr]
+            done_reason=outcomes[i].usage.done_reason,  # pyright: ignore[reportAttributeAccessIssue]
+            raw_done_reason=outcomes[i].usage.raw_done_reason,  # pyright: ignore[reportAttributeAccessIssue]
         )
         for i in call_ids
     ]
@@ -304,7 +303,10 @@ def test_a_fault_mix_ends_every_call_in_its_reply_or_its_typed_kind(mode, stubs)
         return _FAULT_NAMES[call_id % len(_FAULT_NAMES)]
 
     stub = stubs(script=script)
-    adapter = _adapter(stub, timeout=0.3)
+    # The budget is what a stalled call spends, so it stays well inside the wall
+    # clock limit below, and long beside a healthy batch on a loaded box (under
+    # 0.6 s with four busy processes per core).
+    adapter = _adapter(stub, timeout=3.0)
     call_ids = list(range(32))
     outcomes = within(10, lambda: _call_all(adapter, mode, call_ids))
     expected = [_FAULTS[script(i)] or f"reply {i}" for i in call_ids]
@@ -318,38 +320,33 @@ def test_the_budget_is_exact_under_concurrent_calls(mode, stubs):
 
     stub = stubs(script=script)
     adapter = _adapter(stub)
-    budget = CostBudget(rates=_RATES)
-    adapter.bind_cost_budget(budget)
-    call_ids = list(range(32))
-    outcomes = within(10, lambda: _call_all(adapter, mode, call_ids))
-    charged = [i for i in call_ids if script(i) in ("ok", "refusal")]
-    owed = sum(
-        budget.cost_usd(
-            _usage_of(i)["prompt_tokens"], _usage_of(i)["completion_tokens"]
-        )
-        for i in charged
-    )
-    assert [_kind(o) for o in outcomes].count("server_error") == 8
-    assert budget.session_spent_usd == pytest.approx(owed, rel=1e-12)
-    assert budget.reserved_usd == 0.0
+    budget = CostBudget(pricing=_RATES)
+    with cost_budget_scope(budget):
+        call_ids = list(range(32))
+        outcomes = within(10, lambda: _call_all(adapter, mode, call_ids))
+        charged = [i for i in call_ids if script(i) in ("ok", "refusal")]
+        owed = sum(asyncio.run(budget.cost_usd(Usage(**_usage_of(i)))) for i in charged)
+        assert [_kind(o) for o in outcomes].count("server_error") == 8
+        assert budget.session_spent_usd == pytest.approx(owed, rel=1e-12)
+        assert budget.reserved_usd == 0.0
 
 
 def test_a_session_ceiling_refuses_concurrent_calls_typed(stubs):
     stub = stubs()
     adapter = _adapter(stub)
     budget = CostBudget(
-        session_usd_ceiling=0.0015, rates=_RATES, estimated_completion_tokens=200
+        session_usd_ceiling=0.0015, pricing=_RATES, estimated_completion_tokens=200
     )
-    adapter.bind_cost_budget(budget)
-    outcomes = within(10, lambda: _call_all(adapter, "async", list(range(32))))
-    replies = [o for o in outcomes if isinstance(o, Message)]
-    refused = [o for o in outcomes if type(o) is BudgetExceededError]
-    assert len(replies) + len(refused) == 32
-    assert replies and refused
-    assert budget.session_spent_usd <= 0.0015
-    assert budget.reserved_usd == 0.0
-    # A refused call never reached the manager.
-    assert sum(stub.hits.values()) == len(replies)
+    with cost_budget_scope(budget):
+        outcomes = within(10, lambda: _call_all(adapter, "async", list(range(32))))
+        replies = [o for o in outcomes if isinstance(o, Message)]
+        refused = [o for o in outcomes if type(o) is BudgetExceededError]
+        assert len(replies) + len(refused) == 32
+        assert replies and refused
+        assert budget.session_spent_usd <= 0.0015
+        assert budget.reserved_usd == 0.0
+        # A refused call never reached the manager.
+        assert sum(stub.hits.values()) == len(replies)
 
 
 @pytest.mark.parametrize("mode", MODES)
@@ -362,7 +359,7 @@ def test_past_admission_every_call_is_answered_or_refused_typed(mode, stubs):
     kinds = [_kind(o) for o in outcomes]
     assert kinds == [f"reply {i}" for i in range(8)] + ["server_error"] * 24
     assert all(
-        o.status_code == 503 and o.retryable  # type: ignore[union-attr]
+        o.status_code == 503 and o.retryable  # pyright: ignore[reportAttributeAccessIssue]
         for o in outcomes[8:]
     )
 
@@ -388,6 +385,7 @@ def test_one_invocation_event_per_concurrent_call(mode, stubs):
     adapter.bind_event_bus(bus)
     call_ids = list(range(24))
     within(10, lambda: _call_all(adapter, mode, call_ids, bus=bus))
+    # Every call, a stream or a whole call, is accounted by its invocation.
     assert sorted(e.request_digest for e in invocations) == sorted(
         request_digest(_request(i)) for i in call_ids
     )

@@ -1,28 +1,31 @@
+# tests/modules/planning/test_stored_turn_usage.py
 """The turn a planner stores in memory carries the usage of the call that produced it."""
 
 import asyncio
 import dataclasses
 import json
-from typing import Any, AsyncIterator, Iterator, List
+from typing import Any
 
 import pytest
 
-from fairlib.core import streaming
-from fairlib.core.errors import BudgetExceededError
+from fairlib.core.budget import cost_budget_scope
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ModelStreamEndEvent, StreamSource
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
+from fairlib.core.events import ModelInvocationEvent, ModelStreamEndEvent, StreamSource
+from fairlib.core.message import (
+    DoneReason,
+    FinalAnswer,
+    Message,
+    ThinkingBlock,
+    ToolCallBatch,
+    Usage,
 )
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.message import DoneReason, FinalAnswer, Message, ToolCallBatch, Usage
-from fairlib.core.model_invocation import StreamBudgetHold
+from fairlib.core.model_events import ModelRequest
 from fairlib.core.streaming import StreamResult, consume_model_stream
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 _USAGE = Usage(
     prompt_tokens=11,
@@ -33,47 +36,14 @@ _USAGE = Usage(
 )
 
 
-class _ReplyModel(AbstractChatModel):
-    """Returns a fixed reply carrying usage; streams it in two chunks, usage on the last."""
-
-    def __init__(self, text: str, streams: bool = False) -> None:
-        self.text = text
-        self.streams = streams
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message(role="assistant", content=self.text, usage=_USAGE)
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages)
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        if not self.streams:
-            raise NotImplementedError
-        half = len(self.text) // 2
-        yield Message(role="assistant", content=self.text[:half])
-        yield Message(role="assistant", content=self.text[half:], usage=_USAGE)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
+def _model_with_usage(text: str) -> ChatModel:
+    """Every reply carries _USAGE, the usage these tests check is stored."""
+    return ChatModel(
+        FakeAdapter(
+            Message.assistant(text, usage=_USAGE),
+            capabilities=fake_capabilities(streaming=False),
         )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="fake", model_name="fake", provider="fake", adapter_kwargs={}
-        )
+    )
 
 
 _JSON_FINAL = json.dumps(
@@ -104,12 +74,19 @@ _MULTI_FINAL = json.dumps(
 )
 def test_aplan_attaches_usage_and_the_stored_turn_carries_it(settings, reply):
     planner = ReActPlanner(
-        llm=_ReplyModel(reply), tool_registry=ToolRegistry(), **settings
+        llm=_model_with_usage(reply), tool_registry=ToolRegistry(), **settings
     )
-    step = asyncio.run(planner.aplan([], "question"))
+    step = asyncio.run(
+        planner.aplan(
+            [Message.user("question")],
+            Message.user("question"),
+            step=0,
+            generation_options={},
+        )
+    )
     assert isinstance(step, FinalAnswer)
     assert step.usage == _USAGE
-    stored = planner.format_turn_for_memory(step)
+    stored = planner.render_step(step)
     assert stored.role == "assistant"
     assert stored.usage == _USAGE
     # The round trip through the session shape keeps the record.
@@ -117,34 +94,60 @@ def test_aplan_attaches_usage_and_the_stored_turn_carries_it(settings, reply):
 
 
 def test_a_framework_built_step_stores_no_usage():
-    planner = ReActPlanner(llm=_ReplyModel(_JSON_FINAL), tool_registry=ToolRegistry())
-    assert planner.format_turn_for_memory(FinalAnswer(text="x")).usage is None
+    planner = ReActPlanner(
+        llm=_model_with_usage(_JSON_FINAL), tool_registry=ToolRegistry()
+    )
+    assert planner.render_step(FinalAnswer(text="x")).usage is None
+
+
+def test_a_text_planner_reads_no_thinking_and_sends_none_back():
+    """ReActPlanner's steps hold no thinking, and a step holding some renders without it."""
+    planner = ReActPlanner(
+        llm=_model_with_usage(_JSON_FINAL), tool_registry=ToolRegistry()
+    )
+    step = asyncio.run(
+        planner.aplan([Message.user("q")], None, step=0, generation_options={})
+    )
+    assert step.thinking == ()
+    thought = FinalAnswer(text="x", thinking=(ThinkingBlock("why", token="t"),))
+    assert planner.render_step(thought) == planner.render_step(FinalAnswer(text="x"))
 
 
 def test_the_streaming_branch_carries_usage_from_the_final_chunk():
     planner = ReActPlanner(
-        llm=_ReplyModel(_JSON_FINAL, streams=True), tool_registry=ToolRegistry()
+        llm=_model_with_usage(_JSON_FINAL), tool_registry=ToolRegistry()
     )
     planner._stream = True
-    step = asyncio.run(planner.aplan([], "question"))
+    step = asyncio.run(
+        planner.aplan(
+            [Message.user("question")],
+            Message.user("question"),
+            step=0,
+            generation_options={},
+        )
+    )
     assert step.usage == _USAGE
 
 
-def test_consume_model_stream_returns_text_and_usage_and_ends_with_usage():
+def test_consume_model_stream_returns_text_and_usage_and_records_the_usage():
     bus = AgentEventBus()
     ends = []
+    records = []
     bus.subscribe(ModelStreamEndEvent, ends.append)
+    bus.subscribe(ModelInvocationEvent, records.append)
+    model = _model_with_usage("hello world")
+    model.bind_event_bus(bus)
     result = asyncio.run(
         consume_model_stream(
-            _ReplyModel("hello world", streams=True),
-            [Message(role="user", content="hi")],
+            model,
+            [Message.user("hi")],
             events=bus,
             source=StreamSource.PLANNER,
         )
     )
     assert result == StreamResult("hello world", _USAGE)
     assert len(ends) == 1
-    assert ends[0].usage == _USAGE
+    assert [record.usage for record in records] == [_USAGE]
 
 
 def test_consume_model_stream_settles_bound_cost_budget():
@@ -153,41 +156,24 @@ def test_consume_model_stream_settles_bound_cost_budget():
 
     budget = CostBudget(
         session_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+        pricing=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
         estimated_completion_tokens=0,
     )
-    llm = _ReplyModel("hello world", streams=True)
-    llm.bind_cost_budget(budget)
-    result = asyncio.run(
-        consume_model_stream(
-            llm,
-            [Message(role="user", content="hi")],
-            events=None,
-            source=StreamSource.PLANNER,
+    llm = _model_with_usage("hello world")
+    with cost_budget_scope(budget):
+        result = asyncio.run(
+            consume_model_stream(
+                llm,
+                [Message.user("hi")],
+                events=None,
+                source=StreamSource.PLANNER,
+            )
         )
-    )
-    assert result.text == "hello world"
-    assert result.usage == _USAGE
-    # 11 prompt + 3 completion at 0.01 each = 0.14; reserved hold must be cleared.
-    assert budget.session_spent_usd == pytest.approx(0.14)
-    assert budget.reserved_usd == pytest.approx(0.0)
-
-
-def test_a_simulated_stream_carries_the_replayed_reply_usage():
-    bus = AgentEventBus()
-    ends = []
-    bus.subscribe(ModelStreamEndEvent, ends.append)
-    result = asyncio.run(
-        consume_model_stream(
-            _ReplyModel("hello"),
-            [Message(role="user", content="hi")],
-            events=bus,
-            source=StreamSource.PLANNER,
-        )
-    )
-    assert result.usage == _USAGE
-    assert ends[0].simulated is True
-    assert ends[0].usage == _USAGE
+        assert result.text == "hello world"
+        assert result.usage == _USAGE
+        # 11 prompt + 3 completion at 0.01 each = 0.14; reserved hold must be cleared.
+        assert budget.session_spent_usd == pytest.approx(0.14)
+        assert budget.reserved_usd == pytest.approx(0.0)
 
 
 def test_tool_call_batch_carries_usage_too():
@@ -209,115 +195,85 @@ class _RaisingUsage(Message):
         raise ValueError("hostile usage read")
 
     @usage.setter
-    def usage(self, value: object) -> None:
+    def usage(self, value: object) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
         pass
 
 
-class _HostileUsageModel(_ReplyModel):
-    """Replies and streams with a usage attribute the framework cannot trust."""
-
-    def __init__(self, text: str, reply: Message, streams: bool = False) -> None:
-        super().__init__(text, streams=streams)
-        self.reply = reply
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.reply
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield Message(role="assistant", content=self.text[:2])
-        yield _RaisingUsage(role="assistant", content=self.text[2:])
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        Message(role="assistant", content=_JSON_FINAL, usage="not-a-usage"),
-        _RaisingUsage(role="assistant", content=_JSON_FINAL),
-    ],
-    ids=["non-usage-value", "raising-usage-read"],
-)
-def test_the_stored_turn_never_carries_a_usage_the_reply_cannot_vouch_for(reply):
+def test_the_stored_turn_never_carries_a_usage_the_reply_cannot_vouch_for():
+    reply = Message.assistant(_JSON_FINAL, usage="not-a-usage")  # pyright: ignore[reportArgumentType]
     planner = ReActPlanner(
-        llm=_HostileUsageModel(_JSON_FINAL, reply), tool_registry=ToolRegistry()
+        llm=ChatModel(
+            FakeAdapter(reply, capabilities=fake_capabilities(streaming=False))
+        ),
+        tool_registry=ToolRegistry(),
     )
-    step = asyncio.run(planner.aplan([], "question"))
+    step = asyncio.run(
+        planner.aplan(
+            [Message.user("question")],
+            Message.user("question"),
+            step=0,
+            generation_options={},
+        )
+    )
     assert isinstance(step, FinalAnswer)
     assert step.usage is None
-    stored = planner.format_turn_for_memory(step)
+    stored = planner.render_step(step)
     assert stored.usage is None
     assert Message.from_dict(stored.to_dict()).usage is None
 
 
-def test_a_stream_chunk_whose_usage_read_raises_keeps_the_text_and_drops_the_usage():
-    bus = AgentEventBus()
-    ends = []
-    bus.subscribe(ModelStreamEndEvent, ends.append)
-    model = _HostileUsageModel(
-        "hello", _RaisingUsage(role="assistant", content="hello"), streams=True
+def test_a_reply_whose_usage_read_raises_is_a_typed_failure():
+    planner = ReActPlanner(
+        llm=ChatModel(
+            FakeAdapter(
+                _RaisingUsage.assistant(_JSON_FINAL),
+                capabilities=fake_capabilities(streaming=False),
+            )
+        ),
+        tool_registry=ToolRegistry(),
     )
+    with pytest.raises(DegradedResponse):
+        asyncio.run(
+            planner.aplan(
+                [Message.user("question")],
+                Message.user("question"),
+                step=0,
+                generation_options={},
+            )
+        )
+
+
+def test_a_stream_chunk_with_a_usage_it_cannot_vouch_for_keeps_the_text_only():
+    bus = AgentEventBus()
+    records = []
+    bus.subscribe(ModelInvocationEvent, records.append)
+    model = ChatModel(
+        FakeAdapter(
+            Message.assistant("hello", usage="not-a-usage"),  # pyright: ignore[reportArgumentType]
+            capabilities=fake_capabilities(streaming=False),
+        )
+    )
+    model.bind_event_bus(bus)
     result = asyncio.run(
         consume_model_stream(
             model,
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=bus,
             source=StreamSource.PLANNER,
         )
     )
     assert result == StreamResult("hello", None)
-    assert ends[0].usage is None
+    assert [record.usage for record in records] == [None]
 
 
-def test_a_simulated_stream_whose_reply_usage_read_raises_replays_the_text():
-    model = _HostileUsageModel(
-        "hello", _RaisingUsage(role="assistant", content="hello")
-    )
-    result = asyncio.run(
-        consume_model_stream(
-            model,
-            [Message(role="user", content="hi")],
-            events=AgentEventBus(),
-            source=StreamSource.PLANNER,
-        )
-    )
-    assert result == StreamResult("hello", None)
+def _delegating_stream_model(inner: ChatModel, inner_budget: Any) -> ChatModel:
+    """Streams by delegating to another model, charged to a budget of its own."""
 
+    async def answer(request: ModelRequest) -> Message:
+        with cost_budget_scope(inner_budget):
+            return await inner.ainvoke(list(request.messages))
 
-class _OneShotStreamModel(_ReplyModel):
-    """Builds astream on its own one-shot call, each call wrapped in a ModelInvocation."""
-
-    def __init__(self, text: str, calls: int = 1) -> None:
-        super().__init__(text)
-        self.calls = calls
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        with self._invocation(messages) as call:
-            return call.completed(
-                Message(role="assistant", content=self.text, usage=_USAGE)
-            )
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return await asyncio.to_thread(self.invoke, messages)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        for _ in range(self.calls):
-            yield await self.ainvoke(messages)
-
-
-class _DelegatingStreamModel(_ReplyModel):
-    """Streams by delegating to another model that carries a budget of its own."""
-
-    def __init__(self, inner: AbstractChatModel) -> None:
-        super().__init__("")
-        self.inner = inner
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield await self.inner.ainvoke(messages)
+    return ChatModel(FakeAdapter(answer))
 
 
 def _stream_budget(ceiling: float = 10.0):
@@ -325,212 +281,79 @@ def _stream_budget(ceiling: float = 10.0):
 
     return CostBudget(
         session_usd_ceiling=ceiling,
-        rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
+        pricing=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.01),
         estimated_completion_tokens=0,
     )
 
 
-def _consume(llm: AbstractChatModel) -> StreamResult:
+def _consume(llm: ChatModel) -> StreamResult:
     return asyncio.run(
         consume_model_stream(
             llm,
-            [Message(role="user", content="hi")],
+            [Message.user("hi")],
             events=None,
             source=StreamSource.PLANNER,
         )
     )
 
 
-def test_a_stream_built_on_its_own_one_shot_call_is_charged_once():
-    budget = _stream_budget()
-    llm = _OneShotStreamModel("hello world")
-    llm.bind_cost_budget(budget)
-    result = _consume(llm)
-    assert result == StreamResult("hello world", _USAGE)
-    # 11 prompt + 3 completion at 0.01 each, charged by the one-shot call alone.
-    assert budget.session_spent_usd == pytest.approx(0.14)
-    assert budget.reserved_usd == pytest.approx(0.0)
-
-
-def test_a_stream_of_several_one_shot_calls_is_charged_once_per_call():
-    budget = _stream_budget()
-    llm = _OneShotStreamModel("ab", calls=2)
-    llm.bind_cost_budget(budget)
-    assert _consume(llm).text == "abab"
-    assert budget.session_spent_usd == pytest.approx(0.28)
-    assert budget.reserved_usd == pytest.approx(0.0)
-
-
-def test_an_invocation_on_another_budget_leaves_the_stream_hold_to_the_stream():
+def test_a_call_inside_a_stream_on_another_budget_charges_that_budget_alone():
     outer_budget = _stream_budget()
     inner_budget = _stream_budget()
-    inner = _OneShotStreamModel("hello")
-    inner.bind_cost_budget(inner_budget)
-    outer = _DelegatingStreamModel(inner)
-    outer.bind_cost_budget(outer_budget)
-    assert _consume(outer).usage == _USAGE
+    outer = _delegating_stream_model(_model_with_usage("hello"), inner_budget)
+    with cost_budget_scope(outer_budget):
+        assert _consume(outer).usage == _USAGE
     assert outer_budget.session_spent_usd == pytest.approx(0.14)
     assert inner_budget.session_spent_usd == pytest.approx(0.14)
     assert outer_budget.reserved_usd == pytest.approx(0.0)
     assert inner_budget.reserved_usd == pytest.approx(0.0)
 
 
-def test_a_claimed_stream_never_holds_two_reservations_for_one_call():
-    messages = [Message(role="user", content="word " * 80)]
-    llm = _OneShotStreamModel("hello")
-    one_reservation = _stream_budget().estimate_call_usd(llm, messages)
-    assert one_reservation > 0.0
-    # Room for one reservation but not two: the call adopts the stream's
-    # reservation, so a second one is never held for the same request.
-    budget = _stream_budget(ceiling=one_reservation * 1.5)
-    llm.bind_cost_budget(budget)
-    result = asyncio.run(
-        consume_model_stream(llm, messages, events=None, source=StreamSource.PLANNER)
-    )
-    assert result.text == "hello"
+def test_an_adapter_driving_its_own_model_under_one_budget_is_two_calls_and_two_charges():
+    budget = _stream_budget()
+    reserves: list[float] = []
+    charges: list[float] = []
+    real_reserve = budget.reserve_before_model
+    real_consume = budget.consume_reservation
+
+    async def reserve(*args: Any, **kwargs: Any) -> float:
+        reserves.append(await real_reserve(*args, **kwargs))
+        return reserves[-1]
+
+    async def consume(reserved_usd: float, usage: Any) -> None:
+        charges.append(reserved_usd)
+        await real_consume(reserved_usd, usage)
+
+    budget.reserve_before_model = reserve
+    budget.consume_reservation = consume
+    outer = _delegating_stream_model(_model_with_usage("hello"), None)
+    with cost_budget_scope(budget):
+        assert _consume(outer).usage == _USAGE
+    assert len(reserves) == 2
+    assert len(charges) == 2
+    assert budget.session_spent_usd == pytest.approx(0.28)
     assert budget.reserved_usd == pytest.approx(0.0)
 
 
 _SIDE_USAGE = dataclasses.replace(_USAGE, prompt_tokens=1, completion_tokens=0)
 
 
-class _SideRequestStreamModel(_ReplyModel):
-    """Accounts for a side request of its own, then streams the real reply natively."""
+def _side_request_stream_model(text: str) -> ChatModel:
+    """Makes a side request of its own, then streams the real reply natively."""
+    side = ChatModel(FakeAdapter(Message.assistant("", usage=_SIDE_USAGE)))
 
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        side = [Message(role="user", content="side")]
-        with self._invocation(side) as call:
-            call.completed(Message(role="assistant", content="", usage=_SIDE_USAGE))
-        half = len(self.text) // 2
-        yield Message(role="assistant", content=self.text[:half])
-        yield Message(role="assistant", content=self.text[half:], usage=_USAGE)
+    async def answer(request: ModelRequest) -> Message:
+        await side.ainvoke([Message.user("side")])
+        return Message.assistant(text, usage=_USAGE)
+
+    return ChatModel(FakeAdapter(answer))
 
 
 def test_an_invocation_for_a_side_request_leaves_the_streamed_call_charged():
     budget = _stream_budget()
-    llm = _SideRequestStreamModel("hello world")
-    llm.bind_cost_budget(budget)
-    assert _consume(llm) == StreamResult("hello world", _USAGE)
-    # 0.14 for the streamed call plus 0.01 for the side request.
-    assert budget.session_spent_usd == pytest.approx(0.15)
-    assert budget.reserved_usd == pytest.approx(0.0)
-
-
-class _SpendingOneShotStreamModel(_OneShotStreamModel):
-    """A stream on its own one-shot call, with an unrelated call landing in the window.
-
-    The spend lands after the stream reserved and before the one-shot call
-    inside it accounts for itself, which is the window a concurrent caller
-    on a shared budget occupies.
-    """
-
-    def __init__(self, text: str, spend: float) -> None:
-        super().__init__(text)
-        self.spend = spend
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        budget = self.cost_budget
-        if budget is not None:
-            budget.settle_usd(self.spend)
-        return await asyncio.to_thread(self.invoke, messages)
-
-
-class _NoStreamSpendingModel(_SpendingOneShotStreamModel):
-    """Has no streaming path, so consume_model_stream replays it through ainvoke."""
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        raise NotImplementedError
-        yield  # pragma: no cover - the raise is the streaming contract
-
-
-def _zero_priced_budget(ceiling: float):
-    """Prices a short prompt at zero while the ceiling is real."""
-    from fairlib.core.budget import CostBudget, CostRates
-
-    return CostBudget(
-        session_usd_ceiling=ceiling,
-        rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.0),
-        estimated_completion_tokens=0,
-    )
-
-
-def test_a_zero_priced_stream_reservation_is_adopted_like_any_other():
-    budget = _zero_priced_budget(ceiling=2.0)
-    llm = _SpendingOneShotStreamModel("hello", spend=5.0)
-    llm.bind_cost_budget(budget)
-    messages = [Message(role="user", content="hi")]
-    assert budget.estimate_call_usd(llm, messages) == pytest.approx(0.0)
-    # The stream gated this request at its own reserve. What the estimate
-    # priced at does not decide who owns the reservation, so the call
-    # inside the stream adopts it and runs, exactly as it would have with a
-    # non-zero estimate.
-    result = asyncio.run(
-        consume_model_stream(llm, messages, events=None, source=StreamSource.PLANNER)
-    )
-    assert result.text == "hello"
-    assert budget.reserved_usd == pytest.approx(0.0)
-
-
-def test_a_replayed_stream_is_gated_even_when_the_stream_priced_at_zero():
-    budget = _zero_priced_budget(ceiling=2.0)
-    llm = _NoStreamSpendingModel("hello", spend=5.0)
-    llm.bind_cost_budget(budget)
-    messages = [Message(role="user", content="hi")]
-    assert budget.estimate_call_usd(llm, messages) == pytest.approx(0.0)
-    # The stream took its reservation back before replaying through ainvoke,
-    # so the replay reserves for itself and meets the ceiling the spend in
-    # the window crossed.
-    with pytest.raises(BudgetExceededError):
-        asyncio.run(
-            consume_model_stream(
-                llm, messages, events=None, source=StreamSource.PLANNER
-            )
-        )
-    assert budget.reserved_usd == pytest.approx(0.0)
-
-
-class _ClaimInTheWindowHold(StreamBudgetHold):
-    """Claims the hold for an invocation as the stream reaches its take.
-
-    A call running in another thread can claim between the stream reading
-    who owns the reservation and the stream taking it, so the claim lands
-    in that window here and settles the call the way a real invocation
-    inside the stream does.
-    """
-
-    built: List["_ClaimInTheWindowHold"] = []
-
-    def __init__(self, budget: Any, amount: float, digest: str) -> None:
-        super().__init__(budget, amount, digest)
-        self._claimant_budget = budget
-        self._claimant_digest = digest
-        _ClaimInTheWindowHold.built.append(self)
-
-    def take(self) -> float:
-        adopted = self.claim(self._claimant_budget, self._claimant_digest)
-        if adopted is not None and self._claimant_budget is not None:
-            self._claimant_budget.consume_reservation(adopted, _USAGE)
-        return super().take()
-
-
-def test_a_claim_landing_as_the_stream_takes_its_hold_charges_the_call_once(
-    monkeypatch,
-):
-    budget = _stream_budget()
-    llm = _ReplyModel("hello world", streams=True)
-    llm.bind_cost_budget(budget)
-    monkeypatch.setattr(streaming, "StreamBudgetHold", _ClaimInTheWindowHold)
-    _ClaimInTheWindowHold.built.clear()
-    assert _consume(llm) == StreamResult("hello world", _USAGE)
-    # The stream built the claiming hold, so the charge below is the
-    # outcome of a claim landing in the window and not of a test that
-    # quietly stopped reaching the construction site.
-    assert _ClaimInTheWindowHold.built
-    # The claimant settled the call, so the stream settles nothing further:
-    # one provider call, one charge, whenever the claim lands.
-    assert budget.session_spent_usd == pytest.approx(0.14)
-    assert budget.reserved_usd == pytest.approx(0.0)
+    llm = _side_request_stream_model("hello world")
+    with cost_budget_scope(budget):
+        assert _consume(llm) == StreamResult("hello world", _USAGE)
+        # 0.14 for the streamed call plus 0.01 for the side request.
+        assert budget.session_spent_usd == pytest.approx(0.15)
+        assert budget.reserved_usd == pytest.approx(0.0)

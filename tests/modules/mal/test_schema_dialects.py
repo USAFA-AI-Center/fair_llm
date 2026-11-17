@@ -1,6 +1,8 @@
+# tests/modules/mal/test_schema_dialects.py
 """The provider schema dialects: one keyword rule, the structural limits, and OpenAI's null removal."""
 
 import json
+from typing import Any, Dict
 
 import pytest
 
@@ -26,6 +28,13 @@ def _closed(properties, required=None):
         "required": list(properties) if required is None else required,
         "additionalProperties": False,
     }
+
+
+def _refusal(schema, dialect) -> str:
+    """The reason the dialect gives for a schema it cannot express."""
+    reason = schema_refusal(schema, dialect)
+    assert reason is not None
+    return reason
 
 
 @pytest.mark.parametrize("dialect", _DIALECTS)
@@ -66,10 +75,10 @@ def test_value_constraints_and_annotations_are_left_out_never_refused(dialect):
 
 @pytest.mark.parametrize("dialect", _DIALECTS)
 def test_an_unknown_keyword_is_refused_naming_it_and_where(dialect):
-    schema = _closed({"a": {"type": "string", "x-note": "v"}})
-    reason = schema_refusal(schema, dialect)
+    schema = _closed({"a": {"type": "string", "contains": "v"}})
+    reason = _refusal(schema, dialect)
     assert reason == (
-        f"the {dialect} schema dialect cannot express the keyword 'x-note' at "
+        f"the {dialect} schema dialect cannot express the keyword 'contains' at "
         "'#/properties/a'"
     )
     assert "v'" not in reason.split("at")[-1]
@@ -84,6 +93,7 @@ def test_an_open_object_is_refused_where_every_object_is_closed(dialect, refused
     reason = schema_refusal(bag, dialect)
     assert (reason is not None) is refused
     if refused:
+        assert reason is not None
         assert "an open object" in reason and "'#/properties/bag'" in reason
 
 
@@ -98,7 +108,7 @@ def test_a_map_is_an_open_object_where_every_object_is_closed(dialect):
             }
         }
     )
-    assert "an open object" in schema_refusal(schema, dialect)
+    assert "an open object" in _refusal(schema, dialect)
 
 
 @pytest.mark.parametrize("dialect", [GEMINI, GRAMMAR])
@@ -119,6 +129,17 @@ def test_a_pattern_keyed_map_keeps_its_values_and_drops_its_key_pattern(dialect)
     }
 
 
+@pytest.mark.parametrize("dialect", _DIALECTS)
+def test_an_x_key_is_an_annotation_left_out_at_every_level(dialect):
+    schema = {
+        **_closed({"a": {"$ref": "#/$defs/A", "x-ui": "p"}}),
+        "x-ui": "root",
+        "$defs": {"A": {"type": "string", "x-ui": "def"}},
+    }
+    assert schema_refusal(schema, dialect) is None
+    assert "x-ui" not in json.dumps(prepared_schema(schema, dialect).schema)
+
+
 @pytest.mark.parametrize(
     ("dialect", "refused"),
     [(OPENAI_STRICT, False), (ANTHROPIC, True), (GEMINI, False), (GRAMMAR, False)],
@@ -134,13 +155,14 @@ def test_recursion_is_refused_on_anthropic_only(dialect, refused):
     reason = schema_refusal(schema, dialect)
     assert (reason is not None) is refused
     if refused:
+        assert reason is not None
         assert "a recursive schema" in reason
 
 
 @pytest.mark.parametrize("dialect", _DIALECTS)
 def test_a_reference_outside_defs_is_refused(dialect):
     schema = _closed({"a": {"$ref": "https://example.com/schema"}})
-    assert "a $ref outside #/$defs" in schema_refusal(schema, dialect)
+    assert "a $ref outside #/$defs" in _refusal(schema, dialect)
 
 
 @pytest.mark.parametrize(
@@ -256,7 +278,7 @@ def test_openai_strict_refuses_a_nullable_field_with_another_default():
         {"n": {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": 5}},
         required=[],
     )
-    reason = schema_refusal(schema, OPENAI_STRICT)
+    reason = _refusal(schema, OPENAI_STRICT)
     assert "admits null and has a default other than null" in reason
     for dialect in (ANTHROPIC, GEMINI, GRAMMAR):
         assert schema_refusal(schema, dialect) is None
@@ -264,7 +286,7 @@ def test_openai_strict_refuses_a_nullable_field_with_another_default():
 
 @pytest.mark.parametrize("dialect", [OPENAI_STRICT, ANTHROPIC])
 def test_a_schema_with_no_type_is_refused_where_every_schema_is_typed(dialect):
-    assert "a schema with no type" in schema_refusal(_closed({"a": {}}), dialect)
+    assert "a schema with no type" in _refusal(_closed({"a": {}}), dialect)
 
 
 def test_an_unknown_dialect_is_a_configuration_error():
@@ -279,7 +301,7 @@ def test_a_refused_schema_cannot_be_prepared():
 
 @pytest.mark.parametrize("value", [[], "x", None])
 def test_a_schema_that_is_not_a_dict_is_refused(value):
-    assert "must be a dict" in schema_refusal(value, GRAMMAR)
+    assert "must be a dict" in _refusal(value, GRAMMAR)
 
 
 def _diamond_chain(length, *, optional):
@@ -361,7 +383,7 @@ def test_property_order_does_not_change_the_nulls_added_to_a_reference_cycle():
     for order in (("A", "B"), ("B", "A")):
         defs, properties = _two_node_cycle(order)
         properties["b"] = {**properties["b"], "default": "x"}
-        reason = schema_refusal(
+        reason = _refusal(
             {**_closed(properties, required=[]), "$defs": defs}, OPENAI_STRICT
         )
         assert "admits null and has a default other than null" in reason
@@ -371,7 +393,7 @@ def test_the_reading_refuses_past_its_step_cap(monkeypatch):
     from fairlib.modules.mal import schema_dialects
 
     monkeypatch.setattr(schema_dialects, "_MAX_VISITS", 5)
-    reason = schema_refusal(_diamond_chain(10, optional=True), OPENAI_STRICT)
+    reason = _refusal(_diamond_chain(10, optional=True), OPENAI_STRICT)
     assert "a schema whose reading takes more than 5 steps" in reason
 
 
@@ -456,7 +478,9 @@ def _json_size(value) -> int:
 
 def _alias_fan(chain, fan, *, cyclic=False, spread=False):
     """A chain of chain alias definitions, and a union of fan members naming it."""
-    defs = {f"R{i}": {"$ref": f"#/$defs/R{i + 1}"} for i in range(chain)}
+    defs: Dict[str, Dict[str, Any]] = {
+        f"R{i}": {"$ref": f"#/$defs/R{i + 1}"} for i in range(chain)
+    }
     defs[f"R{chain}"] = {"$ref": "#/$defs/R0"} if cyclic else {"type": "string"}
     defs["U"] = {
         "anyOf": [
@@ -517,7 +541,7 @@ def test_the_null_removal_runs_in_steps_linear_in_the_schema_and_reply(schema):
 
 
 def test_a_cycle_of_references_that_names_no_schema_is_refused():
-    reason = schema_refusal(_alias_fan(3, 2, cyclic=True), GEMINI)
+    reason = _refusal(_alias_fan(3, 2, cyclic=True), GEMINI)
     assert "a $ref cycle that names no schema" in reason
 
 
@@ -563,7 +587,7 @@ def test_a_refusal_quotes_the_same_head_of_a_long_pointer():
     for _ in range(3):
         schema_leaf = schema_leaf["properties"]["n" * 500]
     schema_leaf["properties"]["f0"] = {"not": {}}
-    reason = schema_refusal(schema, GRAMMAR)
+    reason = _refusal(schema, GRAMMAR)
     quoted = "'#/properties/" + "n" * 104 + "...'"
     assert reason.endswith(f"the keyword 'not' at {quoted}")
 
@@ -571,7 +595,7 @@ def test_a_refusal_quotes_the_same_head_of_a_long_pointer():
 @pytest.mark.parametrize("dialect", _DIALECTS)
 def test_a_property_name_that_is_not_text_is_refused(dialect):
     schema = {"type": "object", "properties": {1: {"type": "string"}}}
-    assert "a name that is not text" in schema_refusal(schema, dialect)
+    assert "a name that is not text" in _refusal(schema, dialect)
 
 
 def test_a_removed_null_names_its_path_cut_past_the_bound():

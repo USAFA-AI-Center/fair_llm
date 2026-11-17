@@ -1,3 +1,4 @@
+# tests/core/torn_writes.py
 """A crash in the middle of a file write, for the persistence tests.
 
 Inside torn_writes(), every file opened for writing writes the first half of
@@ -11,7 +12,7 @@ from __future__ import annotations
 import errno
 import io
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Generator
 from unittest import mock
 
 _REAL_OPEN = io.open
@@ -45,7 +46,7 @@ def _torn_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
 
 
 @contextmanager
-def torn_writes() -> Iterator[None]:
+def torn_writes() -> Generator[None, None, None]:
     """Make every write inside the block stop halfway with an OSError."""
     with mock.patch.object(io, "open", _torn_open):
         yield

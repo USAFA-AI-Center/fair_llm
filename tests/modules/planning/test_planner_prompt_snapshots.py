@@ -1,3 +1,4 @@
+# tests/modules/planning/test_planner_prompt_snapshots.py
 """Byte-exact prompt snapshots for the three ReActPlanner configurations.
 
 fairlib ships no prompt content, so what these snapshots pin IS the
@@ -20,17 +21,23 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import (
+    Message,
+    Provenance,
+    observation_text,
+)
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
-from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 SNAPSHOT_DIR = Path(__file__).parent / "snapshots"
 WRITE_MODE = os.environ.get("PLANNER_SNAPSHOT_WRITE") == "1"
@@ -48,7 +55,9 @@ class _PairTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _PairInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _PairInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"{tool_input.a}|{tool_input.b}")
 
 
@@ -59,7 +68,9 @@ class _EchoTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.MUTATING
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.input)
 
 
@@ -74,7 +85,9 @@ class _ClockTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: _ClosedInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _ClosedInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="noon")
 
 
@@ -89,7 +102,9 @@ class _NoteTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.MUTATING
 
-    async def acall(self, tool_input: _OpenInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _OpenInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="noted")
 
 
@@ -104,24 +119,24 @@ def _registry() -> ToolRegistry:
 
 def _history() -> list:
     return [
-        Message(role="user", content="What is the capital of France?"),
-        Message(role="assistant", content="Thought: I should look this up."),
-        Message(
-            role="user",
-            content="Observation: [echo_tool] Paris",
-            metadata={OBSERVATION_MARKER_KEY: True},
+        Message.user("What is the capital of France?"),
+        Message.assistant("Thought: I should look this up."),
+        Message.user(
+            observation_text("echo_tool", "Paris"),
+            provenance=Provenance.OBSERVATION,
         ),
     ]
 
 
 USER_INPUT = "Now compare it with the capital of Spain."
+REQUEST = Message.user(USER_INPUT)
 
 
 def _render(messages) -> str:
     parts = []
     for msg in messages:
         parts.append(f"=== {msg.role} ===")
-        parts.append(msg.content)
+        parts.append(msg.text)
     return "\n".join(parts) + "\n"
 
 
@@ -159,14 +174,16 @@ KINDS = list(_SETTINGS)
 
 def _planner(kind: str, **kwargs) -> ReActPlanner:
     return ReActPlanner(
-        llm=None, tool_registry=_registry(), **{**_SETTINGS[kind], **kwargs}
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=_registry(),
+        **{**_SETTINGS[kind], **kwargs},
     )
 
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_planner_prompt_snapshot(kind):
     planner = _planner(kind)
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    messages = planner._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
     _check(kind, _render(messages))
 
 
@@ -197,19 +214,20 @@ def test_planner_prompt_snapshot_with_the_time_line_on(
         }
     ):
         planner = _planner(kind)
-        messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+        messages = planner._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
     _check(f"{kind}_temporal_on", _render(messages))
 
 
 def test_a_batch_prompt_states_batching_rule_once():
-    # The planner states only its per-turn ceiling; the schedule is the
-    # catalog's generated rule, stated once as the first catalog line, and
-    # fairlib contributes no examples - the prompt is contract and catalog.
+    # The planner states its per-turn ceiling and that independent calls share
+    # a turn; the schedule is the catalog's generated rule, stated once as the
+    # first catalog line, and fairlib's only example is the bracket-placeholder
+    # shape of a two-call turn.
     from fairlib.core.prompts import render_scheduling_rule
 
     planner = _planner("json_action_batch")
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    system_prompt = messages[0].content
+    messages = planner._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
+    system_prompt = messages[0].text
     rule = render_scheduling_rule(True)
     assert system_prompt.count(rule) == 1
     assert f"# --- Available Tools ---\n{rule}\n" in system_prompt
@@ -217,9 +235,10 @@ def test_a_batch_prompt_states_batching_rule_once():
     assert "wait for its Observation" not in system_prompt
     assert system_prompt.count("at most 16") == 1
     # Data flow is a fact, not a schedule: stated once, next to the ceiling.
-    fact = "An input can use only results you have already seen in an Observation."
+    fact = "An input can use only results you have already seen in an observation."
     assert system_prompt.count(fact) == 1
     assert f"A turn holds at most 16 actions. {fact}" in system_prompt
+    assert system_prompt.count('"tool_name": "[another tool]"') == 1
     # The catalog's final_answer line says it is the only action of its turn.
     assert (
         system_prompt.count(
@@ -244,8 +263,8 @@ def _assert_no_schedule(system_prompt: str) -> None:
 @pytest.mark.parametrize("kind", ["json_action", "key_value"])
 def test_one_action_catalogs_carry_no_effect_line(kind):
     planner = _planner(kind)
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
-    _assert_no_schedule(messages[0].content)
+    messages = planner._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
+    _assert_no_schedule(messages[0].text)
 
 
 def test_user_builder_merge_snapshot():
@@ -258,15 +277,21 @@ def test_user_builder_merge_snapshot():
     builder.format_instructions.append(
         FormatInstruction("# --- CUSTOM HOUSE RULE ---\nAlways answer in French.")
     )
-    planner = ReActPlanner(llm=None, tool_registry=_registry(), prompt_builder=builder)
-    messages = planner._prepare_and_build_messages(_history(), USER_INPUT)
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=_registry(),
+        prompt_builder=builder,
+    )
+    messages = planner._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
     _check("json_action_user_builder", _render(messages))
 
 
 def _system_prompts():
     for kind in KINDS:
-        messages = _planner(kind)._prepare_and_build_messages(_history(), USER_INPUT)
-        yield kind, messages[0].content
+        messages = _planner(kind)._prepare_and_build_messages(
+            [*_history(), REQUEST], REQUEST
+        )
+        yield kind, messages[0].text
 
 
 def test_every_demonstrated_action_block_carries_the_tool_name_line():
@@ -297,7 +322,6 @@ _BUILDER_HEADERS = {
     "# --- Role and Goal ---",
     "# --- Current Time ---",
     "# --- Available Tools ---",
-    "# --- Available Workers ---",
     "# --- Example Workflows ---",
     "# --- Output Format ---",
 }
@@ -306,9 +330,9 @@ _BUILDER_HEADERS = {
 @pytest.mark.parametrize("kind", KINDS)
 def test_no_planner_header_under_the_builders(kind):
     planner = _planner(kind)
-    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[
-        0
-    ].content
+    system_prompt = planner._prepare_and_build_messages(
+        [*_history(), REQUEST], REQUEST
+    )[0].text
     headers = [line for line in system_prompt.splitlines() if line.startswith("#")]
     assert set(headers) <= _BUILDER_HEADERS, headers
     for marker in ("RESPONSE FORMAT", "JSON RULES", "ABSOLUTE RULE", "MANDATORY"):
@@ -319,18 +343,18 @@ def test_no_planner_header_under_the_builders(kind):
 def test_the_system_prompt_holds_no_backtick(kind):
     # No text in the prompt carries Markdown code formatting.
     planner = _planner(kind)
-    system_prompt = planner._prepare_and_build_messages(_history(), USER_INPUT)[
-        0
-    ].content
+    system_prompt = planner._prepare_and_build_messages(
+        [*_history(), REQUEST], REQUEST
+    )[0].text
     assert "`" not in system_prompt
 
 
 def _constrained_planner(kind: str):
     """A planner whose model declares response_schema and carries any schema."""
-    from tests.modules.planning.scripted_model import SchemaReplyModel
+    from tests.modules.planning.scripted_model import schema_reply_model
 
     planner = _planner(kind)
-    planner.llm = SchemaReplyModel("{}")
+    planner.llm = schema_reply_model("{}")
     return planner
 
 
@@ -351,5 +375,5 @@ def test_a_constrained_call_teaches_the_json_prompt_of_its_count(kind, text_kind
     text = _planner(text_kind)
     assert not text._call_path().constrained
     assert _render(
-        constrained._prepare_and_build_messages(_history(), USER_INPUT)
-    ) == _render(text._prepare_and_build_messages(_history(), USER_INPUT))
+        constrained._prepare_and_build_messages([*_history(), REQUEST], REQUEST)
+    ) == _render(text._prepare_and_build_messages([*_history(), REQUEST], REQUEST))

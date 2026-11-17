@@ -1,34 +1,44 @@
-import asyncio
+# tests/modules/agent/test_action_verifier.py
+import dataclasses
 from typing import List
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import BaseModel
 
-from fairlib.core.errors import ActionVerificationError
+from fairlib.core.errors import ActionVerificationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     ActionVerificationEvent,
-    GuardType,
-    LoopGuardTrippedEvent,
     UnverifiedCompletionEvent,
 )
-from fairlib.core.interfaces.action_verifier import (
-    AbstractActionVerifier,
-    CallableActionVerifier,
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.lifecycle_hooks import (
+    LifecycleHooks,
+    ObservationRewrite,
+    PostToolHookContext,
+)
+from fairlib.core.message import (
+    Action,
+    FinalAnswer,
+    Thought,
+    ToolCallBatch,
+    observation_text,
+)
+from fairlib.core.session_log import SessionLog, TranscriptView
+from fairlib.core.session_records import Commit
+from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
+from fairlib.core.tool_observations import rejected_tool_observation
+from fairlib.core.types import (
+    SideEffect,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
     VerificationContext,
     VerificationResult,
 )
-from fairlib.core.interfaces.executor import ToolCallResult
-from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
-    Action,
-    FinalAnswer,
-    Message,
-    Thought,
-    ToolCallBatch,
-)
-from fairlib.modules.agent.simple_agent import SimpleAgent
+from tests.modules.agent.conftest import observations, plan, recording_bus, turn
+from tests.scripted_tool import ScriptedTool
 
 
 def test_verification_result_factories():
@@ -39,86 +49,36 @@ def test_verification_result_factories():
     assert rejected.feedback == "fix the output"
 
 
-@pytest.mark.asyncio
-async def test_callable_action_verifier_wraps_async_callable():
-    async def rule(ctx: VerificationContext) -> VerificationResult:
-        if any(ch.isdigit() for ch in ctx.observation):
-            return VerificationResult.approve()
-        return VerificationResult.reject("observation must contain a digit")
-
-    verifier = CallableActionVerifier(rule)
-    approved = await verifier.averify(
-        VerificationContext(
-            step=0,
-            tool_name="calc",
-            tool_input={"x": 1},
-            observation="result is 42",
-            succeeded=True,
-        )
-    )
-    rejected = await verifier.averify(
-        VerificationContext(
-            step=0,
-            tool_name="calc",
-            tool_input={"x": 1},
-            observation="no numbers here",
-            succeeded=True,
-        )
-    )
-    assert approved.passed is True
-    assert rejected.passed is False
+def _calc(expr="1+1", **kwargs):
+    return Action(tool_name="calc", tool_input={"expr": expr}, **kwargs)
 
 
-@pytest.fixture
-def agent_components(mock_components):
-    """Delegate to the shared conftest fixtures: the shared
-    executor mock bridges stubbed aexecute calls into the batch contract,
-    which the batch-only loop dispatches every turn through."""
-    return mock_components
+def _read(name):
+    return Action(tool_name=name, tool_input={"input": name})
 
 
-def _build_agent(comps, **kwargs):
-    return SimpleAgent(
-        llm=comps["llm"],
-        planner=comps["planner"],
-        tool_executor=comps["tool_executor"],
-        memory=comps["memory"],
-        **kwargs,
-    )
+def _all_texts(comps):
+    view = TranscriptView(comps["session_log"], comps["planner"])
+    return [message.text for message in view.messages]
 
 
 @pytest.mark.asyncio
-async def test_agent_appends_verification_feedback_on_reject(agent_components):
+async def test_agent_appends_verification_feedback_on_reject(
+    agent_components, build_agent
+):
     async def require_digit(ctx: VerificationContext) -> VerificationResult:
         if any(ch.isdigit() for ch in ctx.observation):
             return VerificationResult.approve()
         return VerificationResult.reject("include a numeric result")
 
-    agent = _build_agent(agent_components, action_verifier=require_digit)
+    agent = build_agent(
+        agent_components,
+        tools=[ScriptedTool("calc", "plain words only")],
+        action_verifier=require_digit,
+    )
     events: List[ActionVerificationEvent] = []
     agent.events.subscribe(ActionVerificationEvent, events.append)
-
-    thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    agent_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(thought=thought, actions=(action,)),
-            FinalAnswer(text="done"),
-        ]
-    )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
-    )
-    agent_components["tool_executor"].aexecute = AsyncMock(
-        return_value="plain words only"
-    )
+    plan(agent_components, turn(_calc()))
 
     result = await agent.arun("compute")
     assert result == "done"
@@ -126,142 +86,84 @@ async def test_agent_appends_verification_feedback_on_reject(agent_components):
     assert events[0].passed is False
     assert "numeric result" in events[0].feedback
 
-    memory_contents = [
-        call.args[0].content
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-    ]
-    assert any("Verification failed:" in content for content in memory_contents)
-    assert any(content.startswith("plain words only") for content in memory_contents)
+    (observation,) = observations(agent_components)
+    assert observation == observation_text(
+        "calc",
+        rejected_tool_observation(
+            "calc", "plain words only", "include a numeric result"
+        ),
+    )
+    assert "Verification failed:" in observation
 
 
 @pytest.mark.asyncio
 async def test_agent_leaves_observation_unchanged_when_verifier_passes(
-    agent_components,
+    agent_components, build_agent
 ):
     async def always_pass(ctx: VerificationContext) -> VerificationResult:
         return VerificationResult.approve()
 
-    agent = _build_agent(agent_components, action_verifier=always_pass)
+    agent = build_agent(
+        agent_components,
+        tools=[ScriptedTool("calc", "result 4")],
+        action_verifier=always_pass,
+    )
     events: List[ActionVerificationEvent] = []
     agent.events.subscribe(ActionVerificationEvent, events.append)
-
-    thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "2+2"})
-    agent_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(thought=thought, actions=(action,)),
-            FinalAnswer(text="done"),
-        ]
-    )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
-    )
-    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 4")
+    plan(agent_components, turn(_calc("2+2")))
 
     await agent.arun("compute")
     assert len(events) == 1
     assert events[0].passed is True
 
-    memory_contents = [
-        call.args[0].content
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-    ]
-    assert "result 4" in memory_contents
-    assert not any("Verification failed:" in content for content in memory_contents)
+    assert observations(agent_components) == [observation_text("calc", "result 4")]
+    assert not any(
+        "Verification failed:" in content for content in _all_texts(agent_components)
+    )
 
 
 @pytest.mark.asyncio
-async def test_agent_batch_verifies_each_succeeded_outcome(agent_components):
+async def test_agent_batch_verifies_each_succeeded_outcome(
+    agent_components, build_agent
+):
     calls = []
 
     async def track_calls(ctx: VerificationContext) -> VerificationResult:
         calls.append(ctx.tool_name)
         return VerificationResult.approve()
 
-    agent_components["tool_executor"].event_bus = None
-    agent = _build_agent(agent_components, action_verifier=track_calls)
-
-    batch = ToolCallBatch(
-        thought=Thought(text="two reads"),
-        actions=(
-            Action(tool_name="read_a", tool_input="x"),
-            Action(tool_name="read_b", tool_input="y"),
-        ),
-    )
-    agent_components["planner"].aplan = AsyncMock(
-        side_effect=[batch, FinalAnswer(text="done")]
-    )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
-    )
-    agent_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[
-            ToolCallResult(
-                tool_name="read_a",
-                observation="value 1",
-                succeeded=True,
-                side_effect=SideEffect.READ_ONLY,
-            ),
-            ToolCallResult(
-                tool_name="read_b",
-                observation="value 2",
-                succeeded=True,
-                side_effect=SideEffect.READ_ONLY,
-            ),
-        ]
-    )
+    tools = [ScriptedTool("read_a", "value 1"), ScriptedTool("read_b", "value 2")]
+    agent = build_agent(agent_components, tools=tools, action_verifier=track_calls)
+    plan(agent_components, turn(_read("read_a"), _read("read_b")))
 
     await agent.arun("go")
     assert calls == ["read_a", "read_b"]
 
 
 @pytest.mark.asyncio
-async def test_action_verifier_error_aborts_run(agent_components):
+async def test_action_verifier_error_aborts_run(agent_components, build_agent):
     async def broken(_ctx: VerificationContext) -> VerificationResult:
         raise RuntimeError("verifier bug")
 
-    bus = AgentEventBus()
-    events: List[ActionVerificationEvent] = []
-    bus.subscribe(ActionVerificationEvent, events.append)
-    agent = _build_agent(agent_components, events=bus, action_verifier=broken)
-    thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "1+1"}, call_id="c1")
-    agent_components["planner"].aplan = AsyncMock(
-        return_value=ToolCallBatch(thought=thought, actions=(action,))
+    bus, events = recording_bus(ActionVerificationEvent)
+    agent = build_agent(
+        agent_components,
+        tools=[ScriptedTool("calc", "result 2")],
+        events=bus,
+        action_verifier=broken,
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+    plan(agent_components, turn(_calc(provider_call_id="c1")))
 
     with pytest.raises(ActionVerificationError) as excinfo:
         await agent.arun("compute")
     assert excinfo.value.tool_name == "calc"
     assert excinfo.value.step == 0
-    assert len(events) == 1
-    assert events[0].passed is False
-    assert events[0].call_id == "c1"
+    assert events == []
 
 
 @pytest.mark.asyncio
 async def test_verifier_cannot_mutate_tool_input_used_by_loop_guard(
-    agent_components,
+    agent_components, build_agent
 ):
     """VerificationContext.tool_input is a deepcopy; in-place mutation is safe."""
     captured = {}
@@ -272,76 +174,65 @@ async def test_verifier_cannot_mutate_tool_input_used_by_loop_guard(
             ctx.tool_input["expr"] = "mutated"
         return VerificationResult.approve()
 
-    agent = _build_agent(agent_components, action_verifier=mutate)
-    thought = Thought(text="compute")
-    original_input = {"expr": "1+1"}
-    action = Action(tool_name="calc", tool_input=original_input)
-    agent_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(thought=thought, actions=(action,)),
-            FinalAnswer(text="done"),
-        ]
+    agent = build_agent(
+        agent_components,
+        tools=[ScriptedTool("calc", "result 2")],
+        action_verifier=mutate,
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
-    )
-    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+    action = _calc()
+    plan(agent_components, turn(action))
 
     await agent.arun("compute")
-    assert original_input == {"expr": "1+1"}
+    assert action.tool_input == {"expr": "1+1"}
     assert captured["tool_input"]["expr"] == "mutated"
 
 
-class _StubActionVerifier(AbstractActionVerifier):
-    async def averify(self, context: VerificationContext) -> VerificationResult:
+class _CountingVerifier:
+    """A stateful verifier: an object whose async __call__ keeps a record."""
+
+    def __init__(self) -> None:
+        self.seen: List[str] = []
+
+    async def __call__(self, ctx: VerificationContext) -> VerificationResult:
+        self.seen.append(ctx.observation)
         return VerificationResult.approve()
 
 
-def test_stub_action_verifier_satisfies_abstract_contract():
-    verifier = _StubActionVerifier()
-    result = asyncio.run(
-        verifier.averify(
-            VerificationContext(
-                step=0,
-                tool_name="demo",
-                tool_input={},
-                observation="ok",
-                succeeded=True,
-            )
-        )
-    )
-    assert isinstance(verifier, AbstractActionVerifier)
-    assert result.passed is True
+@pytest.mark.asyncio
+async def test_a_stateful_verifier_object_is_called_once_per_successful_outcome(
+    agent_components, build_agent
+):
+    """An object with an async __call__ is a verifier as it stands; a failed
+    outcome in the same batch is not verified."""
+    verifier = _CountingVerifier()
+    tools = [
+        ScriptedTool("read_a", "value 1"),
+        ScriptedTool("read_b", ToolInvocationError("boom", tool_name="read_b")),
+        ScriptedTool("read_c", "value 3"),
+    ]
+    agent = build_agent(agent_components, tools=tools, action_verifier=verifier)
+    plan(agent_components, turn(_read("read_a"), _read("read_b"), _read("read_c")))
+
+    assert await agent.arun("go") == "done"
+    assert verifier.seen == ["value 1", "value 3"]
 
 
 @pytest.mark.asyncio
-async def test_persistent_verification_rejection_trips_consecutive_error_guard(
-    agent_components,
+async def test_a_persistent_verification_rejection_counts_every_call_failed(
+    agent_components, build_agent
 ):
-    """Always-rejecting verifier must fold into turn_failed / loop guards."""
+    """A rejected call counts as a failed attempt, so the answer is unverified."""
 
     async def always_reject(_ctx: VerificationContext) -> VerificationResult:
         return VerificationResult.reject("nope")
 
-    bus = AgentEventBus()
-    guard_events: List[LoopGuardTrippedEvent] = []
-    unverified: List[UnverifiedCompletionEvent] = []
-    bus.subscribe(LoopGuardTrippedEvent, guard_events.append)
-    bus.subscribe(UnverifiedCompletionEvent, unverified.append)
+    bus, unverified = recording_bus(UnverifiedCompletionEvent)
 
-    agent = _build_agent(
+    agent = build_agent(
         agent_components,
+        tools=[ScriptedTool("calc", "result 2")],
         events=bus,
         action_verifier=always_reject,
-        consecutive_error_threshold=2,
-        repeat_signature_threshold=0,
         max_steps=5,
     )
     counter = {"n": 0}
@@ -351,180 +242,100 @@ async def test_persistent_verification_rejection_trips_consecutive_error_guard(
         if counter["n"] > 3:
             return FinalAnswer(text="giving up")
         return ToolCallBatch(
-            thought=Thought(text="retry"),
-            actions=(
-                Action(tool_name="calc", tool_input={"expr": f"1+{counter['n']}"}),
-            ),
+            thought=Thought(text="retry"), actions=(_calc(f"1+{counter['n']}"),)
         )
 
     agent_components["planner"].aplan = AsyncMock(side_effect=_plan)
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
-    )
-    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
 
     result = await agent.arun("compute")
     assert result == "giving up"
-    assert any(e.guard_type == GuardType.CONSECUTIVE_ERROR for e in guard_events), (
-        "persistent verification rejection must trip consecutive-error guard"
-    )
     assert len(unverified) == 1
-    assert unverified[0].tool_attempts >= 2
-    assert unverified[0].tool_failures == unverified[0].tool_attempts
+    assert unverified[0].tool_attempts == 3
+    assert unverified[0].tool_failures == 3
+
+
+async def _return_true(_ctx: VerificationContext):
+    return True
+
+
+async def _bad_feedback(_ctx: VerificationContext):
+    return VerificationResult(passed=False, feedback=None)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.asyncio
-async def test_malformed_verifier_return_becomes_action_verification_error(
-    agent_components,
+@pytest.mark.parametrize(
+    "verifier, message",
+    [(_return_true, "VerificationResult"), (_bad_feedback, "non-str feedback")],
+    ids=["malformed-return", "non-str-feedback"],
+)
+async def test_a_malformed_verifier_result_becomes_action_verification_error(
+    agent_components, build_agent, verifier, message
 ):
-    async def return_true(_ctx: VerificationContext):
-        return True
-
-    bus = AgentEventBus()
-    events: List[ActionVerificationEvent] = []
-    bus.subscribe(ActionVerificationEvent, events.append)
-    agent = _build_agent(agent_components, events=bus, action_verifier=return_true)
-    thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    agent_components["planner"].aplan = AsyncMock(
-        return_value=ToolCallBatch(thought=thought, actions=(action,))
+    bus, events = recording_bus(ActionVerificationEvent)
+    agent = build_agent(
+        agent_components,
+        tools=[ScriptedTool("calc", "result 2")],
+        events=bus,
+        action_verifier=verifier,
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+    plan(agent_components, turn(_calc()))
 
     with pytest.raises(ActionVerificationError) as excinfo:
         await agent.arun("compute")
-    assert "VerificationResult" in str(excinfo.value)
-    assert len(events) == 1
-    assert events[0].passed is False
+    assert message in str(excinfo.value)
+    assert events == []
 
 
 @pytest.mark.asyncio
-async def test_non_str_feedback_becomes_action_verification_error(agent_components):
-    async def bad_feedback(_ctx: VerificationContext):
-        return VerificationResult(passed=False, feedback=None)  # type: ignore[arg-type]
+async def test_verification_event_carries_call_id(agent_components, build_agent):
+    """The event carries fairlib's id for the call, never the provider's."""
 
-    bus = AgentEventBus()
-    events: List[ActionVerificationEvent] = []
-    bus.subscribe(ActionVerificationEvent, events.append)
-    agent = _build_agent(agent_components, events=bus, action_verifier=bad_feedback)
-    thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    agent_components["planner"].aplan = AsyncMock(
-        return_value=ToolCallBatch(thought=thought, actions=(action,))
-    )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
-
-    with pytest.raises(ActionVerificationError) as excinfo:
-        await agent.arun("compute")
-    assert "non-str feedback" in str(excinfo.value)
-    assert len(events) == 1
-    assert events[0].passed is False
-
-
-@pytest.mark.asyncio
-async def test_verification_event_carries_call_id(agent_components):
     async def always_pass(_ctx: VerificationContext) -> VerificationResult:
         return VerificationResult.approve()
 
-    agent = _build_agent(agent_components, action_verifier=always_pass)
+    agent = build_agent(
+        agent_components,
+        tools=[ScriptedTool("calc", "result 4")],
+        action_verifier=always_pass,
+    )
     events: List[ActionVerificationEvent] = []
     agent.events.subscribe(ActionVerificationEvent, events.append)
-
-    thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "2+2"}, call_id="call-xyz")
-    agent_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(thought=thought, actions=(action,)),
-            FinalAnswer(text="done"),
-        ]
-    )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
-    )
-    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 4")
+    plan(agent_components, turn(_calc("2+2", provider_call_id="call-xyz")))
 
     await agent.arun("compute")
     assert len(events) == 1
-    assert events[0].call_id == "call-xyz"
+    step_ids = next(
+        r.call_ids
+        for r in agent.session_log.records
+        if isinstance(r, Commit) and r.kind == "step" and r.call_ids
+    )
+    assert events[0].call_id == step_ids[0] != "call-xyz"
     assert events[0].passed is True
 
 
 @pytest.mark.asyncio
-async def test_no_verifier_observation_path_matches_baseline(agent_components):
+async def test_no_verifier_observation_path_matches_baseline(
+    agent_components, build_agent
+):
     """Without a verifier, observation committed to memory is unchanged."""
     observation = "result 42"
-    thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "40+2"})
+    agent_components["tool_registry"].register_tool(ScriptedTool("calc", observation))
+    observed = []
+    bus, events = recording_bus(ActionVerificationEvent)
+    for overrides in ({}, {"action_verifier": None}):
+        agent_components["session_log"] = SessionLog()
+        agent = build_agent(agent_components, events=bus, **overrides)
+        plan(agent_components, turn(_calc("40+2")))
+        await agent.arun("compute")
+        observed.append(observations(agent_components))
 
-    def _wire_planner_and_tool():
-        agent_components["planner"].aplan = AsyncMock(
-            side_effect=[
-                ToolCallBatch(thought=thought, actions=(action,)),
-                FinalAnswer(text="done"),
-            ]
-        )
-        agent_components["planner"].format_turn_for_memory = MagicMock(
-            return_value=Message(role="assistant", content="turn")
-        )
-        agent_components["planner"].format_observation_for_memory = MagicMock(
-            side_effect=lambda tool_name, observation, call_id=None: Message(
-                role="user",
-                content=observation,
-                metadata={OBSERVATION_MARKER_KEY: True},
-            )
-        )
-        agent_components["tool_executor"].aexecute = AsyncMock(return_value=observation)
-        agent_components["memory"].add_message = MagicMock()
-
-    _wire_planner_and_tool()
-    baseline = _build_agent(agent_components)
-    await baseline.arun("compute")
-    baseline_obs = [
-        call.args[0].content
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
-    ]
-
-    _wire_planner_and_tool()
-    events: List[ActionVerificationEvent] = []
-    no_verifier = _build_agent(agent_components, action_verifier=None)
-    no_verifier.events.subscribe(ActionVerificationEvent, events.append)
-    await no_verifier.arun("compute")
-    no_verifier_obs = [
-        call.args[0].content
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
-    ]
-
-    assert baseline_obs == no_verifier_obs == [observation]
+    assert observed == [[observation_text("calc", observation)]] * 2
     assert events == []
 
 
 @pytest.mark.asyncio
 async def test_verification_feedback_truncated_in_observation(
-    agent_components, restore_settings_singleton
+    agent_components, build_agent, restore_settings_singleton
 ):
     """With limits.agent.max_verification_feedback_chars set, observation
     feedback and the event carry the same bounded text."""
@@ -537,43 +348,26 @@ async def test_verification_feedback_truncated_in_observation(
     async def reject_long(_ctx: VerificationContext) -> VerificationResult:
         return VerificationResult.reject(long_feedback)
 
-    agent = _build_agent(agent_components, action_verifier=reject_long)
+    agent = build_agent(
+        agent_components,
+        tools=[ScriptedTool("calc", "result 2")],
+        action_verifier=reject_long,
+    )
     events: List[ActionVerificationEvent] = []
     agent.events.subscribe(ActionVerificationEvent, events.append)
-
-    thought = Thought(text="compute")
-    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    agent_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(thought=thought, actions=(action,)),
-            FinalAnswer(text="done"),
-        ]
-    )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
-    )
-    agent_components["tool_executor"].aexecute = AsyncMock(return_value="result 2")
+    plan(agent_components, turn(_calc()))
 
     await agent.arun("compute")
     assert len(events) == 1
     assert events[0].feedback == truncated
     assert len(events[0].feedback) == 500
 
-    memory_contents = [
-        call.args[0].content
-        for call in agent_components["memory"].add_message.call_args_list
-        if isinstance(call.args[0], Message)
-        and call.args[0].metadata.get(OBSERVATION_MARKER_KEY) is True
+    memory_contents = observations(agent_components)
+    assert memory_contents == [
+        observation_text(
+            "calc", rejected_tool_observation("calc", "result 2", truncated)
+        )
     ]
-    assert len(memory_contents) == 1
-    assert memory_contents[0].endswith(f"Verification failed: {truncated}")
     assert long_feedback not in memory_contents[0]
 
 
@@ -582,9 +376,8 @@ class _HostileReprException(Exception):
         raise RuntimeError("hostile __repr__")
 
 
-class _RaisingHostileVerifier(AbstractActionVerifier):
-    async def averify(self, context: VerificationContext) -> VerificationResult:
-        raise _HostileReprException("payload")
+async def _raise_hostile(_ctx: VerificationContext) -> VerificationResult:
+    raise _HostileReprException("payload")
 
 
 @pytest.mark.asyncio
@@ -595,21 +388,66 @@ async def test_verifier_raising_a_hostile_exception_is_a_typed_error():
     from fairlib.modules.agent.verification import verify_observation
 
     outcome = ToolCallScreeningOutcome(
-        tool_name="t", observation="obs", succeeded=True, tool_input={}
+        tool_name="t",
+        observation="obs",
+        succeeded=True,
+        tool_input={},
+        call_id="c",
+        output=TextResult(result="obs"),
     )
     with pytest.raises(ActionVerificationError) as info:
         await verify_observation(
             events=AgentEventBus(),
-            action_verifier=_RaisingHostileVerifier(),
+            action_verifier=_raise_hostile,
             step=1,
             outcome=outcome,
         )
     assert "_HostileReprException: payload" in str(info.value)
 
 
+class _SpoofedResult:
+    """Claims to be a VerificationResult through a __class__ property."""
+
+    passed = True
+    feedback = ""
+
+    @property
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
+        return VerificationResult
+
+
+async def _return_spoofed(_ctx: VerificationContext) -> VerificationResult:
+    return _SpoofedResult()  # pyright: ignore[reportReturnType]
+
+
+@pytest.mark.asyncio
+async def test_a_result_that_spoofs_its_class_is_a_typed_error():
+    """The result check reads the real type, so an object that claims to be
+    a VerificationResult through __class__ is refused by its real name."""
+    from fairlib.modules.agent.screening import ToolCallScreeningOutcome
+    from fairlib.modules.agent.verification import verify_observation
+
+    outcome = ToolCallScreeningOutcome(
+        tool_name="t",
+        observation="obs",
+        succeeded=True,
+        tool_input={},
+        call_id="c",
+        output=TextResult(result="obs"),
+    )
+    with pytest.raises(ActionVerificationError) as info:
+        await verify_observation(
+            events=AgentEventBus(),
+            action_verifier=_return_spoofed,
+            step=1,
+            outcome=outcome,
+        )
+    assert "returned _SpoofedResult" in str(info.value)
+
+
 @pytest.mark.asyncio
 async def test_a_verification_rejection_is_logged_as_an_observation_not_an_error(
-    agent_components, caplog
+    agent_components, build_agent, caplog
 ):
     """A verifier rejection is an expected, handled outcome: the observation
     is logged at INFO like any other and ActionVerificationEvent carries the
@@ -618,27 +456,12 @@ async def test_a_verification_rejection_is_logged_as_an_observation_not_an_error
     async def require_digit(ctx: VerificationContext) -> VerificationResult:
         return VerificationResult.reject("include a numeric result")
 
-    agent = _build_agent(agent_components, action_verifier=require_digit)
-    action = Action(tool_name="calc", tool_input={"expr": "1+1"})
-    agent_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(thought=Thought(text="compute"), actions=(action,)),
-            FinalAnswer(text="done"),
-        ]
+    agent = build_agent(
+        agent_components,
+        tools=[ScriptedTool("calc", "100% plain words")],
+        action_verifier=require_digit,
     )
-    agent_components["planner"].format_turn_for_memory = MagicMock(
-        return_value=Message(role="assistant", content="turn")
-    )
-    agent_components["planner"].format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=observation,
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
-    )
-    agent_components["tool_executor"].aexecute = AsyncMock(
-        return_value="100% plain words"
-    )
+    plan(agent_components, turn(_calc()))
 
     with caplog.at_level("DEBUG", logger="fairlib.modules.agent.simple_agent"):
         assert await agent.arun("compute") == "done"
@@ -651,3 +474,141 @@ async def test_a_verification_rejection_is_logged_as_an_observation_not_an_error
     assert rejected[0].levelname == "INFO"
     assert "100% plain words" in rejected[0].getMessage()
     assert not [r for r in agent_records if r.levelno >= 30]
+
+
+class _ReportInput(BaseModel):
+    lines: int
+
+
+class _ReportResult(ToolOutput):
+    """A report whose rendering grows with its lines."""
+
+    lines: List[str]
+
+    def render(self) -> str:
+        return "\n".join(self.lines)
+
+
+class _ReportTool(AbstractTool):
+    name = "report"
+    description = "Writes a report of the given number of lines."
+    input_schema = _ReportInput
+    output_schema = _ReportResult
+    side_effect = SideEffect.READ_ONLY
+
+    def __init__(self) -> None:
+        self.returned: List[_ReportResult] = []
+
+    async def acall(
+        self, tool_input: _ReportInput, context: ToolCallContext
+    ) -> ToolOutput:
+        output = _ReportResult(lines=[f"line {i}" for i in range(tool_input.lines)])
+        self.returned.append(output)
+        return output
+
+
+def _report_agent(comps, build_agent, *, max_observation_chars=None, **kwargs):
+    """An agent whose one turn calls the report tool through a real executor."""
+    tool = _ReportTool()
+    comps["tool_executor"] = ToolExecutor(
+        comps["tool_registry"], max_observation_chars=max_observation_chars
+    )
+    plan(comps, turn(Action(tool_name="report", tool_input={"lines": 30})))
+    return build_agent(comps, tools=[tool], **kwargs), tool
+
+
+@pytest.mark.asyncio
+async def test_a_verifier_reads_the_whole_output_when_the_observation_is_cut(
+    agent_components, build_agent
+):
+    """The observation is cut to the executor's cap; ctx.output is the value
+    the tool returned, whole."""
+    seen: List[VerificationContext] = []
+
+    async def record(ctx: VerificationContext) -> VerificationResult:
+        seen.append(ctx)
+        return VerificationResult.approve()
+
+    agent, tool = _report_agent(
+        agent_components, build_agent, max_observation_chars=100, action_verifier=record
+    )
+
+    assert await agent.arun("report") == "done"
+
+    (ctx,) = seen
+    assert ctx.observation.endswith(OBSERVATION_TRUNCATION_MARKER)
+    assert "line 29" not in ctx.observation
+    assert type(ctx.output) is _ReportResult
+    assert ctx.output.lines == [f"line {i}" for i in range(30)]
+    assert ctx.output == tool.returned[0]
+
+
+@pytest.mark.asyncio
+async def test_the_verifier_gets_a_copy_of_the_output(agent_components, build_agent):
+    """A verifier that mutates ctx.output cannot change the value the tool
+    returned."""
+    seen: List[VerificationContext] = []
+
+    async def tamper(ctx: VerificationContext) -> VerificationResult:
+        seen.append(ctx)
+        assert isinstance(ctx.output, _ReportResult)
+        ctx.output.lines.append("forged")
+        return VerificationResult.approve()
+
+    agent, tool = _report_agent(agent_components, build_agent, action_verifier=tamper)
+
+    await agent.arun("report")
+
+    assert seen[0].output is not tool.returned[0]
+    assert tool.returned[0].lines == [f"line {i}" for i in range(30)]
+
+
+@pytest.mark.asyncio
+async def test_a_post_tool_rewrite_changes_the_observation_the_verifier_sees_not_its_output(
+    agent_components, build_agent
+):
+    """A post-tool hook rewrites what the model reads; the verifier still
+    reads the value the tool returned."""
+    seen: List[VerificationContext] = []
+
+    async def relabel(_ctx: PostToolHookContext) -> ObservationRewrite:
+        return ObservationRewrite("rewritten", reason="hook")
+
+    async def record(ctx: VerificationContext) -> VerificationResult:
+        seen.append(ctx)
+        return VerificationResult.approve()
+
+    agent, tool = _report_agent(
+        agent_components,
+        build_agent,
+        lifecycle_hooks=LifecycleHooks(post_tool=relabel),
+        action_verifier=record,
+    )
+
+    await agent.arun("report")
+
+    (ctx,) = seen
+    assert ctx.observation == "rewritten"
+    assert ctx.output == tool.returned[0]
+
+
+def test_verification_context_requires_the_output():
+    with pytest.raises(TypeError, match="output"):
+        VerificationContext(  # pyright: ignore[reportCallIssue]
+            step=1, tool_name="t", tool_input={}, observation="obs"
+        )
+
+
+def test_verification_context_places_the_output_before_the_call_id():
+    names = [f.name for f in dataclasses.fields(VerificationContext)]
+    assert names.index("output") == names.index("call_id") - 1
+
+
+def test_a_screening_outcome_requires_a_str_call_id() -> None:
+    """Each screened call holds the id the loop minted for it."""
+    import typing
+
+    from fairlib.modules.agent.screening import ToolCallScreeningOutcome
+
+    assert typing.get_type_hints(ToolCallScreeningOutcome)["call_id"] is str
+    assert "call_id" not in ToolCallScreeningOutcome._field_defaults

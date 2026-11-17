@@ -1,30 +1,31 @@
-"""Scripted chat models and a sample tool registry, for driving a planner through aplan."""
+# tests/modules/planning/scripted_model.py
+"""Scripted models and a sample tool registry, for driving a planner through aplan."""
 
 from __future__ import annotations
 
 import asyncio
-from typing import Any, AsyncIterator, Dict, Iterator, List, Mapping, Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field
 
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
     ModelCapabilities,
     ModelDescription,
-)
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
     SideEffect,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
-from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
-from fairlib.modules.action.tools.registry import ToolRegistry
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 # A one-message history, for a planner call that is not the first turn.
-HISTORY = [Message(role="user", content="hello")]
+HISTORY = [Message.user("hello")]
 
 
 class _FieldyInput(BaseModel):
@@ -42,7 +43,7 @@ def _make_tool(tool_name: str) -> AbstractTool:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input) -> ToolOutput:
+        async def acall(self, tool_input, context: ToolCallContext) -> ToolOutput:
             return TextResult(result=tool_name)
 
     return _Tool()
@@ -56,87 +57,55 @@ def _registry(n: int = 12) -> ToolRegistry:
     return registry
 
 
-class ReplyModel(AbstractChatModel):
-    """Returns one fixed completion."""
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message(role="assistant", content=self.text)
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages)
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield self.invoke(messages)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="fake", model_name="fake", provider="fake", adapter_kwargs={}
-        )
+_REPLY_CAPABILITIES = fake_capabilities(streaming=False)
+_NO_DIALECT = "this adapter names no response_schema dialect"
 
 
-class SchemaReplyModel(ReplyModel):
-    """Returns fixed completions and declares response_schema, recording each call's options.
+def reply_adapter(*texts: str) -> FakeAdapter:
+    """An adapter that returns its completions in order, the last one repeating.
+
+    It declares no response_schema, so a planner takes the text path, and it does not
+    stream. Each request is on requests.
+    """
+    return FakeAdapter(
+        list(texts) or [""], capabilities=_REPLY_CAPABILITIES, refusal=_NO_DIALECT
+    )
+
+
+def reply_model(*texts: str) -> ChatModel:
+    """A ChatModel that returns its completions in order and refuses a call beyond them.
+
+    It declares what reply_adapter does, for a test that reads nothing it was sent.
+    """
+    return ChatModel(
+        ScriptedAdapter(list(texts) or [""], capabilities=_REPLY_CAPABILITIES)
+    )
+
+
+SCHEMA_CAPABILITIES = fake_capabilities(
+    generation_options=frozenset({"max_tokens", "stop", "response_schema"})
+)
+
+
+def schema_adapter(
+    *texts: str,
+    refusal: Optional[str] = None,
+    capabilities: ModelCapabilities = SCHEMA_CAPABILITIES,
+) -> FakeAdapter:
+    """An adapter that returns fixed completions and declares response_schema.
 
     texts are returned in order, the last one repeating. refusal is what
-    response_schema_refusal answers (None: the model carries any schema).
+    response_schema_refusal answers (None: the model carries any schema). Each
+    request is on requests; a reply streams in pieces of seven characters.
     """
+    return FakeAdapter(
+        list(texts) or [""], capabilities=capabilities, refusal=refusal, chunk_size=7
+    )
 
-    def __init__(self, *texts: str, refusal: Optional[str] = None) -> None:
-        super().__init__(texts[0] if texts else "")
-        self.texts = list(texts) or [""]
-        self.refusal = refusal
-        self.calls: List[Dict[str, Any]] = []
 
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self.calls.append(dict(kwargs))
-        index = min(len(self.calls) - 1, len(self.texts) - 1)
-        return Message(role="assistant", content=self.texts[index])
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages, **kwargs)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        reply = self.invoke(messages, **kwargs)
-        text = reply.content if isinstance(reply.content, str) else ""
-        for start in range(0, len(text), 7):
-            yield Message(role="assistant", content=text[start : start + 7])
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset({"max_tokens", "stop", "response_schema"}),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def response_schema_refusal(self, schema: Mapping[str, Any]) -> Optional[str]:
-        return self.refusal
+def schema_reply_model(*texts: str, refusal: Optional[str] = None) -> ChatModel:
+    """A ChatModel over schema_adapter, for a test that reads nothing it recorded."""
+    return ChatModel(schema_adapter(*texts, refusal=refusal))
 
 
 def plan_text(
@@ -144,43 +113,37 @@ def plan_text(
     registry: Any,
     text: str,
     *,
-    bus: Optional[AbstractEventBus] = None,
+    bus: Optional[AgentEventBus] = None,
 ) -> FinalAnswer | ToolCallBatch:
     """Run one aplan of planner_class over registry with text as the model's completion.
 
     planner_class is any callable that takes the planner's llm and
     tool_registry keywords, a configuration of ReActPlanner included.
     """
-    planner = planner_class(llm=ReplyModel(text), tool_registry=registry, stream=False)
+    planner = planner_class(llm=reply_model(text), tool_registry=registry, stream=False)
     if bus is not None:
         planner.bind_event_bus(bus)
-    return asyncio.run(planner.aplan([], "go"))
-
-
-class GatedScriptModel(ReplyModel):
-    """Returns its completions in order through the capability gate, like an adapter.
-
-    Every entry consults the bound capability bag first, so a denied call
-    raises CapabilityDeniedError before any reply; texts are returned in
-    order, the last one repeating. The model id is model_name.
-    """
-
-    def __init__(self, *texts: str, model_name: str = "gated-model") -> None:
-        super().__init__("")
-        self._texts = list(texts)
-        self.model_name = model_name
-        self.calls = 0
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        self._enforce_model_capability()
-        text = self._texts[min(self.calls, len(self._texts) - 1)] if self._texts else ""
-        self.calls += 1
-        return Message(role="assistant", content=text)
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="gated",
-            model_name=self.model_name,
-            provider="fake",
-            adapter_kwargs={},
+    return asyncio.run(
+        planner.aplan(
+            [Message.user("go")], Message.user("go"), step=0, generation_options={}
         )
+    )
+
+
+def gated_adapter(*texts: str, model_name: str = "gated-model") -> FakeAdapter:
+    """An adapter that returns its completions in order, the last one repeating.
+
+    The model id is model_name, so a capability bag can grant or deny it. A denied
+    call raises CapabilityDeniedError before the adapter is reached.
+    """
+    return FakeAdapter(
+        list(texts) or [""],
+        capabilities=_REPLY_CAPABILITIES,
+        description=ModelDescription("gated", model_name, "fake", {}),
+        refusal=_NO_DIALECT,
+    )
+
+
+def gated_script_model(*texts: str, model_name: str = "gated-model") -> ChatModel:
+    """A ChatModel over gated_adapter, for a test that reads nothing it recorded."""
+    return ChatModel(gated_adapter(*texts, model_name=model_name))

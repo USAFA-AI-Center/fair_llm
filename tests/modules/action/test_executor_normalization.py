@@ -1,3 +1,4 @@
+# tests/modules/action/test_executor_normalization.py
 """ToolExecutor's tool_input normalization: what is refused with the hint and what is delivered."""
 
 from __future__ import annotations
@@ -14,22 +15,24 @@ from pydantic.dataclasses import dataclass as pydantic_dataclass
 from typing_extensions import TypedDict
 
 from fairlib.core.errors import ToolInputValidationError
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import Action
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
-from fairlib.core.message import Action
-from fairlib.modules.action.executor import ToolExecutor
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import CalculatorInput
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellInput
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import CalculatorInput
 from fairlib.modules.action.tools.code_execution_tool import CodeExecutionInput
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.worker_tool import WorkerSubtaskInput
+from tests.dispatching import dispatch_batch, dispatch_one
 
 
 class _PairInput(BaseModel):
@@ -50,7 +53,9 @@ def _recording_tool(tool_name: str, schema: type[BaseModel]) -> Any:
         def __init__(self) -> None:
             self.received: list[BaseModel] = []
 
-        async def acall(self, tool_input: BaseModel) -> ToolOutput:
+        async def acall(
+            self, tool_input: BaseModel, context: ToolCallContext
+        ) -> ToolOutput:
             self.received.append(tool_input)
             return TextResult(result="ran")
 
@@ -61,7 +66,7 @@ def _run(schema: type[BaseModel], tool_input: object) -> tuple[Any, str]:
     tool = _recording_tool("probe", schema)
     registry = ToolRegistry()
     registry.register_tool(tool)
-    observation = asyncio.run(ToolExecutor(registry).aexecute("probe", tool_input))
+    observation = asyncio.run(dispatch_one(ToolExecutor(registry), "probe", tool_input))
     return tool, observation
 
 
@@ -70,7 +75,7 @@ def _refused(schema: type[BaseModel], tool_input: object) -> ToolInputValidation
     registry = ToolRegistry()
     registry.register_tool(tool)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(ToolExecutor(registry).aexecute("probe", tool_input))
+        asyncio.run(dispatch_one(ToolExecutor(registry), "probe", tool_input))
     assert tool.received == []
     assert caught.value.tool_name == "probe"
     assert caught.value.schema_hint is not None
@@ -87,7 +92,7 @@ def test_a_shell_dict_that_fails_the_schema_is_refused_not_run_as_a_command():
 
 @pytest.mark.parametrize(
     "tool_input",
-    [{"path": "x", "offset": "ten"}, '{"path": "x", "offset": "ten"}'],
+    [{"path": "x", "start_line": "ten"}, '{"path": "x", "start_line": "ten"}'],
 )
 def test_a_read_file_object_with_a_bad_field_is_refused(tool_input: object):
     _refused(ReadFileInput, tool_input)
@@ -105,8 +110,8 @@ def test_a_string_input_object_with_a_non_text_input_is_refused():
     _refused(StringInput, {"input": {"series": [1, 2]}})
 
 
-def test_a_raw_code_string_for_a_two_field_schema_is_refused():
-    _refused(CodeExecutionInput, "def add(a, b):\n    return a + b\n")
+def test_code_text_where_a_test_file_path_is_asked_for_is_refused():
+    _refused(CodeExecutionInput, {"test_code": "def test_add():\n    assert True\n"})
 
 
 def test_a_json_string_for_a_multi_required_schema_keeps_pydantics_message():
@@ -131,9 +136,9 @@ def test_a_string_input_tool_receives_a_json_object_string_verbatim():
 
 
 def test_a_matching_dict_is_validated_directly():
-    tool, _ = _run(ReadFileInput, {"path": "a.py", "offset": 2})
+    tool, _ = _run(ReadFileInput, {"path": "a.py", "start_line": 2})
     assert tool.received[0].path == "a.py"
-    assert tool.received[0].offset == 2
+    assert tool.received[0].start_line == 2
 
 
 # What the model reads.
@@ -144,8 +149,9 @@ def test_the_batch_observation_of_a_refusal_carries_the_hint():
     registry = ToolRegistry()
     registry.register_tool(tool)
     results = asyncio.run(
-        ToolExecutor(registry).aexecute_batch(
-            [Action(tool_name="read_file", tool_input="path:run_checks.py")]
+        dispatch_batch(
+            ToolExecutor(registry),
+            [Action(tool_name="read_file", tool_input="path:run_checks.py")],
         )
     )
     assert tool.received == []
@@ -223,7 +229,7 @@ def test_a_key_given_to_a_tool_that_takes_no_input_is_refused(tool_input):
     registry = ToolRegistry()
     registry.register_tool(tool)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(ToolExecutor(registry).aexecute("probe", tool_input))
+        asyncio.run(dispatch_one(ToolExecutor(registry), "probe", tool_input))
     assert tool.received == []
     assert "'x'" in str(caught.value)
     assert caught.value.schema_hint == (
@@ -341,6 +347,7 @@ def test_a_field_is_read_only_under_its_wire_key_and_another_spelling_is_refused
     error = _refused(schema, tool_input)
     assert "does not declare" in str(error)
     assert named in str(error)
+    assert error.schema_hint is not None
     assert '"file_path"' in error.schema_hint
 
 
@@ -693,7 +700,9 @@ def test_an_open_union_member_takes_extra_keys_when_it_is_a_member_that_validate
     tool, _ = _run(
         _JobOrOpen, {"x": {"cmd": "a"}, "either_open": {"cmd": "a", "extra": 1}}
     )
-    assert tool.received[0].either_open == _OpenJob(cmd="a", extra=1)
+    assert tool.received[0].either_open == _OpenJob.model_validate(
+        {"cmd": "a", "extra": 1}
+    )
     assert "'x.extra'" in str(_refused(_JobOrOpen, {"x": {"cmd": "a", "extra": 1}}))
 
 
@@ -750,7 +759,7 @@ def test_a_pydantic_dataclass_is_read_by_its_own_config():
 
 class _WithJson(BaseModel):
     cfg: Json[_Sub]
-    many: Json[List[_Sub]] = "[]"
+    many: Json[List[_Sub]] = "[]"  # pyright: ignore[reportAssignmentType]
 
 
 @pytest.mark.parametrize(
@@ -810,7 +819,7 @@ def test_a_root_model_list_field_renders_and_reads_as_its_root_value():
 
     hint = render_schema_hint(_WithJobList)
     assert "root" not in hint
-    assert "jobs (array of object {cmd (string)}, required)" in hint
+    assert "jobs (array of _Job, required)\n      cmd (string, required)" in hint
     tool, _ = _run(_WithJobList, render_schema_example(_WithJobList))
     assert tool.received[0].jobs.root == [_Job(cmd="[cmd]")]
     error = _refused(_WithJobList, {"jobs": [{"cmd": "a", "sudo": True}]})
@@ -859,9 +868,10 @@ def test_every_schema_accepts_its_own_example_input_as_text():
         ("fairlib.modules.action.tools.builtin_tools.write_file", "WriteFileInput"),
         ("fairlib.modules.action.tools.builtin_tools.glob_tool", "GlobInput"),
         ("fairlib.modules.action.tools.builtin_tools.edit_file", "EditFileInput"),
-        ("fairlib.modules.action.tools.builtin_tools.weather", "WeatherInput"),
+        ("fairlib.modules.action.tools.builtin_tools.replace_file", "ReplaceFileInput"),
         ("fairlib.modules.action.tools.builtin_tools.list_dir", "ListDirInput"),
         ("fairlib.modules.action.tools.advanced_calculus_tool", "CalculusInput"),
+        ("fairlib.modules.action.tools.run_python_tool", "RunPythonInput"),
     ):
         shipped.append(getattr(importlib.import_module(module), name))
     schemas = shipped + _fixture_schemas()
@@ -888,7 +898,7 @@ class _AliasedOther(BaseModel):
 
 
 def test_a_model_of_another_class_is_read_by_the_keys_it_dumps_by_alias():
-    tool, _ = _run(ReadFileInput, _AliasedOther(path_field="a.txt"))
+    tool, _ = _run(ReadFileInput, _AliasedOther(path="a.txt"))
     assert tool.received[0].path == "a.txt"
 
 
@@ -898,9 +908,9 @@ def test_a_refused_input_schema_reached_past_registration_fails_the_call():
 
     tool = _recording_tool("probe", _Env)
     registry = ToolRegistry()
-    registry._register_tool(tool)
+    registry._tools[tool.name] = tool
     with pytest.raises(ToolInvocationError) as caught:
-        asyncio.run(ToolExecutor(registry).aexecute("probe", {"A": "1"}))
+        asyncio.run(dispatch_one(ToolExecutor(registry), "probe", {"A": "1"}))
     assert not isinstance(caught.value, ToolInputValidationError)
     assert "RootModel" in str(caught.value)
     assert tool.received == []
@@ -931,7 +941,9 @@ class _ValidationOnlyOther(BaseModel):
 
 def test_a_model_of_another_class_is_read_under_its_wire_keys():
     """The key a field is read by, not the name it dumps by, is what the model would write."""
-    tool, _ = _run(GrepInput, _ValidationOnlyOther(pattern="needle"))
+    tool, _ = _run(
+        GrepInput, _ValidationOnlyOther.model_validate({"pattern": "needle"})
+    )
     assert tool.received[0].pattern == "needle"
 
 
@@ -939,6 +951,7 @@ def test_an_object_where_a_field_takes_text_is_refused_naming_the_field():
     """Pydantic's own refusal (string_type), named by the field, with the schema hint."""
     error = _refused(GrepInput, {"pattern": {"regex": "a", "flags": "i"}})
     assert "'pattern': Input should be a valid string" in str(error)
+    assert error.schema_hint is not None
     assert '"pattern"' in error.schema_hint
 
 

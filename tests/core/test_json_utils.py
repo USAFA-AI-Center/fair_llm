@@ -1,3 +1,4 @@
+# tests/core/test_json_utils.py
 """Tests for json_utils - sanitization and safe parsing of malformed LLM JSON."""
 
 import json
@@ -295,14 +296,12 @@ class TestSafeJsonLoadsDeepNesting:
 
 
 def test_plain_data_writes_enum_members_as_values_keys_included():
-    from fairlib.core.events import SummarizationReason
+    from fairlib.core.events import LifecycleHookPoint
     from fairlib.core.json_utils import plain_data
 
-    value = {
-        SummarizationReason.CAPABILITY_DENIED: [SummarizationReason.PLUGIN_DEGRADED]
-    }
-    assert plain_data(value) == {"capability_denied": ["plugin_degraded"]}
-    assert json.dumps(plain_data(value)) == '{"capability_denied": ["plugin_degraded"]}'
+    value = {LifecycleHookPoint.POST_TOOL: [LifecycleHookPoint.PRE_MODEL]}
+    assert plain_data(value) == {"post_tool": ["pre_model"]}
+    assert json.dumps(plain_data(value)) == '{"post_tool": ["pre_model"]}'
 
 
 def test_plain_data_expands_dataclasses_and_read_only_mappings():
@@ -377,7 +376,7 @@ def test_a_message_with_a_non_dict_mapping_in_metadata_still_serializes():
     from fairlib.core.message import Message
     from fairlib.core.model_invocation import DIGEST_UNAVAILABLE, request_digest
 
-    message = Message(role="user", content="x", metadata={"nested": _raising_mapping()})
+    message = Message.user("x", metadata={"nested": _raising_mapping()})
     message.to_dict()
     assert request_digest([message]) != DIGEST_UNAVAILABLE
 
@@ -439,24 +438,25 @@ def test_plain_data_refuses_a_value_it_cannot_copy_typed():
             plain_data(value)
 
 
-def test_a_message_that_cannot_be_copied_is_refused_typed_at_save(tmp_path):
+def test_a_message_that_cannot_be_copied_is_refused_typed_as_a_turn():
     import threading
 
     from fairlib.core.errors import ConfigurationError
     from fairlib.core.message import Message
-    from fairlib.core.session import JsonSessionStore
+    from fairlib.core.session_records import Commit
+    from fairlib.core.types import Taint
 
-    message = Message(role="user", content="x", metadata={"lock": threading.Lock()})
+    message = Message.user("x", metadata={"lock": threading.Lock()})
     with pytest.raises(ConfigurationError):
         message.to_dict()
-    with pytest.raises(ConfigurationError):
-        JsonSessionStore(tmp_path).save("s1", [message])
+    with pytest.raises(ConfigurationError, match=r"\$\.lock"):
+        Commit("user", message, taint=Taint.CLEAN)
 
 
 def test_plain_data_can_keep_a_dataclass_as_a_leaf():
     from dataclasses import dataclass
 
-    from fairlib.core.events import SummarizationReason
+    from fairlib.core.events import LifecycleHookPoint
     from fairlib.core.json_utils import plain_data
 
     @dataclass
@@ -465,11 +465,11 @@ def test_plain_data_can_keep_a_dataclass_as_a_leaf():
 
     point = Point(1)
     kept = plain_data(
-        {"p": point, "r": SummarizationReason.CAPABILITY_DENIED},
+        {"p": point, "r": LifecycleHookPoint.POST_TOOL},
         copy_leaves=False,
         expand_dataclasses=False,
     )
-    assert kept == {"p": point, "r": "capability_denied"}
+    assert kept == {"p": point, "r": "post_tool"}
     assert kept["p"] is point
 
 
@@ -521,7 +521,9 @@ class TestReadLeadingJson:
     def test_an_invalid_escape_in_a_broken_value_keeps_the_first_error(self):
         with pytest.raises(PlannerParseError) as caught:
             _leading(r'{"a": "\(x\)", } Done.')
-        assert "Invalid \\escape" in caught.value.__cause__.msg
+        cause = caught.value.__cause__
+        assert isinstance(cause, json.JSONDecodeError)
+        assert "Invalid \\escape" in cause.msg
         assert "Invalid \\escape" in str(caught.value)
 
     def test_deep_nesting_with_trailing_text_is_a_planner_parse_error(self):

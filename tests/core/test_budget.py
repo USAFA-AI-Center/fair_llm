@@ -1,20 +1,26 @@
+# tests/core/test_budget.py
 """Unit tests for CostBudget pre-call gate and settlement."""
 
+import asyncio
 import logging
 from pathlib import Path
 
 import pytest
 
+import fairlib.core.file_cost_ledger as ledger_module
 from fairlib.core.budget import BudgetScope, CostBudget, CostRates
-from fairlib.core.errors import BudgetExceededError, ConfigurationError, FairlibError
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import (
+    BudgetExceededError,
+    ConfigurationError,
+    DayLedgerBusyError,
+    FairlibError,
+)
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BudgetExceededEvent
+from fairlib.core.file_cost_ledger import FileCostLedger
 from fairlib.core.message import Message, Usage
-
-
-class _StubLLM:
-    def estimate_token_count(self, text: str) -> int:
-        return len(text) // 4
+from tests.fake_adapter import FakeAdapter
 
 
 def test_budget_scope_is_plain_enum():
@@ -28,10 +34,10 @@ def test_unlimited_ceilings_never_refuse():
     budget = CostBudget(
         session_usd_ceiling=0.0,
         day_usd_ceiling=0.0,
-        rates=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0, usd_per_completion_token=1.0),
     )
-    budget.gate_before_call(1_000_000.0)
-    budget.settle_usd(50.0)
+    asyncio.run(budget.gate_before_call(1_000_000.0))
+    asyncio.run(budget.settle_usd(50.0))
     assert budget.session_spent_usd == 50.0
 
 
@@ -41,16 +47,16 @@ def test_session_gate_refuses_before_call_and_emits_once():
     bus.subscribe(BudgetExceededEvent, events.append)
     budget = CostBudget(
         session_usd_ceiling=1.0,
-        rates=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.02),
+        pricing=CostRates(usd_per_prompt_token=0.01, usd_per_completion_token=0.02),
         estimated_completion_tokens=0,
         events=bus,
     )
-    llm = _StubLLM()
+    llm = ChatModel(FakeAdapter())
     # 400 chars -> 100 prompt tokens -> 1.0 USD estimate; ceiling is 1.0 so
     # projected == ceiling is allowed; one more token tips it.
-    messages = [Message(role="user", content="x" * 404)]
+    messages = [Message.user("x" * 404)]
     with pytest.raises(BudgetExceededError) as exc_info:
-        budget.gate_before_model(llm, messages)
+        asyncio.run(budget.gate_before_model(llm, messages))
     err = exc_info.value
     assert err.scope == BudgetScope.SESSION
     assert err.limit == 1.0
@@ -58,7 +64,7 @@ def test_session_gate_refuses_before_call_and_emits_once():
     assert events[0].scope == BudgetScope.SESSION
     # Second refusal does not re-emit.
     with pytest.raises(BudgetExceededError):
-        budget.gate_before_model(llm, messages)
+        asyncio.run(budget.gate_before_model(llm, messages))
     assert len(events) == 1
 
 
@@ -66,65 +72,66 @@ def test_day_ledger_persists(tmp_path: Path):
     ledger = tmp_path / "day.json"
     first = CostBudget(
         day_usd_ceiling=5.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=1.0),
+        ledger=FileCostLedger(ledger),
     )
-    first.settle_usd(1.5)
+    asyncio.run(first.settle_usd(1.5))
     second = CostBudget(
         day_usd_ceiling=5.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=1.0),
+        ledger=FileCostLedger(ledger),
     )
-    assert second.day_spent_usd == pytest.approx(1.5)
+    assert asyncio.run(second.day_spent_usd()) == pytest.approx(1.5)
     with pytest.raises(BudgetExceededError) as exc_info:
-        second.gate_before_call(4.0)
+        asyncio.run(second.gate_before_call(4.0))
     assert exc_info.value.scope == BudgetScope.DAY
 
 
 def test_corrupt_day_ledger_fails_closed(tmp_path: Path):
     ledger = tmp_path / "day.json"
     ledger.write_text("{not-json", encoding="utf-8")
+    budget = CostBudget(
+        day_usd_ceiling=5.0,
+        pricing=CostRates(usd_per_prompt_token=1.0),
+        ledger=FileCostLedger(ledger),
+    )
     with pytest.raises(ConfigurationError, match="corrupt|unreadable"):
-        CostBudget(
-            day_usd_ceiling=5.0,
-            rates=CostRates(usd_per_prompt_token=1.0),
-            day_ledger_path=ledger,
-        )
+        asyncio.run(budget.reserve_before_call(0.0))
 
 
-def test_settle_ledger_failure_keeps_reply_and_fails_closed(
+@pytest.mark.asyncio
+async def test_settle_ledger_failure_keeps_reply_and_fails_closed(
     tmp_path: Path, monkeypatch
 ):
     """Settle I/O failure must not discard paid output; corrupt file stays closed."""
     from fairlib.core.model_invocation import ModelInvocation
 
     ledger = tmp_path / "day.json"
+    held = FileCostLedger(ledger)
     budget = CostBudget(
         session_usd_ceiling=10.0,
         day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=0.01),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.01),
+        ledger=held,
         estimated_completion_tokens=0,
     )
-    llm = _StubLLM()
-    messages = [Message(role="user", content="hello")]
+    llm = ChatModel(FakeAdapter())
+    messages = [Message.user("hello")]
 
     def _boom(*_a, **_k):
         raise ConfigurationError("day ledger simulated corrupt")
 
-    monkeypatch.setattr(budget, "_apply_day_deltas_locked", _boom)
+    monkeypatch.setattr(held, "apply", _boom)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
-            Message(
-                role="assistant",
-                content="paid reply",
-                usage=Usage(prompt_tokens=4, completion_tokens=2),
+            Message.assistant(
+                "paid reply", usage=Usage(prompt_tokens=4, completion_tokens=2)
             )
         )
-    assert reply.content == "paid reply"
+    assert reply.text == "paid reply"
 
     # Readable file: fail-closed may clear on the next reserve (repair path).
     # Corrupt bytes must keep refusing until the file itself is repaired.
@@ -132,35 +139,37 @@ def test_settle_ledger_failure_keeps_reply_and_fails_closed(
     with pytest.raises(
         ConfigurationError, match="previously failed|corrupt|unreadable"
     ):
-        budget.reserve_before_call(0.01)
+        await budget.reserve_before_call(0.01)
     ledger.write_text("{}", encoding="utf-8")
-    budget.reserve_before_call(0.01)
+    await budget.reserve_before_call(0.01)
 
 
-def test_release_ledger_failure_does_not_mask_provider_error(
+@pytest.mark.asyncio
+async def test_release_ledger_failure_does_not_mask_provider_error(
     tmp_path: Path, monkeypatch
 ):
     """Release ledger failure must not replace the provider error."""
     from fairlib.core.model_invocation import ModelInvocation
 
     ledger = tmp_path / "day.json"
+    held = FileCostLedger(ledger)
     budget = CostBudget(
         session_usd_ceiling=10.0,
         day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=0.01),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.01),
+        ledger=held,
         estimated_completion_tokens=0,
     )
-    llm = _StubLLM()
-    messages = [Message(role="user", content="hello")]
+    llm = ChatModel(FakeAdapter())
+    messages = [Message.user("hello")]
 
     def _boom(*_a, **_k):
         raise ConfigurationError("day ledger simulated corrupt")
 
-    monkeypatch.setattr(budget, "_apply_day_deltas_locked", _boom)
+    monkeypatch.setattr(held, "apply", _boom)
 
     with pytest.raises(RuntimeError, match="provider boom"):
-        with ModelInvocation(
+        async with ModelInvocation(
             None, identity=None, messages=messages, budget=budget, llm=llm
         ):
             raise RuntimeError("provider boom")
@@ -168,7 +177,7 @@ def test_release_ledger_failure_does_not_mask_provider_error(
     with pytest.raises(
         ConfigurationError, match="previously failed|corrupt|unreadable"
     ):
-        budget.reserve_before_call(0.01)
+        await budget.reserve_before_call(0.01)
 
 
 def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
@@ -178,8 +187,8 @@ def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
     ledger = tmp_path / "day.json"
     budget = CostBudget(
         day_usd_ceiling=5.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=1.0),
+        ledger=FileCostLedger(ledger),
     )
     seen = []
 
@@ -190,11 +199,12 @@ def test_day_ledger_lock_uses_nonblocking_acquire(tmp_path: Path, monkeypatch):
         return real_flock(fd, op)
 
     monkeypatch.setattr(lock_mod.fcntl, "flock", _spy)
-    budget.settle_usd(0.5)
+    asyncio.run(budget.settle_usd(0.5))
     assert any(op & lock_mod.fcntl.LOCK_NB for op in seen if isinstance(op, int))
 
 
-def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
+@pytest.mark.asyncio
+async def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
     tmp_path: Path, monkeypatch
 ):
     """Busy peer lock at settle must keep spend and not poison later reserves.
@@ -204,7 +214,6 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
     contention, not corruption: charge session/day in-process and leave the
     next reserve able to run once the peer releases.
     """
-    import fairlib.core.budget as budget_mod
     import fairlib.core.posix_file_lock as lock_mod
     from fairlib.core.model_invocation import ModelInvocation
 
@@ -212,15 +221,15 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
     budget = CostBudget(
         session_usd_ceiling=10.0,
         day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=0.01),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.01),
+        ledger=FileCostLedger(ledger),
         estimated_completion_tokens=0,
     )
-    llm = _StubLLM()
-    messages = [Message(role="user", content="hello")]
+    llm = ChatModel(FakeAdapter())
+    messages = [Message.user("hello")]
 
-    monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_RETRY_S", 0.01)
+    monkeypatch.setattr(ledger_module._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(ledger_module._DayLedgerFileLock, "_LOCK_RETRY_S", 0.01)
 
     real_flock = lock_mod.fcntl.flock
     block_ex = {"on": False}
@@ -232,14 +241,12 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
 
     monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         call.completed(
-            Message(
-                role="assistant",
-                content="first",
-                usage=Usage(prompt_tokens=4, completion_tokens=2),
+            Message.assistant(
+                "first", usage=Usage(prompt_tokens=4, completion_tokens=2)
             )
         )
     spent_after_first = budget.session_spent_usd
@@ -247,32 +254,30 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
 
     real_consume = budget.consume_reservation
 
-    def _consume_with_busy_lock(reserved_usd, usage):
+    async def _consume_with_busy_lock(reserved_usd, usage):
         block_ex["on"] = True
         try:
-            return real_consume(reserved_usd, usage)
+            return await real_consume(reserved_usd, usage)
         finally:
             block_ex["on"] = False
 
     monkeypatch.setattr(budget, "consume_reservation", _consume_with_busy_lock)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
-            Message(
-                role="assistant",
-                content="paid reply",
-                usage=Usage(prompt_tokens=4, completion_tokens=2),
+            Message.assistant(
+                "paid reply", usage=Usage(prompt_tokens=4, completion_tokens=2)
             )
         )
-    assert reply.content == "paid reply"
+    assert reply.text == "paid reply"
     # Lock timeout must not drop the paid call's session spend, and must not
     # permanently refuse reserves ("until the ledger is repaired").
     spend_kept = budget.session_spent_usd > spent_after_first
     reserve_ok = True
     try:
-        budget.reserve_before_call(0.01)
+        await budget.reserve_before_call(0.01)
     except ConfigurationError:
         reserve_ok = False
     assert spend_kept and reserve_ok, (
@@ -281,7 +286,8 @@ def test_day_ledger_lock_timeout_keeps_spend_and_allows_next_reserve(
     )
 
 
-def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
+@pytest.mark.asyncio
+async def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
     tmp_path: Path, monkeypatch
 ):
     """Transient settle write failure must keep spend, like busy-lock.
@@ -300,12 +306,12 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
     budget = CostBudget(
         session_usd_ceiling=0.05,
         day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=0.01),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.01),
+        ledger=FileCostLedger(ledger),
         estimated_completion_tokens=0,
     )
-    llm = _StubLLM()
-    messages = [Message(role="user", content="hello")]
+    llm = ChatModel(FakeAdapter())
+    messages = [Message.user("hello")]
     fail_once = {"done": False}
     replace_n = {"n": 0}
     real_replace = Path.replace
@@ -323,28 +329,25 @@ def test_settle_oserror_keeps_session_spend_and_does_not_undercount(
 
     monkeypatch.setattr(Path, "replace", _replace)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
-            Message(
-                role="assistant",
-                content="paid",
-                usage=Usage(prompt_tokens=3, completion_tokens=0),
-            )
+            Message.assistant("paid", usage=Usage(prompt_tokens=3, completion_tokens=0))
         )
-    assert reply.content == "paid"
+    assert reply.text == "paid"
     # Paid call cost = 3 * 0.01 = 0.03; must not vanish on write failure.
     assert budget.session_spent_usd == pytest.approx(0.03)
 
     monkeypatch.setattr(Path, "replace", real_replace)
-    budget.settle_usd(0.01)
+    await budget.settle_usd(0.01)
     on_disk = json.loads(ledger.read_text(encoding="utf-8"))
     days = {k: v for k, v in on_disk.items() if k not in ("folded", "seq")}
     assert sum(float(v) for v in days.values()) == pytest.approx(0.04)
 
 
-def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
+@pytest.mark.asyncio
+async def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
     tmp_path: Path, monkeypatch
 ):
     """OSError on every write after the reserve must not drop paid spend.
@@ -362,12 +365,12 @@ def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
     budget = CostBudget(
         session_usd_ceiling=0.05,
         day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=0.01),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.01),
+        ledger=FileCostLedger(ledger),
         estimated_completion_tokens=0,
     )
-    llm = _StubLLM()
-    messages = [Message(role="user", content="hello")]
+    llm = ChatModel(FakeAdapter())
+    messages = [Message.user("hello")]
     replace_n = {"n": 0}
     fail_after_reserve = {"on": True}
     real_replace = Path.replace
@@ -383,25 +386,21 @@ def test_settle_flush_oserror_keeps_session_spend_and_reconciles(
 
     monkeypatch.setattr(Path, "replace", _replace)
 
-    with ModelInvocation(
+    async with ModelInvocation(
         None, identity=None, messages=messages, budget=budget, llm=llm
     ) as call:
         reply = call.completed(
-            Message(
-                role="assistant",
-                content="paid",
-                usage=Usage(prompt_tokens=3, completion_tokens=0),
-            )
+            Message.assistant("paid", usage=Usage(prompt_tokens=3, completion_tokens=0))
         )
-    assert reply.content == "paid"
+    assert reply.text == "paid"
     assert budget.session_spent_usd == pytest.approx(0.03)
 
     fail_after_reserve["on"] = False
     monkeypatch.setattr(Path, "replace", real_replace)
     # Must still accept a tiny reserve (ledger not permanently unusable).
-    budget.reserve_before_call(0.01)
-    budget.release_reservation(0.01)
-    budget.settle_usd(0.01)
+    await budget.reserve_before_call(0.01)
+    await budget.release_reservation(0.01)
+    await budget.settle_usd(0.01)
     on_disk = json.loads(ledger.read_text(encoding="utf-8"))
     days = {k: v for k, v in on_disk.items() if k not in ("folded", "seq")}
     assert sum(float(v) for v in days.values()) == pytest.approx(0.04)
@@ -413,14 +412,14 @@ def test_cost_budget_attachments_release_when_buses_collected():
 
     budget = CostBudget(
         session_usd_ceiling=1.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
     buses = [AgentEventBus() for _ in range(20)]
     for bus in buses:
         budget.attach(bus)
     assert len(budget._attachments) == 20
-    del buses, bus
+    del buses, bus  # pyright: ignore[reportPossiblyUnboundVariable]
     gc.collect()
     live = AgentEventBus()
     budget.attach(live)
@@ -431,11 +430,11 @@ def test_consume_reservation_none_usage_charges_reserved_floor():
     """Missing usage must charge the reserved estimate, never silent $0."""
     budget = CostBudget(
         session_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
-    budget.reserve_before_call(0.5)
-    budget.consume_reservation(0.5, None)
+    asyncio.run(budget.reserve_before_call(0.5))
+    asyncio.run(budget.consume_reservation(0.5, None))
     assert budget.session_spent_usd == pytest.approx(0.5)
     assert budget.reserved_usd == pytest.approx(0.0)
 
@@ -444,10 +443,10 @@ def test_settle_usage_none_charges_floor_usd():
     """settle_usage(None) must charge floor_usd so billable calls cannot settle at $0."""
     budget = CostBudget(
         session_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
-    budget.settle_usage(None, floor_usd=0.25)
+    asyncio.run(budget.settle_usage(None, floor_usd=0.25))
     assert budget.session_spent_usd == pytest.approx(0.25)
 
 
@@ -455,15 +454,15 @@ def test_post_spend_hard_stop_settles_then_refuses_next_gate():
     """Settling past a finite ceiling must keep spend and refuse the next gate."""
     budget = CostBudget(
         session_usd_ceiling=1.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
-    budget.settle_usd(1.5)  # must not raise on post-spend cross
+    asyncio.run(budget.settle_usd(1.5))  # must not raise on post-spend cross
     assert budget.session_spent_usd == pytest.approx(1.5)
     with pytest.raises(BudgetExceededError):
-        budget.gate_before_call(0.01)
+        asyncio.run(budget.gate_before_call(0.01))
     with pytest.raises(BudgetExceededError):
-        budget.reserve_before_call(0.01)
+        asyncio.run(budget.reserve_before_call(0.01))
 
 
 def test_flush_pending_clears_only_after_successful_replace(
@@ -474,12 +473,11 @@ def test_flush_pending_clears_only_after_successful_replace(
     ledger.write_text("{}", encoding="utf-8")
     budget = CostBudget(
         day_usd_ceiling=100.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=1.0),
+        ledger=FileCostLedger(ledger),
     )
     day_key = budget._day_key
-    with budget._lock:
-        budget._pending_day_deltas[day_key] = 1.0
+    budget._pending_day_deltas[day_key] = 1.0
 
     real_replace = Path.replace
 
@@ -487,9 +485,8 @@ def test_flush_pending_clears_only_after_successful_replace(
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(Path, "replace", _boom)
-    with pytest.raises(OSError):
-        with budget._lock:
-            budget._ledger_transaction(lambda data: None)
+    with pytest.raises(DayLedgerBusyError):
+        asyncio.run(budget.reserve_before_call(0.0))
     monkeypatch.setattr(Path, "replace", real_replace)
     assert budget._pending_day_deltas.get(day_key) == pytest.approx(1.0)
 
@@ -500,15 +497,14 @@ def test_reserve_before_call_counts_pending_day_deltas(tmp_path: Path):
     ledger.write_text("{}", encoding="utf-8")
     budget = CostBudget(
         day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=1.0),
+        ledger=FileCostLedger(ledger),
     )
     with budget._lock:
         budget._pending_day_deltas[budget._day_key] = 9.0
-        budget._day_spent = 9.0
     # Disk alone is 0; with pending 9.0, estimate 5.0 must refuse (9+5 > 10).
     with pytest.raises(BudgetExceededError) as excinfo:
-        budget.reserve_before_call(5.0)
+        asyncio.run(budget.reserve_before_call(5.0))
     assert excinfo.value.scope is BudgetScope.DAY
 
 
@@ -522,20 +518,19 @@ def test_cost_budget_attach_accepts_second_bus_and_publishes_to_both():
     bus_b.subscribe(BudgetExceededEvent, seen_b.append)
     budget = CostBudget(
         session_usd_ceiling=0.01,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
         events=bus_a,
     )
     budget.attach(bus_b)  # must not raise ConfigurationError
     with pytest.raises(BudgetExceededError):
-        budget.reserve_before_call(1.0)
+        asyncio.run(budget.reserve_before_call(1.0))
     assert len(seen_a) >= 1
     assert len(seen_b) >= 1
 
 
 def test_day_ledger_lock_busy_retries_then_raises(tmp_path: Path, monkeypatch):
     """Contended flock retries until the lock timeout ceiling, then raises."""
-    import fairlib.core.budget as budget_mod
     import fairlib.core.posix_file_lock as lock_mod
     from fairlib.core.errors import DayLedgerBusyError
 
@@ -543,8 +538,8 @@ def test_day_ledger_lock_busy_retries_then_raises(tmp_path: Path, monkeypatch):
     ledger.write_text("{}", encoding="utf-8")
     budget = CostBudget(
         day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=1.0),
+        ledger=FileCostLedger(ledger),
     )
     sleeps: list[float] = []
     clock = {"t": 0.0}
@@ -563,89 +558,47 @@ def test_day_ledger_lock_busy_retries_then_raises(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(lock_mod.time, "monotonic", _monotonic)
     monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
     with pytest.raises(DayLedgerBusyError, match="within 30.00s") as exc_info:
-        budget.reserve_before_call(0.1)
+        asyncio.run(budget.reserve_before_call(0.1))
     assert isinstance(exc_info.value, FairlibError)
     assert not isinstance(exc_info.value, ConfigurationError)
     assert sleeps
     assert sum(sleeps) == pytest.approx(
-        30.0, abs=budget_mod._DayLedgerFileLock._LOCK_RETRY_S
+        30.0, abs=ledger_module._DayLedgerFileLock._LOCK_RETRY_S
     )
 
 
-@pytest.mark.parametrize("operation", ["reserve_before_call", "gate_before_call"])
-def test_unusable_day_ledger_busy_recheck_propagates_and_recovers(
-    tmp_path: Path, monkeypatch, operation: str
-):
-    """A busy re-check refuses with contention and recovers after lock release."""
-    import fairlib.core.budget as budget_mod
-    from fairlib import DayLedgerBusyError
-
-    fcntl = pytest.importorskip("fcntl")
+def test_the_day_figure_counts_deferred_deltas_beside_the_disk_total(tmp_path: Path):
+    """The figure adds deltas kept in process to the on-disk day total."""
     ledger = tmp_path / "day.json"
-    ledger.write_text("{}", encoding="utf-8")
-    budget = CostBudget(
-        day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
+    asyncio.run(
+        CostBudget(
+            day_usd_ceiling=100.0,
+            pricing=CostRates(usd_per_prompt_token=1.0),
+            ledger=FileCostLedger(ledger),
+        ).settle_usd(5.0)
     )
-    budget.mark_ledger_unusable()
-    monkeypatch.setattr(budget_mod._DayLedgerFileLock, "_LOCK_TIMEOUT_S", 0.0)
-
-    with ledger.with_suffix(".json.lock").open("a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with pytest.raises(DayLedgerBusyError) as exc_info:
-            getattr(budget, operation)(0.1)
-        assert isinstance(exc_info.value, FairlibError)
-        assert not isinstance(exc_info.value, ConfigurationError)
-        assert budget.reserved_usd == 0.0
-        assert budget._ledger_unusable
-
-    assert budget.reserve_before_call(0.1) == pytest.approx(0.1)
-    assert budget.reserved_usd == pytest.approx(0.1)
-    assert not budget._ledger_unusable
-
-
-def test_load_day_spent_counts_deferred_deltas_beside_the_disk_total(
-    tmp_path: Path, monkeypatch
-):
-    """The lock-free load adds deltas kept in process to the on-disk day total."""
-    ledger = tmp_path / "day.json"
-    CostBudget(
-        day_usd_ceiling=100.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
-    ).settle_usd(5.0)
     budget = CostBudget(
         day_usd_ceiling=100.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=1.0),
+        ledger=FileCostLedger(ledger),
     )
-    with budget._lock:
-        budget._pending_day_deltas[budget._day_key] = 0.02
+    budget._pending_day_deltas[budget._day_key] = 0.02
 
-    real_replace = Path.replace
-
-    def _boom(self, target):
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(Path, "replace", _boom)
-    loaded = budget._load_day_spent(budget._day_key)
-    monkeypatch.setattr(Path, "replace", real_replace)
-    assert loaded == pytest.approx(5.02)
+    assert asyncio.run(budget.day_spent_usd()) == pytest.approx(5.02)
 
 
 def test_budget_exceeded_warns_once_without_attached_bus(caplog):
     """Crossing a ceiling with no attach logs one no-live-bus warning per scope."""
     budget = CostBudget(
         session_usd_ceiling=0.01,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
     with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
         with pytest.raises(BudgetExceededError):
-            budget.reserve_before_call(1.0)
+            asyncio.run(budget.reserve_before_call(1.0))
         with pytest.raises(BudgetExceededError):
-            budget.reserve_before_call(1.0)
+            asyncio.run(budget.reserve_before_call(1.0))
     records = [
         r
         for r in caplog.records
@@ -658,14 +611,6 @@ def test_budget_exceeded_warns_once_without_attached_bus(caplog):
 def test_negative_ceiling_rejected():
     with pytest.raises(ConfigurationError):
         CostBudget(session_usd_ceiling=-1.0)
-
-
-def _ledger_budget(ledger: Path) -> CostBudget:
-    return CostBudget(
-        day_usd_ceiling=5.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
-    )
 
 
 @pytest.mark.parametrize(
@@ -682,24 +627,19 @@ def test_a_day_ledger_the_strict_reader_refuses_fails_closed_typed(
     tmp_path: Path, content: bytes
 ) -> None:
     ledger = tmp_path / "day.json"
-    ledger.write_bytes(content)
-    with pytest.raises(ConfigurationError, match="day ledger"):
-        _ledger_budget(ledger)
-
-    ledger.write_text("{}", encoding="utf-8")
     budget = _ledger_budget(ledger)
     ledger.write_bytes(content)
     with pytest.raises(ConfigurationError, match="day ledger"):
-        budget.reserve_before_call(1.0)
+        asyncio.run(budget.reserve_before_call(1.0))
     with pytest.raises(ConfigurationError, match="day ledger"):
-        budget.gate_before_call(1.0)
+        asyncio.run(budget.gate_before_call(1.0))
 
 
 def test_a_missing_day_ledger_starts_the_day_at_zero(tmp_path: Path) -> None:
     ledger = tmp_path / "sub" / "day.json"
     budget = _ledger_budget(ledger)
-    assert budget.day_spent_usd == 0.0
-    assert budget.reserve_before_call(1.0) == 1.0
+    assert asyncio.run(budget.day_spent_usd()) == 0.0
+    assert asyncio.run(budget.reserve_before_call(1.0)) == 1.0
     assert ledger.is_file()
 
 
@@ -709,14 +649,13 @@ def test_settle_under_a_stuck_peer_defers_and_the_next_write_carries_it(
     """A settle that outwaits a stuck peer keeps the charge, logs it, and the next write lands it."""
     import json
 
-    import fairlib.core.budget as budget_mod
     import fairlib.core.posix_file_lock as lock_mod
 
     ledger = tmp_path / "day.json"
     budget = CostBudget(
         day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=1.0),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=1.0),
+        ledger=FileCostLedger(ledger),
     )
     clock = {"t": 0.0}
     stuck = {"on": True}
@@ -734,21 +673,21 @@ def test_settle_under_a_stuck_peer_defers_and_the_next_write_carries_it(
     monkeypatch.setattr(lock_mod.time, "monotonic", lambda: clock["t"])
     monkeypatch.setattr(lock_mod.fcntl, "flock", _flock)
     with caplog.at_level(logging.WARNING, logger="fairlib.core.budget"):
-        budget.settle_usd(0.5)
+        asyncio.run(budget.settle_usd(0.5))
     assert budget.session_spent_usd == pytest.approx(0.5)
-    assert budget.day_spent_usd == pytest.approx(0.5)
+    assert asyncio.run(budget.day_spent_usd()) == pytest.approx(0.5)
     assert any("deferred" in r.getMessage() for r in caplog.records)
 
     stuck["on"] = False
     writes: list[str] = []
-    real_write = budget_mod.write_text_atomic
+    real_write = ledger_module.write_text_atomic
 
     def _counting(path, text, **kwargs):
         writes.append(text)
         return real_write(path, text, **kwargs)
 
-    monkeypatch.setattr(budget_mod, "write_text_atomic", _counting)
-    budget.reserve_before_call(0.25)
+    monkeypatch.setattr(ledger_module, "write_text_atomic", _counting)
+    asyncio.run(budget.reserve_before_call(0.25))
 
     assert len(writes) == 1
     on_disk = json.loads(ledger.read_text(encoding="utf-8"))
@@ -767,13 +706,14 @@ def test_an_unreadable_day_ledger_is_a_configuration_error(tmp_path: Path):
     ledger = tmp_path / "day.json"
     ledger.write_text('{"2026-01-01": 1.0}', encoding="utf-8")
     ledger.chmod(0)
+    budget = CostBudget(
+        day_usd_ceiling=10.0,
+        pricing=CostRates(usd_per_prompt_token=1.0),
+        ledger=FileCostLedger(ledger),
+    )
     try:
         with pytest.raises(ConfigurationError, match="is unreadable"):
-            CostBudget(
-                day_usd_ceiling=10.0,
-                rates=CostRates(usd_per_prompt_token=1.0),
-                day_ledger_path=ledger,
-            )
+            asyncio.run(budget.gate_before_call(0.0))
     finally:
         ledger.chmod(0o600)
 
@@ -781,50 +721,51 @@ def test_an_unreadable_day_ledger_is_a_configuration_error(tmp_path: Path):
 def test_release_hands_the_hold_back_on_a_budget_without_a_ledger():
     budget = CostBudget(
         session_usd_ceiling=1.0,
-        rates=CostRates(usd_per_prompt_token=0.001),
+        pricing=CostRates(usd_per_prompt_token=0.001),
         estimated_completion_tokens=0,
     )
-    budget.reserve_before_call(0.5)
+    asyncio.run(budget.reserve_before_call(0.5))
     assert budget.reserved_usd == pytest.approx(0.5)
 
-    budget.release_reservation(0.5)
+    asyncio.run(budget.release_reservation(0.5))
 
     assert budget.reserved_usd == 0.0
     assert budget.session_spent_usd == 0.0
     # The headroom is free again: a reserve of the whole ceiling is granted.
-    assert budget.reserve_before_call(1.0) == pytest.approx(1.0)
+    assert asyncio.run(budget.reserve_before_call(1.0)) == pytest.approx(1.0)
 
 
 def _ledger_budget(ledger: Path) -> CostBudget:
     return CostBudget(
         day_usd_ceiling=100.0,
-        rates=CostRates(usd_per_prompt_token=0.001),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.001),
+        ledger=FileCostLedger(ledger),
     )
 
 
-def test_a_ledger_path_that_is_a_symbolic_link_is_refused_at_construction(
+def test_a_ledger_path_that_is_a_symbolic_link_is_refused_at_the_first_step(
     tmp_path: Path,
 ):
     target = tmp_path / "real.json"
     target.write_text('{"2026-01-01": 1.0}', encoding="utf-8")
     ledger = tmp_path / "day.json"
     ledger.symlink_to(target)
+    budget = _ledger_budget(ledger)
     with pytest.raises(ConfigurationError, match="symbolic link"):
-        _ledger_budget(ledger)
+        asyncio.run(budget.gate_before_call(0.0))
     assert target.read_text(encoding="utf-8") == '{"2026-01-01": 1.0}'
 
 
 def test_a_ledger_link_swapped_in_between_transactions_is_refused(tmp_path: Path):
     ledger = tmp_path / "day.json"
     budget = _ledger_budget(ledger)
-    budget.settle_usd(1.0)
+    asyncio.run(budget.settle_usd(1.0))
     target = tmp_path / "victim.json"
     target.write_text("{}", encoding="utf-8")
     ledger.unlink()
     ledger.symlink_to(target)
     with pytest.raises(ConfigurationError, match="symbolic link"):
-        budget.reserve_before_call(0.1)
+        asyncio.run(budget.reserve_before_call(0.1))
     assert ledger.is_symlink()
     assert target.read_text(encoding="utf-8") == "{}"
 
@@ -832,15 +773,15 @@ def test_a_ledger_link_swapped_in_between_transactions_is_refused(tmp_path: Path
 def test_a_negative_day_value_fails_closed(tmp_path: Path):
     import json
 
-    from fairlib.core.budget import _utc_day_key
+    from fairlib.core.budget import utc_day_key
 
     ledger = tmp_path / "day.json"
     budget = _ledger_budget(ledger)
-    ledger.write_text(json.dumps({_utc_day_key(): -100.0}), encoding="utf-8")
+    ledger.write_text(json.dumps({utc_day_key(): -100.0}), encoding="utf-8")
     with pytest.raises(ConfigurationError, match="negative"):
-        budget.reserve_before_call(0.1)
+        asyncio.run(budget.reserve_before_call(0.1))
     with pytest.raises(ConfigurationError, match="negative"):
-        _ledger_budget(ledger)
+        asyncio.run(_ledger_budget(ledger).day_spent_usd())
     assert budget.reserved_usd == 0.0
 
 
@@ -848,13 +789,13 @@ def test_reserved_is_exactly_zero_once_every_reservation_is_handed_back():
     """Reservations settled in another order than they were made leave no residue."""
     budget = CostBudget()
     for estimate in (0.1, 0.2, 0.3):
-        budget.reserve_before_call(estimate)
-    budget.release_reservation(0.3)
+        asyncio.run(budget.reserve_before_call(estimate))
+    asyncio.run(budget.release_reservation(0.3))
     # Holds still open are never snapped away: 0.3 of them is left here.
     assert budget.reserved_usd == pytest.approx(0.3)
-    budget.consume_reservation(0.1, None)
+    asyncio.run(budget.consume_reservation(0.1, None))
     assert budget.reserved_usd == pytest.approx(0.2)
-    budget.release_reservation(0.2)
+    asyncio.run(budget.release_reservation(0.2))
     assert budget.reserved_usd == 0.0
 
 
@@ -865,9 +806,9 @@ def test_reserved_is_exactly_zero_once_every_reservation_is_handed_back():
 )
 def test_reserved_snaps_to_zero_only_below_the_hold_tolerance(left_open, reserved):
     budget = CostBudget()
-    budget.reserve_before_call(1e-6)
-    budget.reserve_before_call(left_open)
-    budget.release_reservation(1e-6)
+    asyncio.run(budget.reserve_before_call(1e-6))
+    asyncio.run(budget.reserve_before_call(left_open))
+    asyncio.run(budget.release_reservation(1e-6))
     if reserved == 0.0:
         assert budget.reserved_usd == 0.0
     else:

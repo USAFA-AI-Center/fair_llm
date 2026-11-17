@@ -1,3 +1,4 @@
+# tests/core/test_generation_options.py
 """The provider-neutral generation-option vocabulary of the agent channel."""
 
 import pytest
@@ -40,12 +41,12 @@ def test_transport_header_and_structural_names_are_refused(name):
 
 def test_a_non_mapping_is_refused():
     with pytest.raises(ConfigurationError, match="must be a mapping"):
-        checked_generation_options(["max_tokens"])  # type: ignore[arg-type]
+        checked_generation_options(["max_tokens"])  # pyright: ignore[reportArgumentType]
 
 
 def test_a_non_str_key_is_refused():
     with pytest.raises(ConfigurationError, match="keys must be str"):
-        checked_generation_options({1: 2})  # type: ignore[dict-item]
+        checked_generation_options({1: 2})  # pyright: ignore[reportArgumentType]
 
 
 def test_a_str_subclass_key_cannot_pass_as_another_name():
@@ -100,7 +101,7 @@ def test_a_mapping_whose_items_are_not_pairs_is_refused_typed():
         def __len__(self):
             return 1
 
-        def items(self):
+        def items(self):  # pyright: ignore[reportIncompatibleMethodOverride]
             return [("max_tokens", 1, "extra")]
 
     with pytest.raises(ConfigurationError, match="could not be read"):
@@ -120,7 +121,7 @@ def test_a_mapping_whose_items_are_not_iterable_is_refused_typed():
         def __len__(self):
             return 1
 
-        def items(self):
+        def items(self):  # pyright: ignore[reportIncompatibleMethodOverride]
             return [7]
 
     with pytest.raises(ConfigurationError, match="could not be read"):
@@ -159,7 +160,7 @@ class _NameRaises(type):
     """A metaclass whose __name__ raises when read."""
 
     @property
-    def __name__(cls):
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("hostile __name__")
 
 
@@ -170,17 +171,17 @@ class _HostileKey(metaclass=_NameRaises):
 
 def test_a_key_whose_type_name_raises_is_refused_typed():
     with pytest.raises(ConfigurationError, match="keys must be str; got object"):
-        checked_generation_options({_HostileKey(): 5})
+        checked_generation_options({_HostileKey(): 5})  # pyright: ignore[reportArgumentType]
 
 
 def test_a_non_mapping_whose_type_name_raises_is_refused_typed():
     with pytest.raises(ConfigurationError, match="must be a mapping"):
-        checked_generation_options(_HostileKey())  # type: ignore[arg-type]
+        checked_generation_options(_HostileKey())  # pyright: ignore[reportArgumentType]
 
 
 def test_canonical_names_refuse_a_non_str_key_under_the_owner():
     with pytest.raises(ConfigurationError, match="Model call options keys must be str"):
-        canonical_option_names({1: 2}, "Model call options")  # type: ignore[dict-item]
+        canonical_option_names({1: 2}, "Model call options")  # pyright: ignore[reportArgumentType]
 
 
 def test_a_refusal_lists_at_most_five_names_and_counts_the_rest():
@@ -225,7 +226,7 @@ class TestScope:
         with generation_options_scope(None) as options:
             assert dict(options) == {}
             with pytest.raises(TypeError):
-                options["seed"] = 1  # type: ignore[index]
+                options["seed"] = 1  # pyright: ignore[reportIndexIssue]
 
     def test_a_nested_mapping_replaces_and_the_outer_returns_after_a_raise(self):
         from fairlib.core.generation_options import (

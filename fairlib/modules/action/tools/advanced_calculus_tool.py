@@ -1,50 +1,102 @@
+# fairlib/modules/action/tools/advanced_calculus_tool.py
 import ast
 import asyncio
 import math
-import sys
-import threading
-from typing import Callable, Dict, Optional, Type
+from typing import Callable, Dict, Literal, Optional, Type
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
-from fairlib.core.limits import exception_text, exception_type_name
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect, Taint, ToolCallContext, ToolOutput
 
 try:
     import sympy
-    from sympy import diff, integrate, symbols
+    from sympy import diff, integrate
 except ImportError:
     missing_extra_error(extra="math", purpose="AdvancedCalculusTool", package="sympy")
 
-_LOG10_2 = math.log10(2)
-
-# The one serialization point for SymPy's process-wide caches when the tool
-# evaluates on a worker thread.
-_COMPUTE_LOCK = threading.Lock()
-
 
 class CalculusInput(BaseModel):
-    """A symbolic calculus command."""
+    """A derivative or an integral of one expression in one variable.
 
+    A JSON number in a field is read as its text, so a bound sent as 0 is
+    the bound 0, and space around a field's text is ignored.
+    """
+
+    model_config = ConfigDict(coerce_numbers_to_str=True, str_strip_whitespace=True)
+
+    operation: Literal["derivative", "integral"] = Field(description="What to compute.")
     expression: str = Field(
-        description="A calculus command such as 'derivative(x**2, x)' or 'integral(x**2, x, 0, 1)'."
+        description="The function in Python math syntax, e.g. 'x**2 + sin(x)'."
     )
+    variable: str = Field(
+        description="The variable to differentiate or integrate by, e.g. 'x'."
+    )
+    lower: Optional[str] = Field(
+        default=None,
+        description=(
+            "Lower bound of a definite integral, e.g. '0'. Give lower and "
+            "upper together; omit both for an indefinite integral or a "
+            "derivative."
+        ),
+    )
+    upper: Optional[str] = Field(
+        default=None,
+        description="Upper bound of a definite integral, e.g. 'pi' or 'oo'.",
+    )
+
+    @model_validator(mode="after")
+    def _bounds_fit_the_operation(self) -> "CalculusInput":
+        """Refuse one bound without the other, and bounds on a derivative."""
+        if (self.lower is None) != (self.upper is None):
+            raise PydanticCustomError(
+                "calculus_one_bound",
+                "lower and upper are given together for a definite integral, "
+                "or not at all",
+            )
+        if self.operation == "derivative" and self.lower is not None:
+            raise PydanticCustomError(
+                "calculus_derivative_bounds",
+                "a derivative takes no bounds; omit lower and upper",
+            )
+        return self
+
+
+class CalculusResult(ToolOutput):
+    """A computed derivative or integral, with the input it answers.
+
+    value is SymPy's text for the result. lower and upper are SymPy's text
+    for the bounds of a definite integral, and None otherwise.
+    """
+
+    operation: Literal["derivative", "integral"]
+    expression: str
+    variable: str
+    lower: Optional[str] = None
+    upper: Optional[str] = None
+    value: str
+
+    def render(self) -> str:
+        respect = f"with respect to {self.variable} is: {self.value}"
+        if self.operation == "derivative":
+            return f"The derivative of {self.expression} {respect}"
+        if self.lower is None or self.upper is None:
+            return f"The indefinite integral of {self.expression} {respect}"
+        return (
+            f"The definite integral of {self.expression} from {self.lower} "
+            f"to {self.upper} {respect}"
+        )
 
 
 # The whole grammar an expression may use. Anything outside these tables
 # (attribute access, subscripts, keyword arguments, lambdas, comprehensions,
 # strings, names called as functions that are not listed) is rejected before
 # any SymPy object is built, so model-authored text never reaches an eval.
-# Power is handled by AdvancedCalculusTool._power, which bounds the size of
-# the numbers involved before SymPy computes anything.
 _BINARY_OPERATORS: Dict[
     Type[ast.operator], Callable[[sympy.Expr, sympy.Expr], sympy.Expr]
 ] = {
@@ -52,6 +104,7 @@ _BINARY_OPERATORS: Dict[
     ast.Sub: lambda a, b: a - b,
     ast.Mult: lambda a, b: a * b,
     ast.Div: lambda a, b: a / b,
+    ast.Pow: lambda a, b: a**b,
 }
 
 _UNARY_OPERATORS: Dict[Type[ast.unaryop], Callable[[sympy.Expr], sympy.Expr]] = {
@@ -109,198 +162,78 @@ _FUNCTIONS: Dict[str, Callable[..., sympy.Expr]] = {
     "abs": sympy.Abs,
 }
 
-
-def _log10_magnitude(value: sympy.Rational) -> float:
-    """log10 of the larger of a rational's numerator and denominator, from the
-    integer's logarithm, so no integer-to-text conversion (which the
-    interpreter itself limits) is ever attempted on a large value."""
-    magnitude = max(abs(int(value.p)), abs(int(value.q)))
-    return math.log10(magnitude) if magnitude > 1 else 0.0
-
-
-def _float_log10_magnitude(value: sympy.Float) -> float:
-    """log10 of a Float's magnitude, from its binary exponent, so a value far
-    beyond a Python float's range is still measurable; inf when the logarithm
-    itself is beyond a float."""
-    _, _, exponent, bits = value._mpf_
-    try:
-        return float(exponent + bits) * _LOG10_2
-    except OverflowError:
-        return math.inf
-
-
-def _largest_log10(value: sympy.Expr) -> float:
-    """log10 of the largest number, rational or float, anywhere in a built
-    value, 0.0 when it holds none. This is the one measure of "the numbers
-    in this expression" that every size check uses, so a coefficient SymPy
-    distributes or folds is measured wherever it ends up."""
-    return max(
-        [_log10_magnitude(r) for r in value.atoms(sympy.Rational)]
-        + [_float_log10_magnitude(f) for f in value.atoms(sympy.Float)],
-        default=0.0,
-    )
-
-
-def _exponent_over_limit(exponent: sympy.Expr, limit: int) -> bool:
-    """True when the magnitude of a numeric exponent exceeds the digit limit.
-    A Float exponent is measured from its binary exponent, so a float
-    exponent of ten to the 4004 is refused exactly as the integer one is."""
-    if exponent.is_Rational:
-        return abs(int(exponent)) > limit
-    if isinstance(exponent, sympy.Float):
-        return _float_log10_magnitude(exponent) > math.log10(limit)
-    return False
-
-
-def _split_arguments(inner: str) -> Optional[list[str]]:
-    """Split a command's argument text at its top-level commas.
-
-    A comma inside parentheses or brackets belongs to a nested call such as
-    log(x, 2), so it does not end an argument; the nested text is then the
-    expression grammar's to accept or refuse. None when the brackets do not
-    balance, which means the command's own closing parenthesis does not end
-    the text (text follows the call, or the call is not closed).
-    """
-    arguments: list[str] = []
-    depth = 0
-    start = 0
-    for index, char in enumerate(inner):
-        if char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth -= 1
-            if depth < 0:
-                return None
-        elif char == "," and depth == 0:
-            arguments.append(inner[start:index].strip())
-            start = index + 1
-    if depth != 0:
-        return None
-    arguments.append(inner[start:].strip())
-    return arguments
+# The most characters of a model's dotted name a refusal quotes back.
+_DOTTED_NAME_CHARS = 80
 
 
 class AdvancedCalculusTool(AbstractTool):
-    """
-    Symbolic differentiation and integration of single-variable expressions
-    using SymPy.
+    """Symbolic derivatives and integrals of one expression in one variable, with SymPy.
 
-    Commands are derivative(expr, var), integral(expr, var), and
-    integral(expr, var, lower, upper). Expressions use Python-style math
-    syntax, for example derivative(x**2 + sin(x), x).
+    The expression and the bounds are read with the ast module and built into
+    SymPy objects over a fixed allowlist; SymPy's own string parser
+    (sympify) falls back to eval, so it never sees the model-authored text.
 
-    Every failure is raised, never returned as text: a command the tool
-    cannot read (an unsupported command, the wrong number of arguments, text
-    outside the expression grammar, a symbol named like a SymPy constant, a
-    number beyond the size limit) is a ToolInputValidationError, and an
-    expression SymPy cannot evaluate (an Integral or Derivative left anywhere
-    in the result), a result with no value (nan, complex infinity, or the
-    bounds of an integral that oscillates without converging), or an
-    error inside SymPy, is a ToolInvocationError of the unknown kind. Both
-    carry the tool's name, so the executor reports the call as failed.
+    Every failure is raised, never returned as text: text outside the grammar
+    or a variable that is not a plain name is a ToolInputValidationError, and
+    a result SymPy could not finish or that has no value is a
+    ToolInvocationError of the unknown kind.
 
-    Expressions are parsed with the ast module and translated node by node
-    into SymPy objects over a fixed allowlist of operators, constants, and
-    functions. SymPy's own string parser (sympify) is never called: it falls
-    back to eval, and the expression text is model-authored.
-
-    The size of every number the tool handles is bounded by the
-    interpreter's own integer-literal digit limit (sys.get_int_max_str_digits,
-    0 meaning no limit). One measure, the largest number (rational or
-    float) anywhere in a value, is applied to every value the walker builds
-    after SymPy builds it: a value holding a number with more digits than
-    the limit, or a power whose exponent's integer part exceeds it (however
-    SymPy composed or distributed it), is refused before any further
-    computation. A power is also estimated from the largest number in its
-    base before it is evaluated, a definite integral before integrating, and
-    a result the interpreter cannot render within the limit is the same
-    refusal. The rule bounds the size of the numbers SymPy builds and
-    renders; the algorithmic cost of a symbolic computation on small numbers
-    is SymPy's own.
-
-    The expression is evaluated on a worker thread under one process-wide
-    lock, so the event loop stays free. The tool declares
-    IsolationLevel.BOUNDED, so once the executor holds a security manager
-    with compute bounds configured (limits.compute, or the manager's own
-    compute_bounds=) every dispatch runs in the bounded child, where the
-    tool is rebuilt from this class and evaluates the same way; a tripped
-    bound surfaces as ResourceExhaustedError at the tool boundary. The tool
-    itself holds no sandbox code. A MemoryError is never rendered as error
-    text: it leaves the tool, so the child reports its memory bound and an
-    in-process run reports a typed tool failure. The bounded child is a
-    resource bound, not isolation: it runs as the same user with the same
-    reach, and it is fairlib's own code that runs there.
+    The tool declares IsolationLevel.BOUNDED: with compute bounds configured
+    (limits.compute, or a security manager's compute_bounds) every call runs
+    in a bounded child, which stops a runaway computation at its bound (a
+    resource bound, not isolation). With none configured it runs in-process.
     """
 
     name = "advanced_calculus_tool"
-    # The description shows whole commands only. A signature with placeholder
-    # arguments is copied by a model as field names, and the one field is
-    # expression.
     description = (
-        "Computes derivatives and integrals with symbolic math. The expression "
-        "field holds one whole command, for example derivative(x**2, x) for a "
-        "derivative, integral(sin(x), x) for an indefinite integral, or "
-        "integral(x**2, x, 0, 2) for the definite integral from 0 to 2. The "
-        "function, the variable and any bounds are written inside the "
-        "command, never as separate fields."
+        "Computes the derivative or the integral of a function of one variable "
+        "with symbolic math. An integral with lower and upper bounds is "
+        "definite; without them it is indefinite."
     )
     input_schema = CalculusInput
-    output_schema = TextResult
+    output_schema = CalculusResult
     # Symbolic computation only; no I/O, no mutation.
     side_effect = SideEffect.READ_ONLY
-    # Runs in the bounded child once a manager with compute bounds is bound
-    # to the executor; in-process until then.
     isolation = IsolationLevel.BOUNDED
+    # Its results hold only the model's expression and the value computed.
+    output_taint = Taint.CLEAN
 
-    async def acall(self, tool_input: CalculusInput) -> ToolOutput:
-        """Run the calculus command and wrap its result in a TextResult.
-
-        Raises:
-            ToolInputValidationError: the command is unsupported, has the
-                wrong number of arguments, or holds an expression outside the
-                grammar or the size limit.
-            ToolInvocationError: SymPy could not evaluate the expression.
-
-        The expression is evaluated on a worker thread under the module
-        lock. A thread cannot be cancelled: with no bounds configured a
-        runaway expression keeps its thread busy and blocks interpreter
-        exit, the cost of running unbounded. Under configured bounds the
-        executor runs this same method inside the bounded child.
-        """
-        return TextResult(
-            result=await asyncio.to_thread(self._compute_locked, tool_input.expression)
-        )
-
-    def _compute_locked(self, expression: str) -> str:
-        """Evaluate under the module lock, one expression at a time."""
-        with _COMPUTE_LOCK:
-            return self._compute(expression)
-
-    def _compute(self, expression: str) -> str:
-        """
-        Parse and run a calculus command string.
-
-        Args:
-            expression: The command, such as 'derivative(x**2, x)' or
-                'integral(x**2, x, 0, 1)'.
-
-        Returns:
-            The result of the symbolic computation.
+    async def acall(
+        self, tool_input: CalculusInput, context: ToolCallContext
+    ) -> ToolOutput:
+        """Compute the derivative or integral on a worker thread, so the event loop stays free.
 
         Raises:
-            ToolInputValidationError: the command cannot be read.
-            ToolInvocationError: the computation failed.
+            ToolInputValidationError: a field is outside the expression
+                grammar, or the variable is not a plain name.
+            ToolInvocationError: SymPy could not compute a value.
         """
+        return await asyncio.to_thread(self._compute, tool_input)
+
+    def _compute(self, request: CalculusInput) -> CalculusResult:
+        """Parse the fields, compute with SymPy, and return the typed result."""
         try:
-            expression = expression.strip()
-
-            if expression.startswith("derivative("):
-                return self._handle_derivative(expression)
-            if expression.startswith("integral("):
-                return self._handle_integral(expression)
-            raise ToolInputValidationError(
-                "Unsupported command. Use 'derivative(...)' or 'integral(...)'.",
-                tool_name=self.name,
+            variable = self._parse_variable(request.variable)
+            expression = self._parse_expression(request.expression)
+            lower: Optional[str] = None
+            upper: Optional[str] = None
+            if request.operation == "derivative":
+                value = diff(expression, variable)
+            elif request.lower is None or request.upper is None:
+                value = integrate(expression, variable)
+            else:
+                a = self._parse_expression(request.lower)
+                b = self._parse_expression(request.upper)
+                lower, upper = str(a), str(b)
+                value = integrate(expression, (variable, a, b))
+            computed = self._computed(value, request.operation, request.expression)
+            return CalculusResult(
+                operation=request.operation,
+                expression=request.expression,
+                variable=request.variable,
+                lower=lower,
+                upper=upper,
+                value=str(computed),
             )
         except (MemoryError, ToolInvocationError):
             # A typed failure is already the tool's own; exhaustion is never
@@ -317,11 +250,9 @@ class AdvancedCalculusTool(AbstractTool):
                 retryable=False,
             ) from e
 
-    def _not_computed(self, what: str, expr_str: str) -> ToolInvocationError:
-        """The failure for an expression SymPy returned unevaluated."""
+    def _failure(self, message: str) -> ToolInvocationError:
         return ToolInvocationError(
-            f"Could not compute the {what} of {expr_str}: SymPy found no "
-            "closed form, or the expression uses functions it cannot handle.",
+            message,
             tool_name=self.name,
             kind=ToolInvocationError.Kind.UNKNOWN,
             retryable=False,
@@ -330,108 +261,28 @@ class AdvancedCalculusTool(AbstractTool):
     def _computed(self, value: sympy.Expr, what: str, expr_str: str) -> sympy.Expr:
         """Return a SymPy result that has a value, raising for one that does not.
 
-        The check is structural, anywhere in the result: an Integral or a
-        Derivative SymPy left unevaluated (whole or as a part, such as the
-        Derivative(re(x), x) inside the derivative of abs(x)) is a
-        computation that did not finish; an AccumBounds is SymPy's bound on
-        the limit points of an integral that oscillates and does not
-        converge, as for the integral of sin(x) from 0 to oo; and nan or zoo
-        (complex infinity) is no value at all, as for the integral of 1/x
-        from -1 to 1. An infinite oo or -oo is a value: the integral diverges
-        to it.
+        The check looks anywhere in the result: an unevaluated Integral or
+        Derivative (such as the Derivative(re(x), x) inside the derivative of
+        abs(x)) did not finish; an AccumBounds bounds an integral that
+        oscillates without converging (sin(x) from 0 to oo); nan or zoo is no
+        value (1/x from -1 to 1). An infinite oo or -oo is a value.
         """
         if value.has(sympy.Integral, sympy.Derivative):
-            raise self._not_computed(what, expr_str)
+            raise self._failure(
+                f"Could not compute the {what} of {expr_str}: SymPy found no "
+                "closed form, or the expression uses functions it cannot handle."
+            )
         if value.has(sympy.AccumBounds):
-            raise ToolInvocationError(
+            raise self._failure(
                 f"The {what} of {expr_str} does not converge: it oscillates, "
-                "and SymPy gives only bounds on its limit points, not a value.",
-                tool_name=self.name,
-                kind=ToolInvocationError.Kind.UNKNOWN,
-                retryable=False,
+                "and SymPy gives only bounds on its limit points, not a value."
             )
         if value.has(sympy.nan, sympy.zoo):
-            raise ToolInvocationError(
+            raise self._failure(
                 f"The {what} of {expr_str} has no value: SymPy's result is "
-                "undefined (nan) or complex infinity (zoo).",
-                tool_name=self.name,
-                kind=ToolInvocationError.Kind.UNKNOWN,
-                retryable=False,
+                "undefined (nan) or complex infinity (zoo)."
             )
         return value
-
-    def _arguments(self, command: str, name: str, example: str) -> list[str]:
-        """The top-level arguments of a name(...) command that is the whole text."""
-        arguments = (
-            _split_arguments(command[len(name) + 1 : -1])
-            if command.endswith(")")
-            else None
-        )
-        if arguments is None:
-            raise ToolInputValidationError(
-                f"{name}(...) must be the whole command: one call whose closing "
-                f"parenthesis ends the text, for example {example}.",
-                tool_name=self.name,
-            )
-        return arguments
-
-    def _handle_derivative(self, command: str) -> str:
-        """
-        Compute a derivative from a 'derivative(expr, var)' command.
-
-        Returns:
-            The derivative.
-        """
-        arguments = self._arguments(command, "derivative", "derivative(x**2, x)")
-        if len(arguments) != 2:
-            raise ToolInputValidationError(
-                "derivative takes an expression and a variable, for example "
-                "derivative(x**2, x).",
-                tool_name=self.name,
-            )
-        expr_str, var_str = arguments
-
-        var = self._parse_variable(var_str)
-        expr = self._parse_expression(expr_str)
-        derivative = self._text(self._computed(diff(expr, var), "derivative", expr_str))
-
-        return (
-            f"The derivative of {expr_str} with respect to {var_str} is: {derivative}"
-        )
-
-    def _handle_integral(self, command: str) -> str:
-        """
-        Compute an indefinite or definite integral from an 'integral(...)' command.
-
-        Returns:
-            The integral.
-        """
-        parts = self._arguments(command, "integral", "integral(sin(x), x)")
-        if len(parts) not in (2, 4):
-            raise ToolInputValidationError(
-                "Invalid number of arguments for 'integral'. Expected 2 or 4: "
-                "integral(expression, variable) or "
-                "integral(expression, variable, lower, upper).",
-                tool_name=self.name,
-            )
-
-        expr_str, var_str = parts[0], parts[1]
-        var = self._parse_variable(var_str)
-        expr = self._parse_expression(expr_str)
-
-        if len(parts) == 2:
-            result = self._text(
-                self._computed(integrate(expr, var), "integral", expr_str)
-            )
-            return f"The indefinite integral of {expr_str} with respect to {var_str} is: {result}"
-
-        a = self._parse_expression(parts[2])
-        b = self._parse_expression(parts[3])
-        self._check_definite_size(expr, a, b)
-        result = self._text(
-            self._computed(integrate(expr, (var, a, b)), "integral", expr_str)
-        )
-        return f"The definite integral of {expr_str} from {self._text(a)} to {self._text(b)} with respect to {var_str} is: {result}"
 
     def _parse_variable(self, var_str: str) -> sympy.Symbol:
         """Return the Symbol for a variable name; the name must be a plain identifier."""
@@ -443,7 +294,7 @@ class AdvancedCalculusTool(AbstractTool):
             raise ToolInputValidationError(
                 f"'{var_str}' is not a variable name", tool_name=self.name
             )
-        return symbols(var_str)
+        return sympy.Symbol(var_str)
 
     def _parse_expression(self, expr_str: str) -> sympy.Expr:
         """Translate expression text into a SymPy expression over the allowlist.
@@ -475,108 +326,15 @@ class AdvancedCalculusTool(AbstractTool):
             tool_name=self.name,
         )
 
-    def _too_large(self, what: str) -> ToolInputValidationError:
-        return ToolInputValidationError(
-            f"{what} is too large to evaluate (the limit is "
-            f"{sys.get_int_max_str_digits()} digits)",
-            tool_name=self.name,
-        )
-
-    def _text(self, value: sympy.Expr) -> str:
-        """Render a SymPy value, refusing one the interpreter cannot convert
-        within the digit limit; the estimates on the way in keep evaluation
-        cheap, and this keeps the result within the same rule."""
-        try:
-            return str(value)
-        except ValueError as e:
-            raise self._too_large("The result") from e
-
-    def _check_size(self, value: sympy.Expr) -> sympy.Expr:
-        """Return value, refusing a built value that holds a number beyond
-        the digit limit anywhere in it, or a power whose exponent's integer
-        part exceeds it.
-
-        The check runs on the value SymPy produced, not on the operands, so an
-        exponent SymPy composed from bounded parts ((x**4300)**4300,
-        exp(n*log(x))) or a coefficient it distributed (a power of c times x
-        becomes that power of c times that power of x) is measured after the
-        fact.
-        """
-        limit = sys.get_int_max_str_digits()
-        if not limit:
-            return value
-        if _largest_log10(value) >= limit:
-            raise self._too_large("A number in the expression")
-        for power in value.atoms(sympy.Pow):
-            if _exponent_over_limit(power.exp, limit):
-                raise self._too_large("An exponent in the expression")
-        return value
-
-    def _power(self, base: sympy.Expr, exponent: sympy.Expr) -> sympy.Expr:
-        """Raise base to exponent within the digit limit.
-
-        SymPy evaluates a numeric power eagerly, so 9**9**9 would otherwise
-        spend the process computing a 370-million-digit integer; it extracts
-        the integer part of a rational exponent the same way, and it
-        distributes a power over a coefficient (a power of c times x becomes
-        that power of c times that power of x). An exponent whose integer
-        part exceeds the limit is refused whatever the base (an irrational
-        base such as sqrt(2) still yields an exact integer power, and a
-        symbolic base meets the exponent again under integration), and the
-        power is estimated as exponent times the digits of the largest number
-        in the base before it is evaluated.
-        """
-        limit = sys.get_int_max_str_digits()
-        if limit and isinstance(exponent, (sympy.Rational, sympy.Float)):
-            if _exponent_over_limit(exponent, limit):
-                raise self._too_large("An exponent in the expression")
-            if float(abs(exponent)) * _largest_log10(base) >= limit:
-                raise self._too_large("A power in the expression")
-        return self._check_size(base**exponent)
-
-    def _check_definite_size(
-        self, expr: sympy.Expr, lower: sympy.Expr, upper: sympy.Expr
-    ) -> None:
-        """Refuse a definite integral whose value would exceed the digit limit.
-
-        Integrating raises the expression's largest power by one and
-        evaluates it at the bounds, so the result's digits are estimated as
-        that power plus one times the logarithm of the largest number in
-        either bound, plus the digits of the largest number in the
-        expression.
-        """
-        limit = sys.get_int_max_str_digits()
-        if not limit:
-            return
-        bound_log10 = max(_largest_log10(lower), _largest_log10(upper))
-        top_power = max(
-            (
-                abs(int(p.exp))
-                for p in expr.atoms(sympy.Pow)
-                if p.exp.is_Rational or isinstance(p.exp, sympy.Float)
-            ),
-            default=1,
-        )
-        estimate = (top_power + 1) * bound_log10 + _largest_log10(expr)
-        if estimate >= limit:
-            raise self._too_large("The definite integral")
-
     def _build(self, node: ast.expr) -> sympy.Expr:
         """Recursively build the SymPy object for one allowlisted AST node."""
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
-            return self._power(self._build(node.left), self._build(node.right))
-
         if isinstance(node, ast.BinOp) and type(node.op) in _BINARY_OPERATORS:
-            return self._check_size(
-                _BINARY_OPERATORS[type(node.op)](
-                    self._build(node.left), self._build(node.right)
-                )
+            return _BINARY_OPERATORS[type(node.op)](
+                self._build(node.left), self._build(node.right)
             )
 
         if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPERATORS:
-            return self._check_size(
-                _UNARY_OPERATORS[type(node.op)](self._build(node.operand))
-            )
+            return _UNARY_OPERATORS[type(node.op)](self._build(node.operand))
 
         if isinstance(node, ast.Constant):
             if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
@@ -584,7 +342,7 @@ class AdvancedCalculusTool(AbstractTool):
                     "Only numeric constants are allowed", tool_name=self.name
                 )
             if isinstance(node.value, int):
-                return self._check_size(sympy.Integer(node.value))
+                return sympy.Integer(node.value)
             if not math.isfinite(node.value):
                 raise ToolInputValidationError(
                     "Only finite numeric constants are allowed", tool_name=self.name
@@ -603,17 +361,44 @@ class AdvancedCalculusTool(AbstractTool):
                 )
             return sympy.Symbol(node.id)
 
+        if isinstance(node, ast.Attribute):
+            dotted = bounded(ast.unparse(node), _DOTTED_NAME_CHARS)
+            if node.attr in _CONSTANTS:
+                raise ToolInputValidationError(
+                    f"'{dotted}' is not supported: write the constant by its "
+                    f"bare name, as {node.attr}.",
+                    tool_name=self.name,
+                )
+            raise ToolInputValidationError(
+                f"'{dotted}' is not supported: write a name bare, without a dot.",
+                tool_name=self.name,
+            )
+
         if isinstance(node, ast.Call):
             func = node.func
+            supported = f"Supported functions: {', '.join(sorted(_FUNCTIONS))}"
+            if isinstance(func, ast.Attribute):
+                dotted = bounded(ast.unparse(func), _DOTTED_NAME_CHARS)
+                if func.attr in _FUNCTIONS:
+                    raise ToolInputValidationError(
+                        f"'{dotted}' is not supported: write the function by its "
+                        f"bare name, as {func.attr}(...).",
+                        tool_name=self.name,
+                    )
+                raise ToolInputValidationError(
+                    f"'{dotted}' is not supported: call a function by its bare "
+                    f"name. {supported}",
+                    tool_name=self.name,
+                )
             if not isinstance(func, ast.Name):
                 raise ToolInputValidationError(
-                    f"Unsupported call target: {type(func).__name__}",
+                    "Only a function named by its bare name can be called. "
+                    f"{supported}",
                     tool_name=self.name,
                 )
             if func.id not in _FUNCTIONS:
                 raise ToolInputValidationError(
-                    f"Unsupported function '{func.id}'. Supported functions: "
-                    f"{', '.join(sorted(_FUNCTIONS))}",
+                    f"Unsupported function '{func.id}'. {supported}",
                     tool_name=self.name,
                 )
             if node.keywords or any(isinstance(arg, ast.Starred) for arg in node.args):
@@ -623,13 +408,12 @@ class AdvancedCalculusTool(AbstractTool):
                 )
             arguments = [self._build(arg) for arg in node.args]
             try:
-                result = _FUNCTIONS[func.id](*arguments)
+                return _FUNCTIONS[func.id](*arguments)
             except TypeError as e:
                 raise ToolInputValidationError(
                     f"'{func.id}' was called with the wrong number of arguments",
                     tool_name=self.name,
                 ) from e
-            return self._check_size(result)
 
         raise ToolInputValidationError(
             f"Unsupported expression syntax: {type(node).__name__}",

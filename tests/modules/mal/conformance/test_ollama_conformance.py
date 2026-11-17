@@ -1,189 +1,157 @@
-# test_ollama_conformance.py
+# tests/modules/mal/conformance/test_ollama_conformance.py
 
-"""The OllamaAdapter through the shared chat-model conformance suite."""
+"""The OllamaAdapter through the model adapter suite, on a fake HTTP transport.
+
+The httpx client is the real one, so a body, a status and a stream line reach the
+adapter as they do from a server.
+"""
 
 import asyncio
-import contextlib
 import json
-from unittest.mock import AsyncMock, MagicMock
+from typing import Any, Dict, List
 
+import httpx
 import pytest
 
-httpx = pytest.importorskip("httpx", reason="httpx not installed")
-
-from fairlib.conformance import (
-    ChatModelConformanceCase,
-    CheckStatus,
-    acheck_chat_model_conformance,
-)
-from fairlib.core.message import Message, Usage
+from fairlib.conformance import CheckStatus, check_conformance
+from fairlib.conformance.model_adapters import ModelAdapterCase, ModelScenario
 from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+from tests.modules.mal.adapter_access import use_client
 
-_REPLY = "ready."
-_CHUNK_TEXTS = (_REPLY[:3], _REPLY[3:])
+_CONTROL_TEXTS = frozenset({"<|im_start|>", "<|im_end|>"})
+_RENDERED = "<|im_start|>the text the template renders"
 
-
-class _FakeStreamResponse:
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc_info):
-        return False
-
-    def raise_for_status(self) -> None:
-        return None
-
-    async def aiter_lines(self):
-        for text in _CHUNK_TEXTS:
-            yield json.dumps({"message": {"content": text}})
-        yield json.dumps(
-            {
-                "message": {"content": ""},
-                "done": True,
-                "done_reason": "stop",
-                "prompt_eval_count": 9,
-                "eval_count": 1,
-                "total_duration": 3_000_000,
-            }
-        )
+# A served model whose template renders a paired tool turn, so the tool turn row runs.
+_SHOW = {
+    "capabilities": ["completion", "tools"],
+    "template": (
+        '<|im_start|>{{ if eq .Role "tool" }}{{ .Content }}{{ end }}'
+        "{{ .ToolCalls }}<|im_end|>"
+    ),
+    "model_info": {
+        "tokenizer.ggml.tokens": ["hi", "<|im_start|>", "<|im_end|>"],
+        "tokenizer.ggml.token_type": [1, 3, 3],
+    },
+}
 
 
-def _conforming_case(options=None) -> ChatModelConformanceCase:
-    """The case over a fresh adapter; options are its construction options.
-
-    The case built without options supplies construction_stop_case, which
-    builds this case again with one construction stop.
-    """
-    adapter = OllamaAdapter(
-        model_name="conformance-llama", vision=True, options=options
-    )
-
-    response = MagicMock()
-    response.raise_for_status = MagicMock()
-    response.json.return_value = {
+def _counted(done_reason: str = "stop", completion: int = 2) -> Dict[str, Any]:
+    return {
         "model": "conformance-llama",
-        "message": {"role": "assistant", "content": _REPLY},
         "prompt_eval_count": 9,
-        "eval_count": 1,
+        "eval_count": completion,
         "total_duration": 3_000_000,
-        "done_reason": "stop",
+        "done": True,
+        "done_reason": done_reason,
     }
-    # A request carrying a tool turn reads /api/show; this reply states no
-    # native tool-result support, so the case exercises the declared-False
-    # path on purpose.
-    show = MagicMock()
-    show.raise_for_status = MagicMock()
-    show.json.return_value = {
-        "capabilities": ["completion"],
-        "template": "",
-        "model_info": {
-            "tokenizer.ggml.tokens": ["hi", "<|im_start|>", "<|im_end|>"],
-            "tokenizer.ggml.token_type": [1, 3, 3],
+
+
+def _lines(*frames: Dict[str, Any]) -> bytes:
+    return b"".join(json.dumps(frame).encode() + b"\n" for frame in frames)
+
+
+def _chat(scenario: ModelScenario, body: Dict[str, Any]) -> httpx.Response:
+    """What the chat endpoint answers; a reply names the last turn, so a crossing shows."""
+    text = f"ready: {body['messages'][-1]['content']}"
+    if scenario is ModelScenario.TRANSIENT_FAILURE:
+        raise httpx.ConnectError("transport down")
+    if body.get("_debug_render_only"):
+        return httpx.Response(
+            200, json={"_debug_info": {"rendered_template": _RENDERED}}
+        )
+    if body["stream"]:
+        if scenario is ModelScenario.BILLED_STREAM_FAILURE:
+            # The server has counted the reply, and its last line cannot be read.
+            unreadable = {"message": {"content": ["not", "text"]}, **_counted()}
+            return httpx.Response(
+                200, content=_lines({"message": {"content": text}}, unreadable)
+            )
+        return httpx.Response(
+            200,
+            content=_lines(
+                {"message": {"content": text[:3]}},
+                {"message": {"content": text[3:]}},
+                {"message": {"content": ""}, **_counted()},
+            ),
+        )
+    if scenario is ModelScenario.BILLED_REFUSAL:
+        return httpx.Response(
+            200, json={"message": {"content": ["not", "text"]}, **_counted()}
+        )
+    if scenario is ModelScenario.CUT_OFF:
+        return httpx.Response(
+            200,
+            json={"message": {"content": "cut"}, **_counted("length", completion=1)},
+        )
+    return httpx.Response(200, json={"message": {"content": text}, **_counted()})
+
+
+def _make(scenario: ModelScenario) -> OllamaAdapter:
+    failures: List[Exception] = []
+    if scenario is ModelScenario.SETTLE_FAILURE:
+        failures.append(httpx.ConnectError("the server is still starting"))
+
+    hung: List[bool] = []
+
+    async def serve(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0)
+        if request.url.path == "/api/show":
+            if failures:
+                raise failures.pop()
+            return httpx.Response(200, json=_SHOW)
+        if scenario is ModelScenario.HANGS and not hung:
+            hung.append(True)
+            await asyncio.Event().wait()
+        return _chat(scenario, json.loads(request.content))
+
+    adapter = OllamaAdapter(model_name="conformance-llama", vision=True)
+    use_client(adapter, httpx.AsyncClient(transport=httpx.MockTransport(serve)))
+    return adapter
+
+
+def _report() -> Any:
+    case = ModelAdapterCase(
+        make=_make,
+        expected_control_texts=_CONTROL_TEXTS,
+        media_samples={
+            "image/jpeg": b"\xff\xd8\xffconformance-frame",
+            "image/webp": b"RIFF\x00\x00\x00\x00WEBPconformance-frame",
         },
-    }
-
-    held: dict = {"gate": None}
-
-    @contextlib.contextmanager
-    def install_gate(gate):
-        # Every reply the fake serves waits in the gate while it is installed.
-        held["gate"] = gate
-        try:
-            yield
-        finally:
-            held["gate"] = None
-
-    async def post(url: str, **kwargs: object) -> MagicMock:
-        gate = held["gate"]
-        if url.endswith("/api/show"):
-            return show
-        if gate is None:
-            return response
-        # The sync invoke runs this on a loop of its own per call.
-        async with gate.ahold():
-            return response
-
-    client = MagicMock()
-    client.post = AsyncMock(side_effect=post)
-    client.stream = MagicMock(side_effect=lambda *args, **kwargs: _FakeStreamResponse())
-    adapter.client = client
-
-    def recorded_request() -> object:
-        chats = [
-            call
-            for call in client.post.call_args_list
-            if not call.args[0].endswith("/api/show")
-        ]
-        return chats[-1].kwargs.get("json") if chats else None
-
-    @contextlib.contextmanager
-    def failure_mode():
-        healthy = client.post
-        client.post = AsyncMock(side_effect=httpx.ConnectError("transport down"))
-        try:
-            yield
-        finally:
-            client.post = healthy
-
-    @contextlib.contextmanager
-    def billed_failure_mode():
-        # A counted reply whose content the adapter cannot read.
-        unreadable = MagicMock()
-        unreadable.raise_for_status = MagicMock()
-        unreadable.json.return_value = {
-            "model": "conformance-llama",
-            "message": {"role": "assistant", "content": ["not", "text"]},
-            "prompt_eval_count": 1000,
-            "eval_count": 50,
-            "done": True,
-            "done_reason": "stop",
-        }
-
-        async def counted(url: str, **kwargs: object) -> MagicMock:
-            return show if url.endswith("/api/show") else unreadable
-
-        healthy = client.post
-        client.post = AsyncMock(side_effect=counted)
-        try:
-            yield Usage(prompt_tokens=1000, completion_tokens=50)
-        finally:
-            client.post = healthy
-
-    return ChatModelConformanceCase(
-        model=adapter,
-        recorded_request=recorded_request,
-        failure_mode=failure_mode,
-        billed_failure_mode=billed_failure_mode,
-        vision_sample=Message(
-            role="user",
-            content="what is in this image?",
-            images=(b"\xff\xd8\xffconformance-frame",),
+        cannot_happen=frozenset(
+            {
+                # The adapter holds no credential and sends none, and the server
+                # asks for none.
+                ModelScenario.AUTH_FAILURE,
+                # The server trims an over-long prompt to num_ctx and answers; its
+                # chat endpoint refuses no prompt for length.
+                ModelScenario.CONTEXT_OVERFLOW,
+            }
         ),
-        timeout_seconds=10,
-        expected_control_texts=frozenset({"<|im_start|>", "<|im_end|>"}),
-        construction_stop_case=(
-            None if options else lambda stop: _conforming_case({"stop": [stop]})
-        ),
-        concurrency_gate=install_gate,
     )
+    return asyncio.run(asyncio.wait_for(check_conformance(case), 120))
 
 
-def test_ollama_adapter_conforms():
-    report = asyncio.run(
-        asyncio.wait_for(acheck_chat_model_conformance(_conforming_case()), 60)
-    )
+def test_ollama_adapter_conforms() -> None:
+    report = _report()
     assert report.ok, report.render()
-    off_loop = next(
-        f for f in report.findings if f.check == "ainvoke_budget_steps_off_loop"
-    )
-    assert off_loop.status is CheckStatus.PASSED, report.render()
-    merge = next(f for f in report.findings if f.check == "construction_stop_merge")
-    assert merge.status is CheckStatus.PASSED, report.render()
-    billed = next(f for f in report.findings if f.check == "billed_failure_accounting")
-    assert billed.status is CheckStatus.PASSED, report.render()
-    concurrent = next(f for f in report.findings if f.check == "concurrent_calls")
-    assert concurrent.status is CheckStatus.PASSED, report.render()
-    assert "64 in flight together" in concurrent.detail, report.render()
-    for check in ("control_token_texts_declared", "control_token_text_inert"):
-        finding = next(f for f in report.findings if f.check == check)
-        assert finding.status is CheckStatus.PASSED, report.render()
+    assert report.subject == "OllamaAdapter", report.render()
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "billed_refusal_carries_usage",
+        "billed_stream_failure_carries_usage",
+        "control_token_texts_declared",
+        "control_token_texts_complete",
+        "tool_turn_carried",
+        "image_carried",
+        "schema_carried",
+        "settle_answers_at_once_after_it_reads",
+        "declarations_around_settle",
+        "settle_failure_reads_again",
+    ],
+)
+def test_the_rows_that_prove_this_adapter_pass_rather_than_step_aside(row: str) -> None:
+    (finding,) = [f for f in _report().findings if f.check == row]
+    assert finding.status is CheckStatus.PASSED, finding.detail

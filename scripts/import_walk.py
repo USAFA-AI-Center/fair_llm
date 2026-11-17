@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
+# scripts/import_walk.py
 """Import every fairlib module and check each optional-dependency refusal.
 
 An extra counts as installed when every requirement pyproject declares for
 it, followed through fair-llm[...] references, is installed at a version it
 admits. Every module must import, or raise MissingExtraError naming an extra
 this environment does not install. A MissingExtraError naming an installed
-extra, one naming no extra (a missing base package), and any other import
-failure fail the walk. --require NAME also fails it when the named extra is
-not installed, so a job cannot pass on an install that left its extra out.
+extra and any other import failure fail the walk. --require NAME also fails it
+when the named extra is not installed, so a job cannot pass on an install that
+left its extra out.
 
 Usage: python scripts/import_walk.py [--require NAME ...]
 Exit 0 on a clean walk, 1 otherwise.
@@ -90,9 +91,7 @@ def walk(
         try:
             importlib.import_module(name)
         except MissingExtraError as exc:
-            if exc.extra is None:
-                failures.append(f"{name}: refused for a missing base package: {exc}")
-            elif exc.extra in installed:
+            if exc.extra in installed:
                 failures.append(
                     f"{name}: refused naming extra {exc.extra!r}, which is installed: {exc}"
                 )

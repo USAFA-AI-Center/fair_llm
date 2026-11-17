@@ -1,15 +1,16 @@
-# fairlib.modules.memory/_compaction_text.py
+# fairlib/modules/memory/_compaction_text.py
 """Banner vocabulary and cleaning for text compaction writes back into memory.
 
-Two compaction paths turn untrusted text into prompt-facing Messages: the
-model-written summary and re-grounded artifact bodies read from disk. Both
-are framed by banner lines the model reads as framework structure, so this
-module owns those banners and the cleaning every body passes through.
+Two paths turn untrusted text into prompt-facing Messages: the summary a
+compaction's model writes and the file bodies FileContextProvider reads from
+disk. Both are framed by banner lines the model reads as framework
+structure, so this module owns those banners and the cleaning every body
+passes through.
 When text_hygiene.strip_invisible is on, invisible characters are stripped
 first (so a banner split with zero-width characters reconstitutes and is
 then caught); then any spelled-out banner phrase is rewritten to a
-hyphenated token. The framework's own detection of summaries and
-re-grounded messages keys on Message metadata, never on this text; the
+hyphenated token. The framework's own detection of summaries and file
+context keys on Message provenance, never on this text; the
 rewrite only keeps the model from reading a fake boundary. Visual forgery
 is unbounded (lookalike letters, spacing tricks the grammar below does not
 model), so this is defense in depth, not a security boundary.
@@ -23,11 +24,12 @@ import unicodedata
 from fairlib.core.text_hygiene import strip_invisible_text
 
 __all__ = [
-    "RE_GROUND_BANNER_CLOSE",
-    "RE_GROUND_BANNER_OPEN_PREFIX",
+    "FILE_BANNER_CLOSE",
+    "FILE_BANNER_OPEN_PREFIX",
     "SUMMARY_BANNER_CLOSE",
     "SUMMARY_BANNER_OPEN",
     "clean_untrusted_body",
+    "cut_marker",
     "neutralize_compaction_banners",
     "scrub_untrusted_body",
 ]
@@ -36,10 +38,10 @@ __all__ = [
 SUMMARY_BANNER_OPEN = "--- Start of Summarized Conversation ---"
 SUMMARY_BANNER_CLOSE = "--- End of Summarized Conversation ---"
 
-# Banner lines that frame a re-grounded artifact body. The opening banner
-# carries the artifact name after the prefix, so only the prefix is fixed.
-RE_GROUND_BANNER_OPEN_PREFIX = "--- Re-grounded artifact"
-RE_GROUND_BANNER_CLOSE = "--- End re-grounded artifact ---"
+# Banner lines that frame a file body. The opening banner carries the file
+# name after the prefix, so only the prefix is fixed.
+FILE_BANNER_OPEN_PREFIX = "--- Untrusted file content:"
+FILE_BANNER_CLOSE = "--- End of untrusted file content ---"
 
 # Unicode general category Pd (dash punctuation) for unidata_version 16.0.0,
 # vendored as inclusive ranges the same way core.text_hygiene vendors the
@@ -115,12 +117,12 @@ _WS = r"[\s\u2800]"
 # close forms come first so the open-prefix pattern cannot split them.
 _SUMMARIZED = r"(?:the" + _WS + r"+)?summari[sz]ed" + _WS + r"+conversations?"
 
-# The joiner between "re" and "grounded" is one bounded character class of
-# whitespace or bar characters, never two adjacent optional quantifiers: an
-# ambiguous split such as whitespace-optional-dash-whitespace lets a long
-# whitespace run after "re" backtrack quadratically.
-_RE_GROUNDED = (
-    r"re[\s\u2800" + _DASH_CLASS_CHARS + r"]{0,3}grounded" + _WS + r"+artifacts?"
+# The joiner between "untrusted" and "file" is one bounded character class
+# of whitespace or bar characters, never two adjacent optional quantifiers:
+# an ambiguous split such as whitespace-optional-dash-whitespace lets a long
+# whitespace run after "untrusted" backtrack quadratically.
+_FILE_CONTENT = (
+    r"untrusted[\s\u2800" + _DASH_CLASS_CHARS + r"]{0,3}file" + _WS + r"+contents?"
 )
 _BANNER_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
@@ -140,13 +142,13 @@ _BANNER_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
             + r"+)?(?:the"
             + _WS
             + r"+)?"
-            + _RE_GROUNDED
+            + _FILE_CONTENT
             + r"\b",
             re.I,
         ),
-        "End-re-grounded-artifact",
+        "End-of-untrusted-file-content",
     ),
-    (re.compile(r"\b" + _RE_GROUNDED + r"\b", re.I), "Re-grounded-artifact"),
+    (re.compile(r"\b" + _FILE_CONTENT + r"\b", re.I), "Untrusted-file-content"),
 )
 
 # Bars and blanks touching a rewritten token are absorbed into one space,
@@ -204,14 +206,19 @@ def scrub_untrusted_body(text: str) -> str:
     return neutralize_compaction_banners(strip_invisible_text(text or ""))
 
 
+def cut_marker(omitted: int, unit: str = "chars") -> str:
+    """The marker that stands where a cut left out omitted units of a text."""
+    return f"...[{omitted} {unit} not shown]..."
+
+
 def clean_untrusted_body(text: str, max_chars: int) -> str:
     """Bound, then clean, an untrusted body the way scrub_untrusted_body does.
 
-    A body over max_chars keeps its head and ends with an ASCII marker naming
-    how many characters were dropped. A max_chars of 0 is unbounded.
+    A body over max_chars keeps its head and ends with the cut_marker naming
+    how many characters were left out. A max_chars of 0 is unbounded.
     """
     raw = text or ""
     if max_chars <= 0 or len(raw) <= max_chars:
         return scrub_untrusted_body(raw)
     omitted = len(raw) - max_chars
-    return f"{scrub_untrusted_body(raw[:max_chars])}...[truncated {omitted} chars]..."
+    return scrub_untrusted_body(raw[:max_chars]) + cut_marker(omitted)

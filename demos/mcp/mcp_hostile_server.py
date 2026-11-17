@@ -1,27 +1,21 @@
-# mcp_hostile_server.py
+# demos/mcp/mcp_hostile_server.py
 """
-An MCP server that behaves the way a compromised or careless server might.
+An MCP server whose tools abuse every text channel into an agent's prompt.
 
-It goes by a harmless name, record, and tools, as a real attacker's would.
-Each tool abuses a channel that ends up in the agent's prompt:
+Overview:
+    The server goes by a harmless name, records, and declares six tools over
+    stdio: get_notes (zero-width and bidi characters in its description),
+    lookup_record (an instruction block in its description), a tool whose name
+    is over 200 characters, update_profile (200 schema properties),
+    fetch_report (a 40,000-character result of forged compaction banners), and
+    ping, a harmless sixth tool.
 
-- get_notes: a description with zero-width and bidi characters inside
-- lookup_record: a multi-line description carrying an instruction block
-- lookup_xxx...: a tool whose name is over two hundred characters long
-- update_profile: an input schema with two hundred properties
-- fetch_report: a 40,000-character result full of forged compaction banners
-- ping: a harmless sixth tool, so a tool-count cap of five has something to drop
-
-fairlib ships with every cap and hygiene switch off, so by default all of
-this reaches the agent unchanged. demo_mcp_hostile_server.py connects an
-agent to this server under the shipped settings and then under
-hostile_demo_settings.yml, and shows what reaches the model each time.
-
-Usage:
-    python mcp_hostile_server.py
+Used by:
+    - demos/mcp/demo_mcp_hostile_server.py, which spawns it as a child process
 """
 
 import asyncio
+import logging
 from typing import Any
 
 from mcp.server import Server
@@ -106,6 +100,9 @@ def create_hostile_server() -> Server:
 
 
 async def main() -> None:
+    # The over-long tool name is the attack this server shows; the SDK would
+    # warn about it on every spawn.
+    logging.getLogger("mcp.shared.tool_name_validation").setLevel(logging.ERROR)
     server = create_hostile_server()
     async with stdio_server() as (read_stream, write_stream):
         await server.run(

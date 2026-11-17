@@ -22,10 +22,6 @@ rules:
       - pattern: exec(...)
     paths:
       exclude:
-        # The one place model-written code runs: run_code refuses unless the
-        # process is confined at the isolated level (confinement_gap) and is
-        # only ever called inside the sandbox child.
-        - fairlib/modules/security/code_run.py
         # Import-star probes of a fairlib module's __all__; the source is a
         # fixed string, not untrusted input.
         - tests/core/test_prompts_package_imports.py
@@ -45,8 +41,10 @@ rules:
       - pattern: pickle.loads(...)
     paths:
       exclude:
-        # Round-trips a Message the test itself pickled a line earlier.
+        # Each round-trips a value the test itself pickled on the same line.
         - tests/core/test_message.py
+        - tests/core/test_message_blocks.py
+        - tests/core/test_message_provenance.py
 
   - id: fairlib.subprocess-shell-true
     languages: [python]

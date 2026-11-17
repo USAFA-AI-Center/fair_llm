@@ -1,3 +1,4 @@
+# tests/core/test_limits.py
 """fairlib.core.limits: opt-in caps read from central settings."""
 
 from pathlib import Path
@@ -6,6 +7,8 @@ from typing import Iterator
 import pytest
 
 import fairlib.core.config as config_mod
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.config import configure_settings
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import (
@@ -52,6 +55,7 @@ def test_shipped_defaults_are_unlimited_and_off() -> None:
         if group == "orchestration":
             assert section.max_attempts == 0
             assert section.claim_lease_seconds > 0
+            assert section.poll_seconds > 0
             assert section.base_backoff_seconds >= 0
             assert section.max_backoff_seconds >= 0
             continue
@@ -213,14 +217,28 @@ def test_hook_and_verifier_feedback_bound_holds_against_a_lying_str(
 
 class _HostileClass:
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         raise RuntimeError("hostile __class__")
 
 
 class _LyingClass:
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return int
+
+
+def test_exact_isinstance_does_not_answer_for_an_exhausted_stack():
+    from fairlib.core.limits import exact_isinstance
+
+    class _Exhausted(type):
+        def __subclasscheck__(cls, subclass: type) -> bool:
+            raise RecursionError("maximum recursion depth exceeded")
+
+    class _Checked(metaclass=_Exhausted):
+        pass
+
+    with pytest.raises(RecursionError):
+        exact_isinstance(object(), _Checked)
 
 
 def test_exact_isinstance_uses_the_real_type():
@@ -231,7 +249,7 @@ def test_exact_isinstance_uses_the_real_type():
     assert exact_isinstance(_LyingClass(), int) is False
     assert exact_isinstance(_LyingClass(), _LyingClass) is True
     assert exact_isinstance(ValueError("x"), (TypeError, ValueError)) is True
-    assert exact_isinstance(object(), "not a type") is False
+    assert exact_isinstance(object(), "not a type") is False  # pyright: ignore[reportArgumentType, reportCallIssue]
 
 
 class TestExactBytes:
@@ -553,23 +571,21 @@ _BAD_INTS = ["abc", float("nan"), 1.9, True, -5, 10**30]
 
 
 def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
-    from unittest.mock import MagicMock
 
     from fairlib.core.budget import CostBudget
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.memory.summarization import SummarizingMemory
+    from fairlib.modules.memory.compactors import SummarizingCompactor
 
     if site == "write_tool_max_bytes":
-        WriteFileTool(tmp_path, max_bytes=value)  # type: ignore[arg-type]
+        WriteFileTool(tmp_path, max_bytes=value)  # pyright: ignore[reportArgumentType]
     elif site == "executor_max_observation_chars":
-        ToolExecutor(ToolRegistry(), max_observation_chars=value)  # type: ignore[arg-type]
+        ToolExecutor(ToolRegistry(), max_observation_chars=value)  # pyright: ignore[reportArgumentType]
     elif site in ("observation_snip_chars", "max_summary_chars"):
-        SummarizingMemory(MagicMock(spec=AbstractChatModel), **{site: value})
+        SummarizingCompactor(ChatModel(ScriptedAdapter([])), **{site: value})  # pyright: ignore[reportArgumentType]
     elif site == "budget_estimated_completion_tokens":
-        CostBudget(estimated_completion_tokens=value)  # type: ignore[arg-type]
+        CostBudget(estimated_completion_tokens=value)  # pyright: ignore[reportArgumentType]
     elif site == "budget_from_settings":
         import fairlib.core.config as config_mod
 
@@ -577,8 +593,6 @@ def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
             config_mod.settings.limits.budget, "estimated_completion_tokens", value
         )
         CostBudget.from_settings()
-    else:
-        CostBudget().cost_usd(value, 0)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -590,7 +604,6 @@ def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
         "max_summary_chars",
         "budget_estimated_completion_tokens",
         "budget_from_settings",
-        "budget_cost_usd",
     ],
 )
 def test_an_integer_setting_is_read_exactly(site, tmp_path, monkeypatch) -> None:
@@ -599,3 +612,130 @@ def test_an_integer_setting_is_read_exactly(site, tmp_path, monkeypatch) -> None
     for value in _BAD_INTS:
         with pytest.raises(ConfigurationError):
             _int_site(site, value, tmp_path, monkeypatch)
+
+
+class _RaisingRepr:
+    def __repr__(self) -> str:
+        raise RuntimeError("repr refused")
+
+    def __str__(self) -> str:
+        raise RuntimeError("str refused")
+
+
+class _NamelessMeta(type):
+    @property
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
+        raise RuntimeError("hostile __name__")
+
+
+class _Nameless(_RaisingRepr, metaclass=_NamelessMeta):
+    pass
+
+
+class _LyingText(str):
+    def __len__(self) -> int:
+        return 0
+
+
+def test_object_text_renders_through_the_named_conversion() -> None:
+    from fairlib.core.limits import object_text
+
+    assert object_text(12) == "12"
+    assert object_text("plain", repr) == "'plain'"
+    text = object_text(_LyingText("abc"))
+    assert type(text) is str and len(text) == 3
+
+
+def test_object_text_reads_a_raising_conversion_as_a_fixed_word() -> None:
+    from fairlib.core.limits import object_text
+
+    assert object_text(_RaisingRepr()) == "<unrenderable _RaisingRepr>"
+    assert object_text(_RaisingRepr(), repr) == "<unrenderable _RaisingRepr>"
+
+
+def test_object_text_survives_a_type_whose_name_raises() -> None:
+    from fairlib.core.limits import object_text
+
+    assert object_text(_Nameless(), repr) == "<unrenderable object>"
+
+
+class _Spoofed:
+    """An object whose __class__ claims a type it is not."""
+
+    @property
+    def __class__(self):  # noqa: D401  # pyright: ignore[reportIncompatibleMethodOverride]
+        return ChatModel
+
+
+def test_checked_returns_a_value_of_the_type() -> None:
+    from fairlib.core.limits import checked
+
+    model = ChatModel(ScriptedAdapter([]))
+    assert checked(model, ChatModel, "Owner") is model
+
+
+def test_checked_names_the_owner_the_type_and_what_it_got() -> None:
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.limits import checked
+
+    with pytest.raises(ConfigurationError) as refused:
+        checked(_Spoofed(), ChatModel, "Owner.llm", " Wrap an adapter.")
+    assert str(refused.value) == (
+        "Owner.llm takes a ChatModel; got _Spoofed. Wrap an adapter."
+    )
+    with pytest.raises(
+        ConfigurationError, match=r"^Owner takes an AgentEventBus; got int\.$"
+    ):
+        checked(1, AgentEventBus, "Owner")
+
+
+def _refusals() -> Iterator[tuple[object, str]]:
+    import asyncio
+
+    from fairlib.core.events import StreamSource
+    from fairlib.core.prompts import render_side_effect_hint
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.core.streaming import consume_model_stream
+    from fairlib.core.tool_registry import ToolRegistry
+    from fairlib.core.trace import TraceRecorder
+    from fairlib.modules.security.local_workspace import LocalWorkspace
+
+    model = ChatModel(ScriptedAdapter([]))
+    stream = consume_model_stream(
+        model,
+        [],
+        events=None,
+        source=StreamSource.PLANNER,
+        stream_filter=object(),  # pyright: ignore[reportArgumentType]
+    )
+    yield (
+        lambda: ChatModel(object()),  # pyright: ignore[reportArgumentType]
+        "ChatModel takes an AbstractModelAdapter; got object.",
+    )
+    yield (
+        lambda: SecurityManager(LocalWorkspace(), input_channel=object()),  # pyright: ignore[reportArgumentType]
+        "SecurityManager.input_channel takes an InputChannel; got object. None is accepted.",
+    )
+    yield (
+        lambda: asyncio.run(stream),
+        "consume_model_stream stream_filter takes an AbstractStreamFilter; got object. None is accepted.",
+    )
+    yield (
+        lambda: ToolRegistry().add_source(object()),  # pyright: ignore[reportArgumentType]
+        "ToolRegistry.add_source takes a ToolSource; got object.",
+    )
+    yield (
+        lambda: TraceRecorder(object()),  # pyright: ignore[reportArgumentType]
+        "TraceRecorder takes an AgentEventBus; got object.",
+    )
+    yield (
+        lambda: render_side_effect_hint("x", False),  # pyright: ignore[reportArgumentType]
+        "render_side_effect_hint takes a SideEffect; got str.",
+    )
+
+
+def test_an_argument_of_another_type_is_refused_in_the_checked_words() -> None:
+    for build, words in _refusals():
+        with pytest.raises(ConfigurationError) as refused:
+            build()  # pyright: ignore[reportCallIssue]
+        assert str(refused.value) == words

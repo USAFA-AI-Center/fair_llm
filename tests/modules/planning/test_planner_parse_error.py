@@ -1,17 +1,20 @@
-# test_planner_parse_error.py
+# tests/modules/planning/test_planner_parse_error.py
 """Tests for PlannerParseError behavior at the key-value reply boundary."""
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import FairlibError, PlannerParseError
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 
 def _key_value_planner() -> ReActPlanner:
     return ReActPlanner(
-        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=ToolRegistry(),
+        reply_format=ReplyFormat.KEY_VALUE,
     )
 
 
@@ -31,7 +34,9 @@ def test_parse_json_degenerate_brace_flood_fails_fast():
     so on a regression this test hangs rather than passes. ReActPlanner
     reads the reply with read_json_strict, which this guards.
     """
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     with pytest.raises(PlannerParseError):
         planner._parse_response("{" * 1_000_000)
 
@@ -41,29 +46,14 @@ def test_react_planner_accepts_empty_thought():
     # string is a usable turn, at one action per turn as in a batch.
     from fairlib.core.message import ToolCallBatch
 
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     step = planner._parse_response(
         '{"thought": "", "action": {"tool_name": "calc", "tool_input": {"e": "2+2"}}}'
     )
     assert isinstance(step, ToolCallBatch)
     assert step.thought.text == ""
-
-
-def test_sync_plan_inside_running_loop_raises_typed_error():
-    # The sync wrapper cannot block inside a running loop; the failure is
-    # a typed ConfigurationError pointing at aplan, never a bare
-    # RuntimeError crossing the fairlib boundary.
-    import asyncio
-
-    from fairlib.core.errors import ConfigurationError
-
-    planner = _key_value_planner()
-
-    async def scenario():
-        with pytest.raises(ConfigurationError):
-            planner.plan([], "q")
-
-    asyncio.run(scenario())
 
 
 class TestParseErrorNamesTheMissingLine:
@@ -107,8 +97,8 @@ class TestParseErrorNamesTheMissingLine:
         )
 
 
-class TestMissingLabelsAsData:
-    """The omitted labels ride on the error as data, not only as prose."""
+class TestMissingLabelsInTheMessage:
+    """The error's message names the lines a near-miss omitted."""
 
     def _planner(self):
         return _key_value_planner()
@@ -117,20 +107,16 @@ class TestMissingLabelsAsData:
         raw = "Thought: t\nAction:\ntool_input: {}\n"
         with pytest.raises(PlannerParseError) as ei:
             self._planner()._parse_response(raw)
-        assert ei.value.missing_labels == ("tool_name:",)
+        assert "omitted the 'tool_name:' line (present:" in str(ei.value)
 
-    def test_a_response_with_no_label_carries_all_four(self):
+    def test_a_response_with_no_label_is_shown_the_whole_block(self):
         with pytest.raises(PlannerParseError) as ei:
             self._planner()._parse_response("plain prose, no labels")
-        assert ei.value.missing_labels == (
-            "Thought:",
-            "Action:",
-            "tool_name:",
-            "tool_input:",
+        assert "omitted" not in str(ei.value)
+        assert str(ei.value).endswith(
+            "nothing after it:\nThought: [your reasoning]\nAction:\n"
+            "tool_name: [tool name]\ntool_input: [the tool_input of its Example call]"
         )
-
-    def test_a_raiser_that_makes_no_diagnosis_leaves_it_empty(self):
-        assert PlannerParseError("x").missing_labels == ()
 
     def test_a_response_over_the_kv_cap_is_not_searched_again(self):
         from unittest.mock import patch
@@ -142,13 +128,14 @@ class TestMissingLabelsAsData:
             assert kv.missing_key_value_labels(raw) == ()
             with pytest.raises(PlannerParseError) as ei:
                 self._planner()._parse_response(raw)
-        assert ei.value.missing_labels == ()
         assert "omitted" not in str(ei.value)
 
     @pytest.mark.parametrize("dropped", range(16))
     def test_dropping_any_lines_reports_exactly_those_lines(self, dropped):
-        from fairlib.core.interfaces.planner import KEY_VALUE_LABELS
-        from fairlib.modules.planning.key_value_reply import missing_key_value_labels
+        from fairlib.modules.planning.key_value_reply import (
+            KEY_VALUE_LABELS,
+            missing_key_value_labels,
+        )
 
         lines = (
             "Thought: the reasoning runs long here",
@@ -168,7 +155,6 @@ class TestMissingLabelsAsData:
         raw = "Thought: the reasoning\ntool_name: calc\ntool_input: 2+2\n"
         with pytest.raises(PlannerParseError) as ei:
             self._planner()._parse_response(raw)
-        assert ei.value.missing_labels == ("Action:",)
         assert "omitted the 'Action:' line (present:" in str(ei.value)
 
     def test_three_omitted_lines_read_as_an_english_list(self):

@@ -1,3 +1,4 @@
+# tests/modules/mal/test_concurrency_floor.py
 """Each shipped adapter declares the concurrency floor its client side guarantees."""
 
 import pytest
@@ -40,13 +41,8 @@ def _ollama():
 
 def _load_balancer():
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-    from tests.modules.mal.lb_transport import json_response, patched_transport
 
-    with patched_transport() as transport:
-        transport.get.return_value = json_response({"supported_models": ["m"]})
-        return LoadBalancerAdapter(
-            manager_ip="10.0.0.1", model="m", preload_model=False, verbose=False
-        )
+    return LoadBalancerAdapter("10.0.0.1", "m")
 
 
 @pytest.mark.parametrize(
@@ -57,9 +53,8 @@ def _load_balancer():
         # The SDK clients' connection pools.
         (_openai, 1000),
         (_anthropic, 1000),
-        # The synchronous calls' connection pool.
-        (_gemini, 100),
         # The adapter builds its clients with no connection cap.
+        (_gemini, None),
         (_ollama, None),
         # The manager admits and queues; its clients carry no connection cap.
         (_load_balancer, None),

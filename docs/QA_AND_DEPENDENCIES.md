@@ -8,7 +8,7 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 |--------|--------------|----------------|
 | `make qa-fast` | `git diff --check $(BASE_SHA)`, `ruff check`, `ruff format --check` | Tests / `unit-tests` (inside `make qa`) |
 | `make qa-types` | pyright (standard mode) on `fairlib/` against `scripts/pyright-baseline.txt` (see Type gate) | Tests / `unit-tests` (inside `make qa`) |
-| `make qa` | `qa-fast` + `qa-types` + `pip check` + pytest with `--cov-fail-under=85` | Tests / `unit-tests` |
+| `make qa` | `qa-fast` + `qa-types` + `pip check` + pytest with `--cov-fail-under=93` | Tests / `unit-tests` |
 | `make install-security-cli` | Pinned checksummed gitleaks + actionlint into `.tools/bin` | Security / `gitleaks-and-actionlint` |
 | `make qa-gitleaks` | `gitleaks detect --redact` (history scan when `BASE_SHA` set; the whole git history with `GITLEAKS_FULL_HISTORY=1`, which a manual `workflow_dispatch` security run uses) | Security / `gitleaks-and-actionlint` |
 | `make qa-actionlint` | `actionlint` on `.github/workflows` | Security / `gitleaks-and-actionlint` |
@@ -18,7 +18,7 @@ Local commands and CI share the same recipes ([`Makefile`](../Makefile)).
 | `make build-constraints` | `release_checks.py build-constraints`: the `[build-system]` requirements pinned to their `uv.lock` versions with every lock hash, into `build-constraints.txt` | run with every lock change (not a CI gate; `make qa-integrity` checks the file) |
 | `make qa-integrity` | `uv lock --check` + drift of `requirements.txt` and `build-constraints.txt` against `uv.lock` | Tests / `unit-tests`; Release build / `build` |
 | `make package-smoke` | The sdist and the wheel in `DIST=<dir>` (the release workflow passes the files it built), or, with `DIST` empty, both built by `uv build --build-constraints build-constraints.txt --require-hashes` + `twine check --strict` on both + the wheel and the sdist each installed into a clean venv + `fairlib/py.typed` in the wheel + `pyright --verifytypes fairlib` on the installed wheel (fails without the marker, and fails when type completeness falls below the committed floor in `scripts/pyright-floor.txt` via `pyright_baseline.py check-verifytypes --floor`) + the evaluation data (`routes.yml` and the fixtures) in the wheel and in the sdist install + the isolation escape suite against the installed wheel | Tests / `package-smoke`; Release build / `build` |
-| `make qa-standalone` | The security tests (`tests/modules/security`) under a uv-managed CPython 3.13 (`STANDALONE_PYTHON`), with the base, the `openai` extra and the `test` extra at their `uv.lock` versions, checked against the lock's hashes, run from a copy of the working tree | Tests / `standalone-security` |
+| `make qa-standalone` | The security tests (`tests/modules/security`, `tests/core/test_sandbox_worker.py` and `tests/core/test_sandbox_protocol.py`) under a uv-managed CPython 3.13 (`STANDALONE_PYTHON`), with the base, the `openai` extra and the `test` extra at their `uv.lock` versions, checked against the lock's hashes, run from a copy of the working tree | Tests / `standalone-security` |
 | `make qa-deep` | `qa` + `qa-security` + `qa-semgrep` + `qa-integrity` + `package-smoke` + `qa-standalone` | all of the above |
 
 Defaults use `.venv` via a single `PYTHON` (then `$(PYTHON) -m ruff` etc.). On CI:
@@ -141,7 +141,7 @@ signatures no caller can use. A new faiss call adds its signature to the stub.
 ## Coverage floor
 
 `make qa` fails when line coverage of `fairlib` under the full unit suite is
-below **85%** (`COV_FAIL_UNDER` in the `Makefile`). Do not lower the floor or
+below **93%** (`COV_FAIL_UNDER` in the `Makefile`). Do not lower the floor or
 add coverage omit rules to obtain green.
 
 ## Updating dependencies

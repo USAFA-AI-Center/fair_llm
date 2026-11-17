@@ -1,24 +1,23 @@
-# fairlib.modules.memory/embedder.py
+# fairlib/modules/memory/embedder.py
 """
-This module provides concrete implementations of the AbstractEmbedder interface.
+This module provides a concrete implementation of the AbstractEmbedder interface.
 
 Embedders are responsible for converting text into numerical vectors, which is a
 foundational step for semantic search and Retrieval-Augmented Generation (RAG).
-This file includes a DummyEmbedder for testing and a functional
-SentenceTransformerEmbedder for production use.
+This file holds SentenceTransformerEmbedder, which embeds with the
+sentence-transformers library (the rag extra).
 """
 
-from typing import TYPE_CHECKING, List
+import asyncio
+from typing import TYPE_CHECKING, Any, Callable, List
 
+from fairlib.core.errors import AdapterError, FairlibError
 from fairlib.core.interfaces.embedder import AbstractEmbedder
+from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 
 logger = get_logger(__name__)
 
-# Handle Optional Dependency
-# This block safely imports the 'sentence_transformers' library. If the library
-# is not installed, it sets a flag to False and the program can continue to run,
-# allowing the use of other components like the DummyEmbedder.
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
@@ -31,37 +30,6 @@ else:
     except ImportError:
         SentenceTransformer = None
         SENTENCE_TRANSFORMERS_AVAILABLE = False
-
-
-class DummyEmbedder(AbstractEmbedder):
-    """
-    A simple dummy embedder for testing and development purposes.
-
-    This class allows the framework's RAG and memory components to operate
-    without requiring a real, computationally expensive embedding model to be
-    loaded. It returns fixed-size, predictable vectors of ones, which is useful
-    for unit testing the data flow through the system.
-    """
-
-    def embed_documents(self, texts: list) -> List[List[float]]:
-        """
-        Generates a list of dummy vectors for a corresponding list of texts.
-        The content of the texts is ignored.
-        """
-        # Create a list of dummy embeddings. Each embedding is a list of 10 floating-point 1s.
-        return [[1.0] * 10 for _ in texts]
-
-    def embed_query(self, text: str) -> List[float]:
-        """
-        Generates a dummy vector for a single text query. The content of the
-        text is ignored.
-        """
-        # Return a single dummy embedding.
-        return [1.0] * 10
-
-    # Note: This class intentionally does not implement the 'aembed' methods.
-    # It relies on the default asynchronous implementations provided by the
-    # AbstractEmbedder base class, which is sufficient for this simple case.
 
 
 class SentenceTransformerEmbedder(AbstractEmbedder):
@@ -98,22 +66,25 @@ class SentenceTransformerEmbedder(AbstractEmbedder):
         self.model = SentenceTransformer(model_name)
         logger.info(f"SentenceTransformerEmbedder initialized with model: {model_name}")
 
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        """
-        Embeds a list of document strings into a list of numerical vectors.
-        """
-        # The 'encode' method returns a NumPy array, so we convert it to a standard Python list.
-        return self.model.encode(texts).tolist()
+    async def aembed_documents(self, texts: List[str]) -> List[List[float]]:
+        """Embed texts into one vector each, off the event loop."""
+        if not texts:
+            return []
+        return await asyncio.to_thread(self._encoded, lambda: self.model.encode(texts))
 
-    def embed_query(self, text: str) -> List[float]:
-        """
-        Embeds a single query string into a numerical vector.
-        """
-        # The 'encode' method returns a NumPy array, so we convert it to a standard Python list.
-        return self.model.encode(text).tolist()
+    async def aembed_query(self, text: str) -> List[float]:
+        """Embed one query string into a vector, off the event loop."""
+        return await asyncio.to_thread(self._encoded, lambda: self.model.encode(text))
 
-    # Note on async methods: The aembed_documents and aembed_query methods
-    # are inherited from the AbstractEmbedder base class. The default implementation
-    # correctly runs the synchronous encode method in a separate thread using
-    # asyncio.to_thread, preventing it from blocking the main event loop.
-    # This is sufficient for most use cases.
+    def _encoded(self, encode: Callable[[], Any]) -> Any:
+        """The model's answer as plain lists; its own failure as an AdapterError."""
+        try:
+            return encode().tolist()
+        except FairlibError:
+            raise
+        except Exception as exc:
+            raise AdapterError(
+                f"The sentence-transformers model failed: "
+                f"{exception_type_name(exc)}: {exception_text(exc)}",
+                provider="sentence-transformers",
+            ) from exc

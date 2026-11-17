@@ -1,3 +1,4 @@
+# tests/core/test_grade_types.py
 """The score invariants FinalGrade and GradingCriterion hold at validation."""
 
 import json
@@ -64,7 +65,7 @@ class TestFinalGradeTotal:
         grade = FinalGrade(
             graded_criteria=[_criterion(8, 10), _criterion(7, 10, "Evidence")],
             overall_feedback="Good.",
-            final_score=15,
+            final_score=15,  # pyright: ignore[reportCallIssue]
         )
         assert grade.final_score == 15
 
@@ -74,7 +75,7 @@ class TestFinalGradeTotal:
             FinalGrade(
                 graded_criteria=[_criterion(8, 10), _criterion(7, 10, "Evidence")],
                 overall_feedback="Good.",
-                final_score=declared,
+                final_score=declared,  # pyright: ignore[reportCallIssue]
             )
 
     @pytest.mark.parametrize("declared", [{}, {"final_score": 0}, {"final_score": 5}])
@@ -159,7 +160,7 @@ class TestFinalGradeDerivedTotal:
             FinalGrade(
                 graded_criteria=[_criterion(1, 5)],
                 overall_feedback="f",
-                final_score=supplied,
+                final_score=supplied,  # pyright: ignore[reportCallIssue]
             )
 
     @pytest.mark.parametrize("supplied", [8.0, "8"])
@@ -169,7 +170,7 @@ class TestFinalGradeDerivedTotal:
         grade = FinalGrade(
             graded_criteria=[_criterion(8, 10)],
             overall_feedback="f",
-            final_score=supplied,
+            final_score=supplied,  # pyright: ignore[reportCallIssue]
         )
         assert grade.final_score == 8
 
@@ -184,7 +185,7 @@ class TestFinalGradeDerivedTotal:
             FinalGrade(
                 graded_criteria=[_criterion(8, 10)],
                 overall_feedback="f",
-                final_score=supplied,
+                final_score=supplied,  # pyright: ignore[reportCallIssue]
             )
         (error,) = caught.value.errors()
         assert error["type"] == "grading_total_not_whole"
@@ -198,7 +199,7 @@ class TestFinalGradeDerivedTotal:
             FinalGrade(
                 graded_criteria=[_criterion(8, 10)],
                 overall_feedback="f",
-                final_score="7",
+                final_score="7",  # pyright: ignore[reportCallIssue]
             )
         (error,) = caught.value.errors()
         assert error["type"] == "grading_total_mismatch"

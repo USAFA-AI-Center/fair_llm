@@ -1,3 +1,4 @@
+# tests/modules/conftest.py
 """Shared infrastructure for the process tests under tests/modules.
 
 The bounded-run tests in security/ and action/tools/ start real child
@@ -15,6 +16,7 @@ the test ends; nothing here limits, signals or confines the pytest process.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import platform
 import shutil
@@ -25,14 +27,17 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 import pytest
 
 import fairlib.core.config as config_mod
-import fairlib.modules.security.basic_security_manager as manager_mod
+from fairlib.core.interfaces.workspace import AbstractWorkspace
+from fairlib.core.managed_workspace import ManagedWorkspace
+from fairlib.core.sandbox import BoundedResult, ComputeBounds, Isolation, IsolationLevel
 from fairlib.modules.security import bounded_runner, confinement
 from fairlib.modules.security.bounded_runner import BoundedRunner
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 # Generous on purpose: a loaded machine must not fail a test that is about
 # what happened, not how fast.
@@ -72,15 +77,29 @@ task_scope_only = pytest.mark.skipif(
 def _stat_fields(pid: int) -> Optional[list[str]]:
     """The fields of /proc/pid/stat after the command name: state, ppid, pgrp, ..."""
     try:
-        text = Path(f"/proc/{pid}/stat").read_text()
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
     except OSError:
         return None
     return text.rsplit(")", 1)[1].split()
 
 
+def _fields_say_alive(pid: int, fields: list[str]) -> bool:
+    """Whether a process is alive; a zombie is dead only when it has no other task.
+
+    The state is the main thread's, so a process whose main thread has exited
+    reads Z while its other threads run, and a dead one its reaper holds has one task.
+    """
+    if fields[0] != "Z":
+        return fields[0] != "X"
+    try:
+        return len(os.listdir(f"/proc/{pid}/task")) > 1
+    except OSError:
+        return False
+
+
 def _pid_alive(pid: int) -> bool:
     fields = _stat_fields(pid)
-    return fields is not None and fields[0] != "Z"
+    return fields is not None and _fields_say_alive(pid, fields)
 
 
 def _group_members(pgid: int) -> list[int]:
@@ -90,7 +109,11 @@ def _group_members(pgid: int) -> list[int]:
         if not name.isdigit():
             continue
         fields = _stat_fields(int(name))
-        if fields is not None and fields[0] != "Z" and int(fields[2]) == pgid:
+        if (
+            fields is not None
+            and int(fields[2]) == pgid
+            and _fields_say_alive(int(name), fields)
+        ):
             members.append(int(name))
     return members
 
@@ -122,15 +145,95 @@ def _force_kill(pids: list[int]) -> None:
             pass
 
 
+class RunnerWorkspace(LocalWorkspace):
+    """A LocalWorkspace on a runner a test built: a forged launcher, or a chosen probe.
+
+    It reaches LocalWorkspace's private fields on purpose. BoundedRunner is nothing an
+    adopter holds, so no public argument takes one, and a test that must swap the
+    launcher does it here and nowhere else.
+    """
+
+    def __init__(self, runner: BoundedRunner) -> None:
+        self._runner = runner
+        self._isolation = Isolation(
+            levels=self._runner.available_levels(), fairlib_inside=True
+        )
+
+
+# The launcher's confinement steps as its source spells them, a step made a
+# no-op, and the launcher's check that each step took, with that check gone.
+_NO_NEW_PRIVS_STEP = "lambda: module.set_no_new_privs(table),"
+_LANDLOCK_STEP = "lambda: module.apply_landlock(table, rules, support.landlock_abi),"
+_SECCOMP_STEP = "lambda: module.apply_seccomp(table, program),"
+_THE_STEP_IS_A_NO_OP = "lambda: None,"
+_THE_CHECK = "gap = _confinement_gap(module)"
+_THE_CHECK_IS_GONE = "gap = None"
+
+
+def forged_launcher(home: Path, *edits: tuple[str, str]) -> str:
+    """Copy the launcher, the worker and the confinement module under home, with these edits.
+
+    Each edit's text is in exactly one of the three files. Returns the copied
+    launcher's path, for a BoundedRunner a test builds.
+    """
+    source = Path(confinement.FAIRLIB_ROOT)
+    edited = {edit: 0 for edit in edits}
+    for name in (
+        "modules/security/sandbox_launcher.py",
+        "modules/security/confinement.py",
+        "core/sandbox_worker.py",
+    ):
+        target = home / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        text = (source / name).read_text()
+        for edit in edited:
+            if edit[0] in text:
+                text = text.replace(*edit)
+                edited[edit] += 1
+        target.write_text(text)
+    assert set(edited.values()) == {1}
+    return str(home / "modules/security/sandbox_launcher.py")
+
+
+def run_named(
+    target: "BoundedRunner | AbstractWorkspace",
+    entry: str,
+    arguments: Mapping[str, Any],
+    bounds: Optional[ComputeBounds] = None,
+    *,
+    required: IsolationLevel = IsolationLevel.BOUNDED,
+    label: Optional[str] = None,
+    patience: Optional[float] = None,
+) -> BoundedResult:
+    """Run entry the way a tool's run goes: the driver over a backend, its exec beneath.
+
+    target is a backend, or a runner a test built, which a RunnerWorkspace wraps. The
+    call has a bound of its own, patience, so a run that never ends fails its test and
+    is stopped rather than holding the session. Left unset it is PATIENCE_SECONDS past
+    the run's wall, so a wall that never trips reads as a failure of the row that set
+    it, and OUTLIVES_THE_TEST for a run with no wall of its own.
+    """
+    backend = RunnerWorkspace(target) if isinstance(target, BoundedRunner) else target
+    driver = ManagedWorkspace(backend, None, required=required, tool_name=label)
+    wall = bounds.wall_seconds if isinstance(bounds, ComputeBounds) else 0
+    limit = patience
+    if limit is None:
+        limit = wall + PATIENCE_SECONDS if wall else OUTLIVES_THE_TEST
+
+    async def bounded_call() -> BoundedResult:
+        return await asyncio.wait_for(
+            driver.run_entry_point(entry, arguments, limits=bounds), limit
+        )
+
+    return asyncio.run(bounded_call())
+
+
 class _IsolationHost:
     """A host whose isolation probe gives the answer the test chose.
 
     runner() builds a BoundedRunner through its private isolation_probe
-    parameter. install(manager) sets such a runner on the manager's private
-    _bounded_runner attribute, the one runner every bounded run of that
-    manager goes through; a manager has no public parameter for it, so a
-    manager-level test injects the probe this way and no other. calls counts
-    the probe's answers.
+    parameter, and workspace() a backend holding such a runner, which a
+    manager-level test passes as workspace=. calls counts the probe's answers.
     """
 
     def __init__(self, support: confinement.ConfinementSupport) -> None:
@@ -144,11 +247,8 @@ class _IsolationHost:
     def runner(self, worker_path: Optional[str] = None) -> BoundedRunner:
         return BoundedRunner(worker_path, isolation_probe=self.probe)
 
-    def install(
-        self, manager: manager_mod.BasicSecurityManager
-    ) -> manager_mod.BasicSecurityManager:
-        manager._bounded_runner = self.runner()
-        return manager
+    def workspace(self) -> RunnerWorkspace:
+        return RunnerWorkspace(self.runner())
 
 
 @pytest.fixture
@@ -157,7 +257,7 @@ def isolation_unsupported() -> _IsolationHost:
 
     A test that uses the isolated level as its refusal trigger takes this,
     so it keeps refusing on a host that can confine. Its runner or its
-    installed manager sees a probe naming a kernel without Landlock.
+    workspace sees a probe naming a kernel without Landlock.
     """
     return _IsolationHost(confinement.assess_support(platform.machine(), 0, False))
 
@@ -239,12 +339,12 @@ def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[int], No
     before = {thread.ident for thread in threading.enumerate()}
 
     def configure(threads: int) -> None:
-        monkeypatch.setattr(manager_mod, "_POOL_THREADS", threads)
-        monkeypatch.setattr(manager_mod, "_POOL", None)
+        monkeypatch.setattr(bounded_runner, "_POOL_THREADS", threads)
+        monkeypatch.setattr(bounded_runner, "_POOL", None)
 
     configure(4)
     yield configure
-    pool = manager_mod._POOL
+    pool = bounded_runner._POOL
     if pool is None:
         return
     pool.shutdown(wait=False, cancel_futures=True)
@@ -252,7 +352,7 @@ def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[int], No
     for thread in threading.enumerate():
         if thread.ident in before:
             continue
-        if not thread.name.startswith(manager_mod._POOL_THREAD_PREFIX):
+        if not thread.name.startswith(bounded_runner._POOL_THREAD_PREFIX):
             continue
         thread.join(max(0.0, deadline - time.monotonic()))
         if thread.is_alive():
@@ -270,21 +370,40 @@ def expected_core_limit() -> int:
     return 0 if resource.getrlimit(resource.RLIMIT_CORE)[1] == 0 else 1
 
 
-def without_the_interpreter_file(targets: dict[int, str]) -> dict[int, str]:
-    """A child's descriptors less the one a C library holds on the interpreter file.
+def without_the_libffi_file(seen: dict[str, Any]) -> dict[int, str]:
+    """A child's descriptors above 2, less the one file libffi holds, from its report.
 
-    libffi before 3.5.2, which Python 3.14 initializes when ctypes is
-    imported, keeps the interpreter's executable open for the life of the
-    process. The worker marks it close-on-exec like every descriptor above
-    2, so a count of the child's own channels is read without it. At most
-    one such descriptor is accepted; the file is named by its device and
-    inode, the way the child names a regular file.
+    The worker needs ctypes for prctl and close_range, and a libffi that maps
+    its trampolines from a file keeps that file open for the life of the
+    process, since it maps the file again as closures are made: closing it
+    fails the next table of closures, and a reused number maps another file
+    as code. It is one of two files. It is the interpreter's executable, named
+    by device and inode and open read-only, or, in an isolated child, which
+    cannot read its own maps to find that, an unnamed owner-only file libffi
+    made and writes. Each is close-on-exec. At most one is accepted, and any
+    other file stays in the answer for the row's count to catch.
     """
     status = os.stat(os.path.realpath(sys.executable))
-    name = f"file:[{status.st_dev}:{status.st_ino}]"
-    held = [fd for fd, target in targets.items() if target == name]
-    assert len(held) <= 1, targets
-    return {fd: target for fd, target in targets.items() if target != name}
+    interpreter = f"file:[{status.st_dev}:{status.st_ino}]"
+    files = seen["regular_files"]
+    private = {int(fd): t for fd, t in seen["open_fds"].items() if int(fd) > 2}
+
+    def libffi_holds(fd: int, target: str) -> bool:
+        details = files.get(str(fd))
+        if details is None:
+            return False
+        if target == interpreter:
+            return details["access"] == os.O_RDONLY
+        return (
+            details["access"] == os.O_RDWR
+            and details["links"] == 0
+            and details["mode"] == 0o700
+        )
+
+    held = [fd for fd, target in private.items() if libffi_holds(fd, target)]
+    assert len(held) <= 1, seen
+    assert all(seen["cloexec_fds"][str(fd)] is True for fd in held), seen
+    return {fd: target for fd, target in private.items() if fd not in held}
 
 
 def host_loader() -> str:
@@ -308,19 +427,22 @@ def host_loader() -> str:
 
 _REFUSED_LOADER_SHIM_SOURCE = """
 import importlib.util, os, sys
-WORKER, REASON, ROOT = {worker!r}, {reason!r}, {root!r}
+WORKER, REASON, ROOT, STREAM_FILE = {worker!r}, {reason!r}, {root!r}, {stream_file!r}
 if ROOT is not None:
     sys.path.insert(0, ROOT)
 spec = importlib.util.spec_from_file_location("bounded_worker_under_test", WORKER)
 worker = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = worker
 spec.loader.exec_module(worker)
+if STREAM_FILE is not None:
+    arguments = worker._worker.STREAM_WORKER_ARGUMENTS
+    worker._worker.STREAM_WORKER_ARGUMENTS = (*arguments[:2], STREAM_FILE, *arguments[3:])
 real_load = worker._load_confinement
 
 def load():
     module = real_load()
     if not isinstance(module, str):
-        def refusal(layout):
+        def refusal(layout, refuse):
             return "it is loaded by " + str(layout.loader) + ", " + REASON
         module.interpreter_loader_refusal = refusal
     return module
@@ -331,13 +453,20 @@ os._exit(worker.main())
 
 
 def refused_loader_shim_source(
-    worker: str, reason: str, root: Optional[str] = None
+    worker: str,
+    reason: str,
+    root: Optional[str] = None,
+    stream_file: Optional[str] = None,
 ) -> str:
     """Source that runs the worker at worker as a child whose loader grant reads as refused.
 
     Only the reason the child attests is replaced, by one that ends in
     reason; the directories the child is granted are the host's real ones,
     so the child loads what it needs on any interpreter layout. root, when
-    given, leads the child's import path.
+    given, leads the child's import path. stream_file, when given, is the file a
+    test backend starts its stream worker from in the worker file's place, which
+    the launcher then takes as that worker's command.
     """
-    return _REFUSED_LOADER_SHIM_SOURCE.format(worker=worker, reason=reason, root=root)
+    return _REFUSED_LOADER_SHIM_SOURCE.format(
+        worker=worker, reason=reason, root=root, stream_file=stream_file
+    )

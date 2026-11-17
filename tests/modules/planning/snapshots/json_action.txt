@@ -5,7 +5,7 @@
     b (string, required): Second string.
     Example call: {"tool_name": "pair_tool", "tool_input": {"a": "[a]", "b": "[b]"}}
 - echo_tool: Echoes the input string.
-    input (string, required): no description
+    input (string, required)
     Example call: {"tool_name": "echo_tool", "tool_input": {"input": "[input]"}}
 - clock_tool: Returns the current time (a closed tool with no fields).
     Input: none; send the empty object {} as its tool_input.
@@ -30,6 +30,8 @@ What is the capital of France?
 === assistant ===
 Thought: I should look this up.
 === user ===
-Observation: [echo_tool] Paris
+<observation tool="echo_tool">
+Paris
+</observation>
 
 Now compare it with the capital of Spain.

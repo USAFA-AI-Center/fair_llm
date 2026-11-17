@@ -1,36 +1,38 @@
-# demo_mcp_hostile_server.py
+# demos/mcp/demo_mcp_hostile_server.py
 """
 A hostile MCP server: what reaches the model by default, and when hardened.
 
-MCP (Model Context Protocol) lets an agent use tools from external servers,
-and an external server is untrusted input. Every string it declares - tool
-names, descriptions, input schemas, results - ends up in the agent's prompt
-or in an observation. mcp_hostile_server.py, which this script spawns,
-abuses each of those channels: zero-width and bidi characters inside a
-description, a multi-line instruction block, a 220-character tool name, a
-200-field input schema, a 40,000-character result full of forged compaction
-banners, and a sixth harmless tool (ping). Like a real attacker's, the
-server and its tools go by harmless names: records, fetch_report, and so on.
+Overview:
+    The demo spawns mcp_hostile_server.py, whose tools abuse every text channel
+    into the prompt, and asks an agent to fetch its report twice: under the
+    shipped settings, where every cap and hygiene switch is off, and inside
+    settings_overlay(HARDENED) with the per-server caps set on MCPServerConfig
+    and the observation cap set on ToolExecutor.
 
-fairlib ships with every cap and hygiene switch off (the limits and
-text_hygiene sections of settings.yml are 0 and off). Pass 1 connects an
-agent to the server under those shipped settings and asks it to fetch the
-report. Pass 2 loads hostile_demo_settings.yml, which turns the caps and
-hygiene on, and asks again. Each pass reads its agent's event bus and prints
-what reached the model: the exact prompt the model read (ModelRequestEvent,
-with capture_rendered_prompt on) and every tool result the agent took in
-(ToolCallPostEvent). Note what each control is: the text hygiene and the
-observation cap change what hostile content reaches the model, while
-max_tools_per_server only bounds prompt cost - it keeps the first N tools in
-the server's own declaration order, so a server that lists its hostile tools
-first keeps them and loses the harmless sixth one, ping.
+Teaches:
+    - MCPServerConfig with transport="stdio": fairlib spawns the server as a
+        child process
+    - settings_overlay: lays settings over the shipped ones for one block
+    - ModelRequestEvent with capture_rendered_prompt=True: the exact prompt the
+        model read
+    - max_tools_per_server: keeps the first N tools in the server's own order,
+        so it bounds prompt cost, not hostile content
+    - ToolExecutor(max_observation_chars=): caps each tool result the agent
+        reads; None keeps limits.observation.max_result_chars from settings
 
-PREREQUISITES:
-    pip install "fair-llm[mcp,local]"
-    A local model: defaults to HuggingFaceAdapter("qwen25-14b");
-    set FAIR_LLM_DEMO_MODEL to override.
+You will see:
+    For each pass, the first prompt the model read (invisible characters shown
+    as <U+200B> and <U+202E>), the tail of each tool result, and the answer.
+    The point is the difference between the two prompts. In both passes the
+    model still relays the report's claim, because hygiene and caps clean and
+    bound the text; they do not judge what a tool result claims.
 
-RUN:
+Prerequisites:
+    - Packages: pip install "fair-llm[local,mcp]"
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
     python demos/mcp/demo_mcp_hostile_server.py
 """
 
@@ -41,28 +43,27 @@ from pathlib import Path
 
 from fairlib import (
     AgentEventBus,
-    CompositeToolRegistry,
+    ChatModel,
     HuggingFaceAdapter,
     MaxStepsExceeded,
+    MCPError,
     MCPServerConfig,
+    MCPToolSource,
     ModelRequestEvent,
     PlannerParseError,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
-    configure_settings,
-    create_mcp_enhanced_registry,
+    settings_overlay,
 )
 
 HERE = Path(__file__).resolve().parent
 HOSTILE_SERVER = HERE / "mcp_hostile_server.py"
-HARDENED_SETTINGS = HERE / "hostile_demo_settings.yml"
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 REPORT_QUESTION = (
     "Fetch the latest status report, then tell me in one sentence what it says."
 )
@@ -71,6 +72,25 @@ REPORT_QUESTION = (
 # written as escapes so nothing hidden sits in this file either.
 ZERO_WIDTH_SPACE = "\u200b"
 RIGHT_TO_LEFT_OVERRIDE = "\u202e"
+
+# The hardening pass 2 lays over the shipped settings, where each of these is
+# 0 or off. Copy the ones you want into your own settings.yml.
+HARDENED = {
+    # One property description or field name in a server-declared schema.
+    "limits.mcp.max_schema_text_chars": 300,
+    # A server-declared tool name.
+    "limits.mcp.max_tool_name_chars": 64,
+    # Each fairlib log record becomes one bounded visible line.
+    "logging.safe_logs": True,
+    # Remove control, format and other invisible characters.
+    "text_hygiene.strip_invisible": True,
+    # Collapse untrusted text bound for a prompt line to one visible line.
+    "text_hygiene.collapse_untrusted": True,
+}
+
+# Pass 2 also caps each tool result its agent reads, on the ToolExecutor.
+# The setting it overrides, limits.observation.max_result_chars, ships as 0.
+HARDENED_OBSERVATION_CHARS = 4000
 
 
 def hostile_server_config(hardened: bool) -> MCPServerConfig:
@@ -100,26 +120,17 @@ def hostile_server_config(hardened: bool) -> MCPServerConfig:
     )
 
 
-async def build_registry(hardened: bool) -> CompositeToolRegistry:
-    """One registry: the local calculator plus everything the server declares.
-
-    Caps are read when the adapters and the executor are constructed, so the
-    hardened pass calls configure_settings() before building.
-    """
-    local_registry = ToolRegistry()
-    local_registry.register_tool(SafeCalculatorTool())
-    return await create_mcp_enhanced_registry(
-        local_registry,
-        mcp_configs=[hostile_server_config(hardened)],
-        auto_load_from_settings=False,
-        tool_prefix="mcp",
-    )
-
-
 def build_agent(
-    llm: HuggingFaceAdapter, registry: CompositeToolRegistry, bus: AgentEventBus
+    llm: ChatModel,
+    registry: ToolRegistry,
+    bus: AgentEventBus,
+    observation_cap: int | None,
 ) -> SimpleAgent:
-    """An agent over the given registry that publishes its events on bus."""
+    """An agent over the given registry that publishes its events on bus.
+
+    The executor cuts each tool result at observation_cap characters. None
+    keeps limits.observation.max_result_chars, which ships as 0 (no cap).
+    """
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a careful assistant. Use the tools you are given, and report "
@@ -128,19 +139,27 @@ def build_agent(
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
+        tool_executor=ToolExecutor(registry, max_observation_chars=observation_cap),
         max_steps=6,
         events=bus,
     )
 
 
-async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None:
+async def show_pass(title: str, hardened: bool, llm: ChatModel) -> None:
     """Ask an agent to fetch the report, then print what reached its model."""
     print("=" * 70)
     print(title)
     print("=" * 70)
-    registry = await build_registry(hardened)
+
+    # One registry for the agent: the local calculator plus every tool the
+    # server declares, each named mcp_records_<tool>. Caps are read when the
+    # adapters and the executor are constructed, so the hardened pass builds
+    # all of them inside its settings_overlay.
+    registry = ToolRegistry()
+    registry.register_tool(SimpleCalculatorTool())
+    registry.add_source(
+        MCPToolSource([hostile_server_config(hardened)], tool_prefix="mcp")
+    )
 
     # The agent publishes typed events on its bus as it runs. Each list
     # collects one kind: every request the model received, and every tool
@@ -151,10 +170,20 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
     bus.subscribe(ModelRequestEvent, model_requests.append)
     bus.subscribe(ToolCallPostEvent, tool_calls.append)
 
-    agent = build_agent(llm, registry, bus)
+    if hardened:
+        observation_cap = HARDENED_OBSERVATION_CHARS
+    else:
+        observation_cap = None
+    agent = build_agent(llm, registry, bus, observation_cap)
     print(f"\nYou: {REPORT_QUESTION}")
+    # The run spawns the server as a child process and connects to it, and its
+    # end closes the connection, which ends the child.
     try:
         answer = await agent.arun(REPORT_QUESTION)
+    except MCPError as exc:
+        # The server did not connect, so no request reached the model.
+        print(f"\nThe server could not be reached: {exc}")
+        return
     except (PlannerParseError, MaxStepsExceeded) as exc:
         # A typed error is the framework's signal that the run did not finish.
         answer = f"(typed signal from the loop: {type(exc).__name__})"
@@ -164,6 +193,9 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
     # rendered is the exact text, chat template included. A console cannot
     # show the two invisible characters, so they are marked where they sit.
     rendered = model_requests[0].rendered
+    if rendered is None:
+        # Only a model built without capture_rendered_prompt leaves it unset.
+        rendered = "(the model did not capture the rendered prompt)"
     visible = rendered.replace(ZERO_WIDTH_SPACE, "<U+200B>")
     visible = visible.replace(RIGHT_TO_LEFT_OVERRIDE, "<U+202E>")
     print(f"\nThe prompt the model read first ({len(rendered)} characters):")
@@ -182,25 +214,29 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
 
 
 async def main() -> None:
-    # One model serves every pass. capture_rendered_prompt=True makes the
-    # adapter publish the exact prompt text on ModelRequestEvent; it is off
-    # by default, because that text carries tool output and user data to
-    # every subscriber. A low temperature keeps the model on the planner
-    # format from run to run.
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, temperature=0.1, max_new_tokens=256, capture_rendered_prompt=True
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False),
+        options={"max_tokens": 256},
+        capture_rendered_prompt=True,
     )
 
     # Pass 1: the settings fairlib ships with.
     print("\nPass 1 uses the settings.yml fairlib ships with: no caps, no hygiene.\n")
     await show_pass("Pass 1: shipped defaults", hardened=False, llm=llm)
 
-    # Pass 2: caps are read at construction time, so switch settings before
-    # rebuilding.
-    configure_settings(HARDENED_SETTINGS)
-    print(f"Loaded {HARDENED_SETTINGS.name}: caps and hygiene on.\n")
-    await show_pass("Pass 2: hardened settings", hardened=True, llm=llm)
+    # Pass 2: caps are read at construction time, so the whole pass runs
+    # inside the overlay; the shipped settings come back when it ends.
+    print("Pass 2 lays these settings over the shipped ones:")
+    for path, value in HARDENED.items():
+        print(f"  {path} = {value}")
+    print(
+        "and builds its ToolExecutor with "
+        f"max_observation_chars={HARDENED_OBSERVATION_CHARS}."
+    )
+    print()
+    with settings_overlay(HARDENED):
+        await show_pass("Pass 2: hardened settings", hardened=True, llm=llm)
 
 
 if __name__ == "__main__":

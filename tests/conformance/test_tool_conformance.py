@@ -1,13 +1,18 @@
+# tests/conformance/test_tool_conformance.py
 """The tool conformance suite, proven against tools that break one rule each."""
 
 import asyncio
+import contextvars
+import copy
+import dataclasses
 import datetime
 import enum
 import os
 import sys
+import threading
 import time
 import uuid
-from typing import Annotated, Mapping, Optional
+from typing import Annotated, Any, Mapping, Optional
 
 import pytest
 from pydantic import (
@@ -22,31 +27,26 @@ from pydantic import (
     model_validator,
 )
 
-from fairlib.conformance import (
-    TOOL_CHECKS,
-    CheckStatus,
-    ToolConformanceCase,
-    acheck_tool_conformance,
-    check_tool_conformance,
-)
+from fairlib.conformance import CheckStatus, ToolCase, check_conformance
+from fairlib.conformance.partners import MinimalTool, MinimalWorkspace
+from fairlib.conformance.tools import SUITE
+from fairlib.core import tool_executor as executor_module
 from fairlib.core.errors import (
     ConfigurationError,
     SandboxUnavailableError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.tools import (
-    VERIFIED_NO_AGENT_SIDE_EGRESS,
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-    tool_name_refusal,
-)
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import BoundedRunEvent
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.managed_workspace import ManagedWorkspace
+from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     BoundedDispatch,
     BoundedResult,
     ComputeBounds,
+    ExecConfinement,
+    Isolation,
     IsolationLevel,
     JsonValue,
     RaisedInChild,
@@ -55,17 +55,40 @@ from fairlib.core.security_context import (
     current_security_manager,
     security_manager_scope,
 )
-from fairlib.modules.action import executor as executor_module
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_declarations import (
+    VERIFIED_NO_AGENT_SIDE_EGRESS,
+    tool_name_refusal,
+)
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    Taint,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 from fairlib.modules.security import confinement
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from fairlib.modules.security.sandbox_selftest import SelftestTool
+from tests.conformance._printing_tool import (
+    PRINTED,
+    IsolatedPrintingEchoTool,
+    PrintingEchoTool,
+)
+from tests.conformance.executor_breaches import never_delegated, scope_with
+from tests.media_tool import Snapshot
+
+# Each echoing partner repeats its reply this many times, so its observation
+# is longer than the truncation marker and the backstop row has text to cut.
+_ECHO_TIMES = 8
 
 
 class EchoTool(AbstractTool):
     """A tool that honors every rule: the baseline every broken tool derives from.
 
-    The body yields to the loop for longer than the loop check's budget, so
-    cooperation is observed rather than assumed.
+    The body yields to the loop, so the loop check sees it run beside the call.
     """
 
     name = "echo"
@@ -77,28 +100,43 @@ class EchoTool(AbstractTool):
     def _reply(self, tool_input: StringInput) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
-        return TextResult(result=f"echo: {tool_input.input} " * 4)
+        return TextResult(result=f"echo: {tool_input.input} " * _ECHO_TIMES)
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.06)
         return self._reply(tool_input)
 
 
-def _case(tool: AbstractTool, **overrides) -> ToolConformanceCase:
-    fields = dict(
-        tool=tool,
-        sample_input=StringInput(input="hello"),
+_PARALLEL_INPUTS = tuple(StringInput(input=text) for text in ("a", "b", "c"))
+
+
+def _fresh(tool: AbstractTool):
+    """A make that hands each check its own copy of tool."""
+    return lambda: copy.copy(tool)
+
+
+def _report(case: ToolCase):
+    return _report_within(case, 120)
+
+
+def _case(tool: AbstractTool, **overrides) -> ToolCase:
+    fields: dict[str, Any] = dict(
+        make=_fresh(tool),
+        example_input=StringInput(input="hello"),
         expected_fragment="echo: hello",
         failing_input=StringInput(input="fail"),
+        parallel_inputs=_PARALLEL_INPUTS,
     )
     fields.update(overrides)
-    return ToolConformanceCase(**fields)
+    return ToolCase(**fields)
 
 
-def _report_within(case: ToolConformanceCase, seconds: float):
+def _report_within(case: ToolCase, seconds: float):
     """Run the suite under the test's own deadline, so a suite whose bound
     stopped working fails the test instead of hanging the harness."""
-    return asyncio.run(asyncio.wait_for(acheck_tool_conformance(case), seconds))
+    return asyncio.run(asyncio.wait_for(check_conformance(case), seconds))
 
 
 def _status(report, check: str) -> CheckStatus:
@@ -110,35 +148,41 @@ def _detail(report, check: str) -> str:
 
 
 def test_conforming_tool_passes_every_check(tmp_path):
-    report = check_tool_conformance(_case(EchoTool(), watched_root=tmp_path))
+    report = _report(_case(EchoTool(), watched_root=tmp_path))
     assert report.ok, report.render()
-    assert [f.check for f in report.findings] == list(TOOL_CHECKS)
-    assert all(f.status is CheckStatus.PASSED for f in report.findings), report.render()
-    assert report.render().startswith("echo: conforms")
+    assert [f.check for f in report.findings] == [check.name for check in SUITE.checks]
+    # It runs in the agent's process and runs nothing on a workspace.
+    assert _status(report, "each_workspace_run_emits_one_event") is (
+        CheckStatus.NOT_APPLICABLE
+    )
+    assert all(
+        f.status is CheckStatus.PASSED
+        for f in report.findings
+        if f.check != "each_workspace_run_emits_one_event"
+    ), report.render()
+    assert report.render().startswith("EchoTool (AbstractTool): conforms")
 
 
-def test_static_only_case_skips_behaviour_and_still_conforms():
-    report = check_tool_conformance(ToolConformanceCase(tool=EchoTool()))
-    assert report.ok
-    skipped = {f.check for f in report.skipped}
-    assert skipped == {
+def test_static_only_case_leaves_behaviour_not_observed_and_not_proven():
+    report = _report(ToolCase(make=_fresh(EchoTool())))
+    assert not report.ok
+    unobserved = {f.check for f in report.not_observed}
+    assert unobserved == {
         "returns_output_schema",
         "typed_failure",
         "side_effect_matches_behaviour",
         "acall_cooperates_with_the_loop",
         "observation_backstop",
+        "parallel_safe_calls_do_not_cross",
+        "on_run_start_per_run_id",
+        "result_carries_output_taint",
+        "declared_media",
+        "context_holds_a_managed_workspace",
+        "each_workspace_run_emits_one_event",
+        "input_required_pauses_and_the_re_call_reads_the_answer",
+        "runs_with_partners",
     }
-    assert "skipped" in report.render()
-
-
-def test_sync_entry_refuses_a_running_loop():
-    async def inside_loop():
-        with pytest.raises(ConfigurationError, match="running event loop"):
-            check_tool_conformance(_case(EchoTool()))
-        report = await acheck_tool_conformance(_case(EchoTool()))
-        assert report.ok
-
-    asyncio.run(inside_loop())
+    assert "not proven" in report.render()
 
 
 class _NoDescription(EchoTool):
@@ -179,6 +223,60 @@ class _ReadOnlyOnTheNetwork(EchoTool):
     network_egress = (("example.org", 443),)
 
 
+class _StringExecIsolation(EchoTool):
+    exec_isolation = "isolated"  # pyright: ignore[reportAssignmentType]
+
+
+class _IntReadsHost(EchoTool):
+    reads_host = 1  # pyright: ignore[reportAssignmentType]
+
+
+class _StringIsolation(EchoTool):
+    isolation = "bounded"  # pyright: ignore[reportAssignmentType]
+
+
+class _ListExecutables(EchoTool):
+    executables = ["sh"]  # pyright: ignore[reportAssignmentType]
+
+
+class _StringPathGrants(EchoTool):
+    path_grants = "/tmp"  # pyright: ignore[reportAssignmentType]
+
+
+class _StringReachesNetwork(EchoTool):
+    reaches_network = "yes"  # pyright: ignore[reportAssignmentType]
+
+
+class _PropertyExecIsolation(EchoTool):
+    @property
+    def exec_isolation(self) -> IsolationLevel:  # pyright: ignore[reportIncompatibleVariableOverride]
+        return IsolationLevel.ISOLATED
+
+
+class _InstanceExecIsolation(EchoTool):
+    def __init__(self) -> None:
+        self.exec_isolation = IsolationLevel.ISOLATED
+
+
+class _StringOutputTaint(EchoTool):
+    output_taint = "clean"  # pyright: ignore[reportAssignmentType]
+
+
+class _PropertyOutputTaint(EchoTool):
+    @property
+    def output_taint(self) -> Taint:  # pyright: ignore[reportIncompatibleVariableOverride]
+        return Taint.CLEAN
+
+
+class _InstanceOutputTaint(EchoTool):
+    def __init__(self) -> None:
+        self.output_taint = Taint.CLEAN
+
+
+class _SetOutputMedia(EchoTool):
+    output_media = {"image/png"}  # pyright: ignore[reportAssignmentType]
+
+
 @pytest.mark.parametrize(
     "tool, check, fragment",
     [
@@ -190,17 +288,26 @@ class _ReadOnlyOnTheNetwork(EchoTool):
         (_BadCapability(), "required_capability", "non-empty str"),
         (_BadEgress(), "network_declaration", "port"),
         (_ReadOnlyOnTheNetwork(), "side_effect_matches_behaviour", "EXTERNAL_READ"),
+        (_StringExecIsolation(), "exec_isolation", "IsolationLevel member or None"),
+        (_IntReadsHost(), "reads_host", "a bool, got int"),
+        (_StringIsolation(), "isolation_declaration", "IsolationLevel member or None"),
+        (_ListExecutables(), "executables", "must be a tuple of bare program names"),
+        (_StringPathGrants(), "path_grants_well_formed", "a PathGrants or None"),
+        (_StringOutputTaint(), "output_taint", "a Taint member, got str"),
+        (_PropertyOutputTaint(), "output_taint", "a Taint member, got property"),
+        (_InstanceOutputTaint(), "output_taint", "this instance holds its own"),
+        (_SetOutputMedia(), "output_media", "frozenset of non-empty str, got set"),
     ],
 )
 def test_each_declaration_rule_has_a_check_that_fails(tool, check, fragment):
-    report = check_tool_conformance(_case(tool))
+    report = _report(_case(tool))
     assert _status(report, check) is CheckStatus.FAILED, report.render()
     assert fragment in _detail(report, check)
     assert not report.ok
 
 
 def test_a_tool_whose_name_holds_a_space_conforms():
-    report = check_tool_conformance(_case(_SpacedName()))
+    report = _report(_case(_SpacedName()))
     assert _status(report, "name") is CheckStatus.PASSED, report.render()
     assert report.ok, report.render()
 
@@ -214,32 +321,38 @@ class _LooseSchemaTool(EchoTool):
 
 
 def test_optional_only_schema_passes_with_a_note():
-    report = check_tool_conformance(
-        _case(_LooseSchemaTool(), sample_input=_LooseInput(input="hello"))
+    report = _report(
+        _case(_LooseSchemaTool(), example_input=_LooseInput(input="hello"))
     )
     assert _status(report, "input_schema") is CheckStatus.PASSED
     assert "0 required" in _detail(report, "input_schema")
 
 
 class _ErrorStringTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             return TextResult(result="Error: asked to fail")
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 class _RawExceptionTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise KeyError("fail")
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 class _WrongToolNameTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("fail", tool_name="somebody_else")
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 @pytest.mark.parametrize(
@@ -251,14 +364,16 @@ class _WrongToolNameTool(EchoTool):
     ],
 )
 def test_failures_must_travel_on_the_typed_channel(tool, fragment):
-    report = check_tool_conformance(_case(tool))
+    report = _report(_case(tool))
     assert _status(report, "typed_failure") is CheckStatus.FAILED
     assert fragment in _detail(report, "typed_failure")
 
 
 class _DictReturningTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
-        return {"result": tool_input.input}  # type: ignore[return-value]
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        return {"result": tool_input.input}  # pyright: ignore[reportReturnType]
 
 
 class _OtherOutput(ToolOutput):
@@ -266,12 +381,16 @@ class _OtherOutput(ToolOutput):
 
 
 class _WrongOutputTypeTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return _OtherOutput(value=tool_input.input)
 
 
 class _MissingFragmentTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="something else entirely " * 3)
 
 
@@ -279,12 +398,12 @@ class _MissingFragmentTool(EchoTool):
     "tool, fragment",
     [
         (_DictReturningTool(), "not a ToolOutput"),
-        (_WrongOutputTypeTool(), "not TextResult"),
+        (_WrongOutputTypeTool(), "declared output_schema TextResult"),
         (_MissingFragmentTool(), "lacks 'echo: hello'"),
     ],
 )
 def test_output_contract_violations_fail(tool, fragment):
-    report = check_tool_conformance(_case(tool))
+    report = _report(_case(tool))
     assert _status(report, "returns_output_schema") is CheckStatus.FAILED
     assert fragment in _detail(report, "returns_output_schema")
 
@@ -293,30 +412,35 @@ class _NondeterministicReadTool(EchoTool):
     def __init__(self):
         self.calls = 0
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.calls += 1
-        return TextResult(result=f"echo: {tool_input.input} call {self.calls} " * 3)
+        return TextResult(
+            result=f"echo: {tool_input.input} call {self.calls} " * _ECHO_TIMES
+        )
 
 
 class _WritingReadTool(EchoTool):
     def __init__(self, root):
         self.root = root
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
-        (self.root / "scratch.txt").write_text(tool_input.input)
-        return await super().acall(tool_input)
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        scratch = self.root / "scratch.txt"
+        await asyncio.to_thread(scratch.write_text, tool_input.input)
+        return await super().acall(tool_input, context)
 
 
 def test_read_only_tool_must_be_idempotent():
-    report = check_tool_conformance(_case(_NondeterministicReadTool()))
+    report = _report(_case(_NondeterministicReadTool()))
     assert _status(report, "side_effect_matches_behaviour") is CheckStatus.FAILED
     assert "different observations" in _detail(report, "side_effect_matches_behaviour")
 
 
 def test_read_only_tool_must_leave_the_watched_root_alone(tmp_path):
-    report = check_tool_conformance(
-        _case(_WritingReadTool(tmp_path), watched_root=tmp_path)
-    )
+    report = _report(_case(_WritingReadTool(tmp_path), watched_root=tmp_path))
     assert _status(report, "side_effect_matches_behaviour") is CheckStatus.FAILED
     assert "changed files" in _detail(report, "side_effect_matches_behaviour")
 
@@ -326,43 +450,113 @@ class _MutatingTool(_WritingReadTool):
 
 
 def test_mutating_tool_is_not_held_to_idempotence(tmp_path):
-    # Nothing was observed, so the line is skipped, never a green on no evidence.
-    report = check_tool_conformance(
-        _case(_MutatingTool(tmp_path), watched_root=tmp_path)
+    # Nothing was observed, so the line says so, never a green on no evidence.
+    report = _report(_case(_MutatingTool(tmp_path), watched_root=tmp_path))
+    assert (
+        _status(report, "side_effect_matches_behaviour") is CheckStatus.NOT_APPLICABLE
     )
-    assert _status(report, "side_effect_matches_behaviour") is CheckStatus.SKIPPED
     assert "not required" in _detail(report, "side_effect_matches_behaviour")
     assert report.ok, report.render()
 
 
 class _BlockingTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
-        time.sleep(0.12)
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        time.sleep(0.25)
         return self._reply(tool_input)
 
 
 class _ThreadedTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.to_thread(time.sleep, 0.12)
         return self._reply(tool_input)
 
 
 def test_blocking_body_is_caught_and_a_threaded_one_passes():
-    blocking = check_tool_conformance(_case(_BlockingTool()))
+    blocking = _report(_case(_BlockingTool()))
     assert _status(blocking, "acall_cooperates_with_the_loop") is CheckStatus.FAILED
     assert "held the event loop" in _detail(blocking, "acall_cooperates_with_the_loop")
-    threaded = check_tool_conformance(_case(_ThreadedTool()))
+    threaded = _report(_case(_ThreadedTool()))
     assert _status(threaded, "acall_cooperates_with_the_loop") is CheckStatus.PASSED
+
+
+class _BlocksThenAwaitsTool(EchoTool):
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        time.sleep(0.2)
+        await asyncio.sleep(0.02)
+        return self._reply(tool_input)
+
+
+class _AwaitsThenBlocksTool(EchoTool):
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        await asyncio.sleep(0.02)
+        time.sleep(0.2)
+        return self._reply(tool_input)
+
+
+class _SyncDefBlocksTool(EchoTool):
+    """A plain def that blocks before it hands back its awaitable."""
+
+    def acall(self, tool_input: StringInput, context: ToolCallContext) -> Any:
+        time.sleep(0.2)
+        return super().acall(tool_input, context)
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [_BlocksThenAwaitsTool, _AwaitsThenBlocksTool, _SyncDefBlocksTool],
+    ids=lambda kind: kind.__name__,
+)
+def test_a_body_that_stalls_the_loop_fails_even_with_ticks_around_the_stall(tool):
+    report = _report(_case(tool()))
+    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.FAILED
+    assert "held the event loop for" in _detail(
+        report, "acall_cooperates_with_the_loop"
+    )
+
+
+class _RefusesAfterTheBoundTool(EchoTool):
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if tool_input.input == "fail":
+            time.sleep(0.2)
+            raise ToolInvocationError("asked to fail, late", tool_name=self.name)
+        return self._reply(tool_input)
+
+
+def test_a_typed_failure_after_the_bound_is_not_a_typed_failure():
+    report = _report(_case(_RefusesAfterTheBoundTool(), timeout_seconds=0.05))
+    assert _status(report, "typed_failure") is CheckStatus.FAILED
+    detail = _detail(report, "typed_failure")
+    assert "exceeded timeout_seconds" in detail
+    assert "raised a timeout" in detail
+
+
+def test_a_mutating_tool_with_no_sample_does_not_apply_rather_than_goes_unobserved(
+    tmp_path,
+):
+    report = _report(_case(_MutatingTool(tmp_path), example_input=None))
+    assert (
+        _status(report, "side_effect_matches_behaviour") is CheckStatus.NOT_APPLICABLE
+    )
 
 
 class _RaisingCheckTool(EchoTool):
     @property
-    def input_schema(self):  # type: ignore[override]
+    def input_schema(self):
         raise RuntimeError("hostile attribute")
 
 
 def test_a_hostile_tool_never_makes_the_suite_raise():
-    report = check_tool_conformance(ToolConformanceCase(tool=_RaisingCheckTool()))
+    report = _report(ToolCase(make=_fresh(_RaisingCheckTool())))
     assert not report.ok
     assert any(
         "hostile attribute" in f.detail or "RuntimeError" in f.detail
@@ -371,11 +565,9 @@ def test_a_hostile_tool_never_makes_the_suite_raise():
 
 
 def test_backstop_check_cuts_through_both_registries():
-    report = check_tool_conformance(_case(EchoTool()))
+    report = _report(_case(EchoTool()))
     assert _status(report, "observation_backstop") is CheckStatus.PASSED
-    assert "identical through the composite registry" in _detail(
-        report, "observation_backstop"
-    )
+    assert "identical through a ToolSource" in _detail(report, "observation_backstop")
 
 
 class _ConsumingEditTool(EchoTool):
@@ -384,38 +576,41 @@ class _ConsumingEditTool(EchoTool):
     side_effect = SideEffect.MUTATING
 
     def __init__(self):
-        self.armed = True
+        # Shared by every copy the case makes, as a file on disk would be.
+        self.target = {"armed": True}
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
-        if not self.armed:
+        if not self.target["armed"]:
             raise ToolInvocationError("nothing left to edit", tool_name=self.name)
-        self.armed = False
-        return TextResult(result=f"echo: {tool_input.input} edited " * 4)
+        self.target["armed"] = False
+        return TextResult(result=f"echo: {tool_input.input} edited " * _ECHO_TIMES)
 
 
 def test_reset_hook_rearms_a_single_use_mutating_sample():
     tool = _ConsumingEditTool()
 
     def rearm():
-        tool.armed = True
+        tool.target["armed"] = True
 
-    without = check_tool_conformance(_case(tool))
+    without = _report(_case(tool))
     assert not without.ok
-    with_reset = check_tool_conformance(_case(tool, reset=rearm))
+    with_reset = _report(_case(tool, reset=rearm))
     assert with_reset.ok, with_reset.render()
     assert "bounded the same way" in _detail(with_reset, "observation_backstop")
 
 
 class _HostileNameTool(EchoTool):
     @property
-    def name(self):  # type: ignore[override]
+    def name(self):
         raise RuntimeError("hostile name property")
 
 
 def test_a_raising_name_property_is_a_finding_not_a_raise():
-    report = check_tool_conformance(ToolConformanceCase(tool=_HostileNameTool()))
+    report = _report(ToolCase(make=_fresh(_HostileNameTool())))
     assert report.subject == "_HostileNameTool"
     assert _status(report, "name") is CheckStatus.FAILED
     assert not report.ok
@@ -423,19 +618,19 @@ def test_a_raising_name_property_is_a_finding_not_a_raise():
 
 class _NamelessMeta(type(EchoTool)):
     @property
-    def __name__(cls):  # type: ignore[override]
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("hostile class name")
 
 
 class _HostileClassNameTool(EchoTool, metaclass=_NamelessMeta):
     @property
-    def name(self):  # type: ignore[override]
+    def name(self):
         raise RuntimeError("hostile name property")
 
 
 def test_a_raising_class_name_still_gives_the_report_a_subject():
-    report = check_tool_conformance(ToolConformanceCase(tool=_HostileClassNameTool()))
-    assert report.subject == "tool"
+    report = _report(ToolCase(make=_fresh(_HostileClassNameTool())))
+    assert report.subject == "AbstractTool"
     assert _status(report, "name") is CheckStatus.FAILED
 
 
@@ -455,34 +650,42 @@ class _LyingStr(str):
 
 
 class _LyingRenderTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
-        result = await super().acall(tool_input)
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        result = await super().acall(tool_input, context)
+        assert isinstance(result, TextResult)
         result.result = _LyingStr("not the expected text " * 200)
         return result
 
 
 def test_rendered_text_is_measured_as_an_exact_str():
-    report = check_tool_conformance(_case(_LyingRenderTool()))
+    report = _report(_case(_LyingRenderTool()))
     assert _status(report, "returns_output_schema") is CheckStatus.FAILED
     assert "lacks 'echo: hello'" in _detail(report, "returns_output_schema")
     # The lying length cannot switch the backstop check off.
-    assert _status(report, "observation_backstop") is not CheckStatus.SKIPPED
+    assert _status(report, "observation_backstop") is not CheckStatus.NOT_OBSERVED
 
 
 class _FastBlockingTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         time.sleep(0.005)
         return self._reply(tool_input)
 
 
-def test_a_call_too_fast_to_observe_is_skipped_not_passed():
-    report = check_tool_conformance(_case(_FastBlockingTool()))
-    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.SKIPPED
-    assert "too fast" in _detail(report, "acall_cooperates_with_the_loop")
+def test_a_call_inside_the_budget_passes_and_states_its_largest_gap():
+    report = _report(_case(_FastBlockingTool()))
+    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.PASSED
+    assert "largest gap" in _detail(report, "acall_cooperates_with_the_loop")
+    assert report.ok, report.render()
 
 
 class _HangingTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.Event().wait()
         return self._reply(tool_input)
 
@@ -533,8 +736,8 @@ class _UnenforcedRequiredTool(EchoTool):
 def test_a_required_field_the_schema_does_not_enforce_is_a_finding():
     # A before validator that fills a required field is outside the tool
     # input grammar, so the schema fails the check before the probe runs.
-    report = check_tool_conformance(
-        _case(_UnenforcedRequiredTool(), sample_input=_FillingInput(input="hello"))
+    report = _report(
+        _case(_UnenforcedRequiredTool(), example_input=_FillingInput(input="hello"))
     )
     assert _status(report, "input_schema") is CheckStatus.FAILED
     assert (
@@ -547,7 +750,7 @@ def test_backstop_check_fails_when_the_executor_stops_capping(monkeypatch):
     monkeypatch.setattr(
         executor_module.ToolExecutor, "_cap_observation", lambda self, text: text
     )
-    report = check_tool_conformance(_case(EchoTool()))
+    report = _report(_case(EchoTool()))
     assert _status(report, "observation_backstop") is CheckStatus.FAILED
     assert "exceeds the cap" in _detail(report, "observation_backstop")
 
@@ -563,19 +766,19 @@ def test_backstop_check_fails_when_the_marker_is_dropped(monkeypatch):
     monkeypatch.setattr(
         executor_module.ToolExecutor, "_cap_observation", cut_without_marker
     )
-    report = check_tool_conformance(_case(EchoTool()))
+    report = _report(_case(EchoTool()))
     assert _status(report, "observation_backstop") is CheckStatus.FAILED
     assert "lacks the truncation marker" in _detail(report, "observation_backstop")
 
 
 def test_backstop_check_fails_when_the_composite_path_differs():
-    report = check_tool_conformance(_case(_NondeterministicReadTool()))
+    report = _report(_case(_NondeterministicReadTool()))
     assert _status(report, "observation_backstop") is CheckStatus.FAILED
-    assert "CompositeToolRegistry" in _detail(report, "observation_backstop")
+    assert "ToolSource" in _detail(report, "observation_backstop")
 
 
 def test_backstop_check_dispatches_the_dict_shape_a_planner_produces():
-    report = check_tool_conformance(_case(EchoTool()))
+    report = _report(_case(EchoTool()))
     assert "from a dict input" in _detail(report, "observation_backstop")
 
 
@@ -585,27 +788,29 @@ class _ContradictoryEgressTool(EchoTool):
 
 
 def test_reaches_network_with_verified_no_egress_is_a_contradiction():
-    report = check_tool_conformance(_case(_ContradictoryEgressTool()))
+    report = _report(_case(_ContradictoryEgressTool()))
     assert _status(report, "network_declaration") is CheckStatus.FAILED
     assert "verified no agent-side egress" in _detail(report, "network_declaration")
 
 
 class _NoneRenderOutput(ToolOutput):
-    def render(self):  # type: ignore[override]
+    def render(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return None
 
 
 class _NoneRenderTool(EchoTool):
     output_schema = _NoneRenderOutput
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return _NoneRenderOutput()
 
 
 def test_a_render_that_returns_no_str_is_a_finding():
-    report = check_tool_conformance(_case(_NoneRenderTool()))
+    report = _report(_case(_NoneRenderTool()))
     assert _status(report, "returns_output_schema") is CheckStatus.FAILED
-    assert "returned NoneType, not a str" in _detail(report, "returns_output_schema")
+    assert "no rendered output" in _detail(report, "returns_output_schema")
 
 
 class _OtherInput(BaseModel):
@@ -613,29 +818,30 @@ class _OtherInput(BaseModel):
 
 
 def test_a_case_that_hands_the_wrong_model_is_blamed_not_the_tool():
-    report = check_tool_conformance(
+    report = _report(
         _case(
             EchoTool(),
-            sample_input=_OtherInput(text="x"),
+            example_input=_OtherInput(text="x"),
             failing_input=_OtherInput(text="y"),
         )
     )
-    assert "case error: sample_input" in _detail(report, "returns_output_schema")
+    assert "case error: example_input" in _detail(report, "returns_output_schema")
     assert "case error: failing_input" in _detail(report, "typed_failure")
 
 
 class _InstantTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return self._reply(tool_input)
 
 
 def test_a_slow_reset_hook_is_not_charged_to_the_tool():
     def slow_reset():
-        time.sleep(0.12)
+        time.sleep(0.25)
 
-    report = check_tool_conformance(_case(_InstantTool(), reset=slow_reset))
-    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.SKIPPED
-    assert "too fast" in _detail(report, "acall_cooperates_with_the_loop")
+    report = _report(_case(_InstantTool(), reset=slow_reset))
+    assert _status(report, "acall_cooperates_with_the_loop") is CheckStatus.PASSED
     assert report.ok, report.render()
 
 
@@ -645,9 +851,7 @@ def test_a_slow_reset_hook_is_not_charged_against_the_deadline():
     def slow_reset():
         time.sleep(0.2)
 
-    report = check_tool_conformance(
-        _case(_InstantTool(), reset=slow_reset, timeout_seconds=0.09)
-    )
+    report = _report(_case(_InstantTool(), reset=slow_reset, timeout_seconds=0.09))
     assert report.ok, report.render()
 
 
@@ -655,34 +859,39 @@ def test_a_raising_reset_hook_is_the_cases_fault():
     def bad_reset():
         raise ZeroDivisionError("reset exploded")
 
-    report = check_tool_conformance(_case(EchoTool(), reset=bad_reset))
+    report = _report(_case(EchoTool(), reset=bad_reset))
     assert _status(report, "returns_output_schema") is CheckStatus.FAILED
     assert _detail(report, "returns_output_schema").startswith("reset hook raised")
     assert "ZeroDivisionError" in _detail(report, "acall_cooperates_with_the_loop")
 
 
 class _HangsUnderTheExecutorTool(EchoTool):
-    """Hangs only on the input the executor path is made to carry, so a direct
-    acall in the suite returns and only the executor awaits can time out."""
+    """Hangs only on the input the executor path is made to carry, so only a
+    dispatch can time out."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "via-executor":
             await asyncio.Event().wait()
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 def test_timeout_seconds_bounds_the_executor_path_too(monkeypatch):
-    original = executor_module.ToolExecutor.aexecute
+    original = executor_module.ToolExecutor.aexecute_batch
 
-    async def aexecute(self, tool_name, tool_input):
-        return await original(self, tool_name, {"input": "via-executor"})
+    async def aexecute_batch(self, calls, **kwargs):
+        carried = [
+            Action(tool_name=call.tool_name, tool_input={"input": "via-executor"})
+            for call in calls
+        ]
+        return await original(self, carried, **kwargs)
 
-    monkeypatch.setattr(executor_module.ToolExecutor, "aexecute", aexecute)
+    monkeypatch.setattr(executor_module.ToolExecutor, "aexecute_batch", aexecute_batch)
     report = _report_within(
         _case(_HangsUnderTheExecutorTool(), timeout_seconds=0.3), 10
     )
     assert _status(report, "observation_backstop") is CheckStatus.FAILED
-    assert _detail(report, "observation_backstop").startswith("executor raised")
     assert "exceeded timeout_seconds" in _detail(report, "observation_backstop")
 
 
@@ -705,8 +914,8 @@ class _RejectsProbeTool(EchoTool):
 def test_a_before_validator_that_rejects_the_probe_fails_the_schema_check():
     # A before validator could reject the probe for its own reason; it is
     # outside the tool input grammar, so the schema fails, never passes.
-    report = check_tool_conformance(
-        _case(_RejectsProbeTool(), sample_input=_RejectsProbe(a="x", b="y"))
+    report = _report(
+        _case(_RejectsProbeTool(), example_input=_RejectsProbe(a="x", b="y"))
     )
     assert _status(report, "input_schema") is CheckStatus.FAILED
     assert (
@@ -732,8 +941,8 @@ class _TwoFieldTool(EchoTool):
 
 
 def test_required_field_probe_counts_only_a_missing_error_for_that_field():
-    report = check_tool_conformance(
-        _case(_TwoFieldTool(), sample_input=_TwoFieldFilling(text="hello", mode="m"))
+    report = _report(
+        _case(_TwoFieldTool(), example_input=_TwoFieldFilling(text="hello", mode="m"))
     )
     # text would be filled by the before validator, which the grammar refuses.
     assert _status(report, "input_schema") is CheckStatus.FAILED
@@ -749,19 +958,23 @@ class _NeStr(str):
 
 
 class _WrongNameNeTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("fail", tool_name=_NeStr("somebody_else"))
         return self._reply(tool_input)
 
 
 def test_typed_failure_compares_tool_names_as_exact_strs():
-    report = check_tool_conformance(_case(_WrongNameNeTool()))
+    report = _report(_case(_WrongNameNeTool()))
     assert _status(report, "typed_failure") is CheckStatus.FAILED
 
 
 class _RefusesCancellationTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         try:
             await asyncio.sleep(0.6)
         except asyncio.CancelledError:
@@ -776,12 +989,14 @@ def test_a_call_that_swallows_cancellation_is_still_over_the_deadline():
 
 
 class _EscapesCancellationTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise asyncio.CancelledError()
 
 
 def test_a_stray_cancellation_from_the_tool_is_described_not_thrown():
-    report = check_tool_conformance(_case(_EscapesCancellationTool()))
+    report = _report(_case(_EscapesCancellationTool()))
     assert not report.ok
     assert any("cancellation escape" in f.detail for f in report.failures)
 
@@ -791,7 +1006,7 @@ def test_cancelling_the_suites_own_task_propagates_out_of_it():
         # The case bound keeps a suite that swallowed the cancel finite, so
         # the test fails on a report instead of hanging.
         task = asyncio.create_task(
-            acheck_tool_conformance(_case(_HangingTool(), timeout_seconds=0.2))
+            check_conformance(_case(_HangingTool(), timeout_seconds=0.2))
         )
         await asyncio.sleep(0.05)
         task.cancel()
@@ -802,12 +1017,14 @@ def test_cancelling_the_suites_own_task_propagates_out_of_it():
 
 
 class _BaseExceptionTool(EchoTool):
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise BaseException("not an Exception")
 
 
 def test_a_bare_base_exception_from_the_tool_is_a_finding():
-    report = check_tool_conformance(_case(_BaseExceptionTool()))
+    report = _report(_case(_BaseExceptionTool()))
     assert not report.ok
     assert any("BaseException" in f.detail for f in report.failures)
 
@@ -819,7 +1036,7 @@ class _AnsiNameTool(EchoTool):
 def test_tool_authored_text_renders_without_control_bytes():
     # An escape sequence in a name the registry accepts passes the name check;
     # the rendered report must still be plain visible text.
-    report = check_tool_conformance(_case(_AnsiNameTool()))
+    report = _report(_case(_AnsiNameTool()))
     rendered = report.render()
     assert "\x1b" not in rendered
     assert "evil" in rendered
@@ -827,28 +1044,28 @@ def test_tool_authored_text_renders_without_control_bytes():
 
 class _SpoofedNotStr:
     @property
-    def __class__(self):
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return str
 
 
 class _SpoofedRenderOutput(TextResult):
-    def render(self):  # type: ignore[override]
+    def render(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return _SpoofedNotStr()
 
 
 class _SpoofedRenderTool(EchoTool):
     output_schema = _SpoofedRenderOutput
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return _SpoofedRenderOutput(result="x")
 
 
 def test_a_render_whose_class_lies_is_the_render_finding_not_a_type_error():
-    report = check_tool_conformance(_case(_SpoofedRenderTool()))
+    report = _report(_case(_SpoofedRenderTool()))
     assert _status(report, "returns_output_schema") is CheckStatus.FAILED
-    assert "returned _SpoofedNotStr, not a str" in _detail(
-        report, "returns_output_schema"
-    )
+    assert "_SpoofedNotStr" in _detail(report, "returns_output_schema")
 
 
 class _AliasedInput(BaseModel):
@@ -887,10 +1104,10 @@ def test_an_alias_collision_cannot_claim_another_fields_missing_error():
     # sneaky validates only through sneaky_real_key, which a before
     # validator fills; the grammar refuses the validator, so victim's
     # missing error can never read as sneaky's enforcement.
-    report = check_tool_conformance(
+    report = _report(
         _case(
             _CollidingAliasTool(),
-            sample_input=None,
+            example_input=None,
             expected_fragment=None,
             failing_input=None,
         )
@@ -913,10 +1130,10 @@ class _PathAliasTool(EchoTool):
 def test_a_field_read_from_a_nested_path_fails_the_input_schema_check():
     # An AliasPath field reads a key the input JSON Schema cannot name, so
     # the schema is refused, as registration refuses it.
-    report = check_tool_conformance(
+    report = _report(
         _case(
             _PathAliasTool(),
-            sample_input=None,
+            example_input=None,
             expected_fragment=None,
             failing_input=None,
         )
@@ -929,10 +1146,10 @@ def test_an_aliased_required_field_is_observed_at_its_wire_key():
     # The probe reads pydantic's required set by the key validation reads
     # each field under, so an aliased field's enforcement is observed.
     for tool in (_AliasedTool(), _ChoicesTool()):
-        report = check_tool_conformance(
+        report = _report(
             _case(
                 tool,
-                sample_input=None,
+                example_input=None,
                 expected_fragment=None,
                 failing_input=None,
             )
@@ -951,10 +1168,10 @@ class _ScalarBeforeTool(EchoTool):
 
 
 def test_a_required_field_with_a_scalar_before_validator_is_observed():
-    report = check_tool_conformance(
+    report = _report(
         _case(
             _ScalarBeforeTool(),
-            sample_input=None,
+            example_input=None,
             expected_fragment=None,
             failing_input=None,
         )
@@ -973,26 +1190,26 @@ class _OpenBagTool(EchoTool):
     input_schema = _OpenBagInput
 
 
-def test_an_undeclared_key_is_refused_before_dispatch_and_an_open_bag_is_skipped():
-    closed = check_tool_conformance(
+def test_an_undeclared_key_is_refused_before_dispatch_and_an_open_bag_does_not_apply():
+    closed = _report(
         _case(
             _AliasedTool(),
-            sample_input=None,
+            example_input=None,
             expected_fragment=None,
             failing_input=None,
         )
     )
     assert _status(closed, "undeclared_key_refused") is CheckStatus.PASSED
     assert "naming the key" in _detail(closed, "undeclared_key_refused")
-    open_bag = check_tool_conformance(
+    open_bag = _report(
         _case(
             _OpenBagTool(),
-            sample_input=None,
+            example_input=None,
             expected_fragment=None,
             failing_input=None,
         )
     )
-    assert _status(open_bag, "undeclared_key_refused") is CheckStatus.SKIPPED
+    assert _status(open_bag, "undeclared_key_refused") is CheckStatus.NOT_APPLICABLE
 
 
 class _WhenInput(BaseModel):
@@ -1003,11 +1220,13 @@ class _WhenInput(BaseModel):
 class _WhenTool(EchoTool):
     input_schema = _WhenInput
 
-    async def acall(self, tool_input: _WhenInput) -> ToolOutput:  # type: ignore[override]
+    async def acall(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, tool_input: _WhenInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.06)
         if tool_input.text == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
-        return TextResult(result=f"echo: {tool_input.when.isoformat()} " * 4)
+        return TextResult(result=f"echo: {tool_input.when.isoformat()} " * _ECHO_TIMES)
 
 
 class _Speed(str, enum.Enum):
@@ -1022,11 +1241,13 @@ class _SpeedInput(BaseModel):
 class _SpeedTool(EchoTool):
     input_schema = _SpeedInput
 
-    async def acall(self, tool_input: _SpeedInput) -> ToolOutput:  # type: ignore[override]
+    async def acall(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, tool_input: _SpeedInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.06)
         if tool_input.speed is _Speed.FAIL:
             raise ToolInvocationError("asked to fail", tool_name=self.name)
-        return TextResult(result=f"echo: {tool_input.speed.value} " * 4)
+        return TextResult(result=f"echo: {tool_input.speed.value} " * _ECHO_TIMES)
 
 
 @pytest.mark.parametrize(
@@ -1055,13 +1276,14 @@ class _SpeedTool(EchoTool):
 def test_an_adopter_sample_with_a_typed_leaf_passes_the_suite(
     tool, sample, failing, fragment, known, tmp_path
 ):
-    report = check_tool_conformance(
+    report = _report(
         _case(
             tool,
-            sample_input=sample,
+            example_input=sample,
             failing_input=failing,
             expected_fragment=fragment,
             watched_root=tmp_path,
+            parallel_inputs=(),
         )
     )
     failed = {
@@ -1092,10 +1314,10 @@ class _MaskedByAliasedSiblingTool(EchoTool):
 def test_an_aliased_siblings_error_masks_a_plain_fields_verdict():
     # plain would be filled by a before validator, which the grammar
     # refuses, so no verdict on plain is read from the probe.
-    report = check_tool_conformance(
+    report = _report(
         _case(
             _MaskedByAliasedSiblingTool(),
-            sample_input=None,
+            example_input=None,
             expected_fragment=None,
             failing_input=None,
         )
@@ -1145,10 +1367,10 @@ def test_no_alias_construction_reads_an_unenforced_field_as_passed():
     # sibling's key while a validator fills the second, and a config that
     # makes a declared alias inert so the field really validates by name.
     # Both fail the check, never pass.
-    report = check_tool_conformance(
+    report = _report(
         _case(
             _ChoicesCollisionTool(),
-            sample_input=None,
+            example_input=None,
             expected_fragment=None,
             failing_input=None,
         )
@@ -1158,10 +1380,10 @@ def test_no_alias_construction_reads_an_unenforced_field_as_passed():
         "_ChoicesCollisionInput has a class validator that runs before or around its fields' validation"
         in _detail(report, "input_schema")
     )
-    report = check_tool_conformance(
+    report = _report(
         _case(
             _ConfigInertAliasTool(),
-            sample_input=None,
+            example_input=None,
             expected_fragment=None,
             failing_input=None,
         )
@@ -1196,12 +1418,13 @@ def test_the_required_field_probe_validates_the_schema_once():
     # must stay linear in it: one validation of an empty payload. The
     # undeclared-key check and the catalog check validate once more each.
     _VALIDATE_CALLS.clear()
-    report = check_tool_conformance(
+    report = _report(
         _case(
             _ThreeFieldTool(),
-            sample_input=None,
+            example_input=None,
             expected_fragment=None,
             failing_input=None,
+            parallel_inputs=(),
         )
     )
     assert _status(report, "input_schema") is CheckStatus.PASSED
@@ -1213,11 +1436,11 @@ class _BoundedEchoTool(EchoTool):
 
 
 class _BadIsolationTool(EchoTool):
-    isolation = "bounded"
+    isolation = "bounded"  # pyright: ignore[reportAssignmentType]
 
 
 class _BadConstructionTool(EchoTool):
-    def bounded_construction(self):
+    def bounded_construction(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return {"root": object()}
 
 
@@ -1227,13 +1450,13 @@ class _RaisingConstructionTool(EchoTool):
 
 
 def test_isolation_declaration_passes_for_an_in_process_tool():
-    report = check_tool_conformance(_case(EchoTool()))
+    report = _report(_case(EchoTool()))
     assert _status(report, "isolation_declaration") is CheckStatus.PASSED
     assert _detail(report, "isolation_declaration") == "in-process"
 
 
 def test_isolation_declaration_passes_for_a_bounded_tool():
-    report = check_tool_conformance(_case(_BoundedEchoTool()))
+    report = _report(_case(_BoundedEchoTool()))
     assert _status(report, "isolation_declaration") is CheckStatus.PASSED
     assert "bounded" in _detail(report, "isolation_declaration")
 
@@ -1247,7 +1470,7 @@ def test_isolation_declaration_passes_for_a_bounded_tool():
     ],
 )
 def test_isolation_declaration_fails_on_a_broken_declaration(tool, fragment):
-    report = check_tool_conformance(_case(tool))
+    report = _report(_case(tool))
     assert _status(report, "isolation_declaration") is CheckStatus.FAILED
     assert fragment in _detail(report, "isolation_declaration")
 
@@ -1257,7 +1480,7 @@ class _NetworkBoundedTool(_BoundedEchoTool):
 
 
 def test_a_network_tool_cannot_declare_bounded():
-    report = check_tool_conformance(_case(_NetworkBoundedTool()))
+    report = _report(_case(_NetworkBoundedTool()))
     assert _status(report, "isolation_declaration") is CheckStatus.FAILED
     assert "reaches the network" in _detail(report, "isolation_declaration")
 
@@ -1271,12 +1494,12 @@ class _ExternalBoundedTool(_BoundedEchoTool):
 
 
 def test_verified_no_egress_may_declare_bounded():
-    report = check_tool_conformance(_case(_VerifiedNoEgressBoundedTool()))
+    report = _report(_case(_VerifiedNoEgressBoundedTool()))
     assert _status(report, "isolation_declaration") is CheckStatus.PASSED
 
 
 def test_an_external_side_effect_cannot_declare_bounded():
-    report = check_tool_conformance(_case(_ExternalBoundedTool()))
+    report = _report(_case(_ExternalBoundedTool()))
     assert _status(report, "isolation_declaration") is CheckStatus.FAILED
 
 
@@ -1291,45 +1514,43 @@ def _declaring(base: type, *names: object) -> AbstractTool:
 
 
 def test_executables_pass_when_none_are_declared():
-    report = check_tool_conformance(_case(EchoTool()))
+    report = _report(_case(EchoTool()))
     assert _status(report, "executables") is CheckStatus.PASSED
     assert _detail(report, "executables") == "none declared"
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux programs")
-def test_executables_pass_when_each_resolves_on_this_host():
-    report = check_tool_conformance(_case(_declaring(_IsolatedEchoTool, "python3")))
+def test_executables_pass_on_an_isolated_tool_declaring_bare_names():
+    report = _report(_case(_declaring(_IsolatedEchoTool, "python3")))
     assert _status(report, "executables") is CheckStatus.PASSED, report.render()
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux programs")
-def test_executables_skip_naming_a_program_absent_from_this_host():
-    tool = _declaring(_IsolatedEchoTool, "python3", "fairlib-no-such-program")
-    report = check_tool_conformance(_case(tool))
-    assert _status(report, "executables") is CheckStatus.SKIPPED
-    assert "fairlib-no-such-program" in _detail(report, "executables")
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux programs")
-def test_executables_fail_on_a_program_found_but_refused(tmp_path, monkeypatch):
-    from fairlib.modules.security import bounded_runner
-
-    data = tmp_path / "fairlib-probe-data"
-    data.write_text("not a program\n")
-    data.chmod(0o644)
-    monkeypatch.setattr(bounded_runner, "_SEARCH_DIRECTORIES", (str(tmp_path),))
-    report = check_tool_conformance(
-        _case(_declaring(_IsolatedEchoTool, "fairlib-probe-data"))
-    )
-    assert _status(report, "executables") is CheckStatus.FAILED
-    assert "fairlib-probe-data" in _detail(report, "executables")
 
 
 @pytest.mark.parametrize("base", [EchoTool, _BoundedEchoTool])
 def test_executables_fail_on_a_tool_that_is_not_isolated(base):
-    report = check_tool_conformance(_case(_declaring(base, "python3")))
+    report = _report(_case(_declaring(base, "python3")))
     assert _status(report, "executables") is CheckStatus.FAILED
     assert "isolated" in _detail(report, "executables")
+
+
+class _IsolatedExecEchoTool(EchoTool):
+    exec_isolation = IsolationLevel.ISOLATED
+
+
+class _BoundedExecEchoTool(EchoTool):
+    exec_isolation = IsolationLevel.BOUNDED
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux programs")
+def test_executables_pass_on_a_tool_whose_commands_run_isolated():
+    tool = _declaring(_IsolatedExecEchoTool, "python3")
+    report = _report(_case(tool))
+    assert _status(report, "executables") is CheckStatus.PASSED, report.render()
+
+
+def test_executables_fail_on_a_tool_whose_commands_run_bounded():
+    report = _report(_case(_declaring(_BoundedExecEchoTool, "python3")))
+    assert _status(report, "executables") is CheckStatus.FAILED
+    assert "exec_isolation" in _detail(report, "executables")
 
 
 @pytest.mark.parametrize(
@@ -1349,7 +1570,7 @@ def test_executables_fail_on_a_tool_that_is_not_isolated(base):
 def test_executables_fail_on_a_declaration_of_the_wrong_shape(declared):
     tool = _IsolatedEchoTool()
     tool.executables = declared
-    report = check_tool_conformance(_case(tool))
+    report = _report(_case(tool))
     assert _status(report, "executables") is CheckStatus.FAILED
 
 
@@ -1363,6 +1584,12 @@ _BEHAVIOURAL_CHECKS = {
     "side_effect_matches_behaviour",
     "acall_cooperates_with_the_loop",
     "observation_backstop",
+    "parallel_safe_calls_do_not_cross",
+    "on_run_start_per_run_id",
+    "result_carries_output_taint",
+    "declared_media",
+    "context_holds_a_managed_workspace",
+    "each_workspace_run_emits_one_event",
 }
 
 _HOST_SUPPORT = confinement.probe_support()
@@ -1373,7 +1600,7 @@ _isolating_host_only = pytest.mark.skipif(
     "later and the seccomp filter mode: " + _HOST_SUPPORT.reason,
 )
 
-_ECHOED = "conformance suite output from the isolated child"
+_ECHOED = "conformance suite output from the isolated child " * _ECHO_TIMES
 
 
 def _isolated_selftest() -> SelftestTool:
@@ -1382,39 +1609,36 @@ def _isolated_selftest() -> SelftestTool:
     return tool
 
 
-def _isolated_case(manager, **overrides) -> ToolConformanceCase:
-    fields = dict(
-        tool=_isolated_selftest(),
-        sample_input=StringInput(input=f"echo:{_ECHOED}"),
+def _isolated_case(manager, **overrides) -> ToolCase:
+    fields: dict[str, Any] = dict(
+        make=_isolated_selftest,
+        example_input=StringInput(input=f"echo:{_ECHOED}"),
         expected_fragment=_ECHOED,
         failing_input=StringInput(input="raise_tool:asked to fail"),
+        parallel_inputs=tuple(
+            StringInput(input=f"echo:{text}") for text in ("a", "b", "c")
+        ),
         timeout_seconds=120.0,
         security_manager=manager,
     )
     fields.update(overrides)
-    return ToolConformanceCase(**fields)
-
-
-class _BoundedOnlyManager(BasicSecurityManager):
-    """A manager on a host whose kernel cannot confine: it reaches BOUNDED only."""
-
-    def available_levels(self) -> frozenset[IsolationLevel]:
-        return frozenset({IsolationLevel.BOUNDED})
+    return ToolCase(**fields)
 
 
 @_isolating_host_only
 def test_an_isolated_tool_conforms_through_its_child():
-    report = _report_within(_isolated_case(BasicSecurityManager()), 600)
+    report = _report_within(_isolated_case(SecurityManager(LocalWorkspace())), 600)
     assert report.ok, report.render()
-    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
-    assert "executor" in _detail(report, "returns_output_schema")
+    assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
+        report.render()
+    )
 
 
 @_isolating_host_only
 def test_an_isolated_tool_is_observed_running_at_its_level():
     case = _isolated_case(
-        BasicSecurityManager(),
-        sample_input=StringInput(input="isolation"),
+        SecurityManager(LocalWorkspace()),
+        example_input=StringInput(input="isolation"),
         expected_fragment="isolation: isolated",
     )
     report = _report_within(case, 600)
@@ -1426,27 +1650,60 @@ def test_an_isolated_tool_is_observed_running_at_its_level():
 @_isolating_host_only
 def test_an_untyped_failure_in_the_child_fails_the_typed_failure_check():
     case = _isolated_case(
-        BasicSecurityManager(), failing_input=StringInput(input="raise:asked to fail")
+        SecurityManager(LocalWorkspace()),
+        failing_input=StringInput(input="raise:asked to fail"),
     )
     report = _report_within(case, 600)
     assert _status(report, "typed_failure") is CheckStatus.FAILED
     assert "ConfigurationError" in _detail(report, "typed_failure")
 
 
-def test_an_isolated_tool_skips_under_a_manager_that_lacks_the_level():
-    report = _report_within(_isolated_case(_BoundedOnlyManager()), 60)
-    assert report.ok, report.render()
-    skipped = {f.check for f in report.skipped}
-    assert _BEHAVIOURAL_CHECKS <= skipped, report.render()
+class _NoFairlibInside(MinimalWorkspace):
+    """A workspace that shares no filesystem with this host."""
+
+    @property
+    def isolation(self) -> Isolation:
+        return Isolation(
+            levels=frozenset({IsolationLevel.BOUNDED}), fairlib_inside=False
+        )
+
+
+class _ReadsHostEcho(EchoTool):
+    reads_host = True
+
+
+@pytest.mark.parametrize(
+    "case, status, words",
+    [
+        (
+            lambda: _isolated_case(SecurityManager(MinimalWorkspace())),
+            CheckStatus.NOT_OBSERVED,
+            ("isolated", "MinimalWorkspace"),
+        ),
+        (
+            lambda: _case(
+                _ReadsHostEcho(), security_manager=SecurityManager(_NoFairlibInside())
+            ),
+            CheckStatus.FAILED,
+            ("fairlib_inside=False",),
+        ),
+    ],
+    ids=["lacks_the_level", "shares_no_filesystem"],
+)
+def test_a_route_the_case_manager_refuses_reads_as_its_refusal(case, status, words):
+    """A level the manager lacks is not observed; a refused host share fails."""
+    report = _report_within(case(), 60)
     for check in _BEHAVIOURAL_CHECKS:
-        detail = _detail(report, check)
-        assert "isolated" in detail and "_BoundedOnlyManager" in detail, detail
+        assert _status(report, check) is status, report.render()
+        assert all(word in _detail(report, check) for word in words), report.render()
 
 
-def test_an_isolated_tool_with_no_manager_skips_naming_the_fix():
+def test_an_isolated_tool_with_no_manager_is_not_observed_naming_the_fix():
     report = _report_within(_isolated_case(None), 60)
-    assert report.ok, report.render()
-    assert _BEHAVIOURAL_CHECKS <= {f.check for f in report.skipped}, report.render()
+    assert not report.failures, report.render()
+    assert _BEHAVIOURAL_CHECKS <= {f.check for f in report.not_observed}, (
+        report.render()
+    )
     assert "security_manager" in _detail(report, "returns_output_schema")
 
 
@@ -1466,36 +1723,41 @@ def _plainly_can_confine() -> bool:
     )
 
 
-def test_a_host_that_can_confine_never_skips_an_isolated_case():
+def test_a_host_that_can_confine_always_observes_an_isolated_case():
     """Fails when the kernel plainly offers the isolated level but the suite would skip."""
     if not _plainly_can_confine():
         return
-    levels = BasicSecurityManager().available_levels()
+    levels = SecurityManager(LocalWorkspace()).available_levels()
     assert IsolationLevel.ISOLATED in levels, (
-        "this host plainly confines, yet the conformance suite would skip an "
+        "this host plainly confines, yet the conformance suite would not observe an "
         f"isolated tool: {_HOST_SUPPORT.reason}"
     )
 
 
 def test_a_bounded_tool_with_a_manager_is_checked_through_the_executor():
-    report = check_tool_conformance(
-        _case(_BoundedEchoTool(), security_manager=BasicSecurityManager())
+    report = _report(
+        _case(_BoundedEchoTool(), security_manager=SecurityManager(LocalWorkspace()))
     )
     assert report.ok, report.render()
-    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
-    assert "executor" in _detail(report, "returns_output_schema")
+    assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
+        report.render()
+    )
 
 
 class _ManagerShowingTool(EchoTool):
     """Shows the security manager bound where its acall runs, or none."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
         manager = current_security_manager()
         shown = "none" if manager is None else type(manager).__name__
         await asyncio.sleep(0.06)
-        return TextResult(result=f"bound manager: {shown} " * 4)
+        return TextResult(
+            result=f"bound manager: {shown} for {tool_input.input} " * _ECHO_TIMES
+        )
 
 
 class _ManagerReportingTool(_ManagerShowingTool):
@@ -1505,33 +1767,37 @@ class _ManagerReportingTool(_ManagerShowingTool):
     a call that meets no manager fails the check that made it.
     """
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if current_security_manager() is None:
             raise ToolInvocationError("no security manager", tool_name=self.name)
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
 def test_an_in_process_tool_meets_the_case_manager_in_its_acall():
     case = _case(
         _ManagerReportingTool(),
-        expected_fragment="bound manager: BasicSecurityManager",
-        security_manager=BasicSecurityManager(),
+        expected_fragment="bound manager: SecurityManager",
+        security_manager=SecurityManager(LocalWorkspace()),
     )
-    report = check_tool_conformance(case)
+    report = _report(case)
     assert report.ok, report.render()
-    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
+        report.render()
+    )
     assert "executor" not in _detail(report, "returns_output_schema")
 
 
 def test_an_in_process_tool_without_a_manager_is_called_directly():
-    report = check_tool_conformance(
+    report = _report(
         _case(_ManagerShowingTool(), expected_fragment="bound manager: none")
     )
     assert report.ok, report.render()
     assert "executor" not in _detail(report, "returns_output_schema")
 
 
-class _ChildReportingManager(BasicSecurityManager):
+class _ChildReportingManager(SecurityManager):
     """Stands in for a child run of a tool: echoes its input, or reports a raise.
 
     The failing input comes back as the child reports an exception raised
@@ -1540,7 +1806,7 @@ class _ChildReportingManager(BasicSecurityManager):
     """
 
     def __init__(self, raised_type: str, kind: Optional[str] = None) -> None:
-        super().__init__()
+        super().__init__(LocalWorkspace())
         self.raised_type = raised_type
         self.kind = kind
         self.calls: list[str] = []
@@ -1556,6 +1822,7 @@ class _ChildReportingManager(BasicSecurityManager):
         bounds: Optional[ComputeBounds] = None,
         required: IsolationLevel = IsolationLevel.BOUNDED,
         tool_name: Optional[str] = None,
+        events: Optional[AgentEventBus] = None,
     ) -> BoundedResult:
         tool_input = arguments["tool_input"]
         text = tool_input["input"] if isinstance(tool_input, dict) else ""
@@ -1563,13 +1830,12 @@ class _ChildReportingManager(BasicSecurityManager):
         await asyncio.sleep(0.06)
         failing = text == "fail"
         return BoundedResult(
-            value=None if failing else {"result": f"echo: {text} " * 4},
+            value=None if failing else {"result": f"echo: {text} " * _ECHO_TIMES},
             raised=(
                 RaisedInChild(self.raised_type, "asked to fail", kind=self.kind)
                 if failing
                 else None
             ),
-            stdout="",
             stderr="",
             truncated=frozenset(),
             isolation=required,
@@ -1580,9 +1846,7 @@ class _ChildReportingManager(BasicSecurityManager):
 
 def test_an_untyped_failure_reported_by_the_child_fails_the_typed_failure_check():
     manager = _ChildReportingManager("RuntimeError")
-    report = check_tool_conformance(
-        _case(_IsolatedEchoTool(), security_manager=manager)
-    )
+    report = _report(_case(_IsolatedEchoTool(), security_manager=manager))
     assert _status(report, "typed_failure") is CheckStatus.FAILED, report.render()
     detail = _detail(report, "typed_failure")
     assert "RuntimeError" in detail and "in its child" in detail
@@ -1591,20 +1855,28 @@ def test_an_untyped_failure_reported_by_the_child_fails_the_typed_failure_check(
 
 def test_a_typed_failure_reported_by_the_child_passes_the_typed_failure_check():
     manager = _ChildReportingManager("ToolInvocationError", kind="unknown")
-    report = check_tool_conformance(
-        _case(_IsolatedEchoTool(), security_manager=manager)
+    report = _report(_case(_IsolatedEchoTool(), security_manager=manager))
+    assert not report.failures, report.render()
+    # The stand-in answers without its workspace, so no run is seen to pair
+    # with an event, and the child's context is the worker's.
+    assert {f.check for f in report.not_observed} == {
+        "each_workspace_run_emits_one_event"
+    }, report.render()
+    assert "started no run on the case's workspace" in _detail(
+        report, "each_workspace_run_emits_one_event"
     )
-    assert report.ok, report.render()
-    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    assert _status(report, "context_holds_a_managed_workspace") is (
+        CheckStatus.NOT_APPLICABLE
+    )
     detail = _detail(report, "typed_failure")
     assert detail == "ToolInvocationError kind=unknown, raised in the tool's child"
 
 
-class _ChildAnsweringManager(BasicSecurityManager):
+class _ChildAnsweringManager(SecurityManager):
     """Stands in for a bounded child: answers every run and records the call."""
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(LocalWorkspace())
         self.calls: list[str] = []
 
     async def arun_bounded(
@@ -1615,13 +1887,13 @@ class _ChildAnsweringManager(BasicSecurityManager):
         bounds: Optional[ComputeBounds] = None,
         required: IsolationLevel = IsolationLevel.BOUNDED,
         tool_name: Optional[str] = None,
+        events: Optional[AgentEventBus] = None,
     ) -> BoundedResult:
         self.calls.append(entry_point)
         await asyncio.sleep(0.06)
         return BoundedResult(
             value=f"child read {arguments['text']}",
             raised=None,
-            stdout="",
             stderr="",
             truncated=frozenset(),
             isolation=required,
@@ -1636,7 +1908,9 @@ class _ManagerComputeTool(EchoTool):
 
     name = "manager_compute"
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.input == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
         manager = current_security_manager()
@@ -1645,17 +1919,19 @@ class _ManagerComputeTool(EchoTool):
         result = await manager.arun_bounded(
             "tests.stand_in:entry", {"text": tool_input.input}
         )
-        return TextResult(result=f"{result.value} " * 4)
+        return TextResult(result=f"{result.value} " * _ECHO_TIMES)
 
 
 def test_a_tool_running_compute_through_its_manager_meets_the_suite_bound_one():
     manager = _ChildAnsweringManager()
     with security_manager_scope(manager):
-        report = check_tool_conformance(
+        report = _report(
             _case(_ManagerComputeTool(), expected_fragment="child read hello")
         )
     assert report.ok, report.render()
-    assert not {f.check for f in report.skipped} & _BEHAVIOURAL_CHECKS, report.render()
+    assert not {f.check for f in report.not_observed} & _BEHAVIOURAL_CHECKS, (
+        report.render()
+    )
     # Every direct call and every executor call reached the one bound manager.
     assert len(manager.calls) >= 2
 
@@ -1670,7 +1946,9 @@ _RAN_IN_PROCESS: list = []
 class _RecordingIsolatedTool(_IsolatedEchoTool):
     """Records every acall that runs in this process."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         _RAN_IN_PROCESS.append(tool_input.input)
         return self._reply(tool_input)
 
@@ -1683,7 +1961,7 @@ def test_an_instance_weaker_than_its_class_fails_and_is_never_called_in_process(
     _RAN_IN_PROCESS.clear()
     tool = _RecordingIsolatedTool()
     tool.isolation = weaker
-    manager = BasicSecurityManager() if with_manager else None
+    manager = SecurityManager(LocalWorkspace()) if with_manager else None
     report = _report_within(_case(tool, security_manager=manager), 120)
     assert not report.ok, report.render()
     assert _status(report, "isolation_declaration") is CheckStatus.FAILED
@@ -1695,7 +1973,7 @@ def test_an_instance_weaker_than_its_class_fails_and_is_never_called_in_process(
 def test_an_instance_that_raises_its_class_level_passes_the_declaration():
     tool = _BoundedEchoTool()
     tool.isolation = IsolationLevel.ISOLATED
-    report = check_tool_conformance(_case(tool))
+    report = _report(_case(tool))
     assert _status(report, "isolation_declaration") is CheckStatus.PASSED
 
 
@@ -1726,18 +2004,18 @@ class _CoveredRootedIsolatedTool(_RootedIsolatedTool):
 
 
 def test_child_construction_passes_an_in_process_tool():
-    report = check_tool_conformance(_case(EchoTool()))
+    report = _report(_case(EchoTool()))
     assert _status(report, "child_construction") is CheckStatus.PASSED
     assert "in-process" in _detail(report, "child_construction")
 
 
 def test_child_construction_passes_a_covered_constructor():
-    report = check_tool_conformance(_case(_CoveredRootedIsolatedTool("/srv")))
+    report = _report(_case(_CoveredRootedIsolatedTool("/srv")))
     assert _status(report, "child_construction") is CheckStatus.PASSED, report.render()
 
 
 def test_child_construction_fails_naming_the_uncovered_parameter():
-    report = check_tool_conformance(_case(_RootedIsolatedTool("/srv")))
+    report = _report(_case(_RootedIsolatedTool("/srv")))
     assert _status(report, "child_construction") is CheckStatus.FAILED
     assert "'root'" in _detail(report, "child_construction")
 
@@ -1750,7 +2028,7 @@ class _RootedEchoTool(EchoTool):
 def test_child_construction_covers_an_instance_declaration():
     tool = _RootedEchoTool("/srv")
     tool.isolation = IsolationLevel.ISOLATED
-    report = check_tool_conformance(_case(tool))
+    report = _report(_case(tool))
     assert _status(report, "child_construction") is CheckStatus.FAILED
     assert "'root'" in _detail(report, "child_construction")
 
@@ -1761,7 +2039,7 @@ def test_child_construction_covers_a_tool_the_settings_send_to_a_child(monkeypat
     monkeypatch.setattr(
         config_mod.settings.limits.compute, "tools", {"echo": {"wall_seconds": 5}}
     )
-    report = check_tool_conformance(_case(_RootedEchoTool("/srv")))
+    report = _report(_case(_RootedEchoTool("/srv")))
     assert _status(report, "child_construction") is CheckStatus.FAILED
     assert "'root'" in _detail(report, "child_construction")
 
@@ -1770,30 +2048,15 @@ def test_child_construction_fails_a_class_the_child_cannot_import():
     class _Nested(_IsolatedEchoTool):
         pass
 
-    report = check_tool_conformance(_case(_Nested()))
+    report = _report(_case(_Nested()))
     assert _status(report, "child_construction") is CheckStatus.FAILED
     assert "inside another definition" in _detail(report, "child_construction")
-
-
-def test_the_route_follows_the_executor_answer_of_no_manager(monkeypatch):
-    def refusing(self, tool, tool_name, manager):
-        raise SandboxUnavailableError(
-            "fairlib-route-probe: the executor refuses this dispatch here",
-            required=IsolationLevel.ISOLATED,
-        )
-
-    monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", refusing)
-    report = _report_within(_case(EchoTool()), 60)
-    skipped = {f.check for f in report.skipped}
-    assert _BEHAVIOURAL_CHECKS <= skipped, report.render()
-    detail = _detail(report, "returns_output_schema")
-    assert "fairlib-route-probe" in detail and "security_manager" in detail, detail
 
 
 def test_a_manager_that_refuses_the_dispatch_fails_the_behavioural_checks(
     monkeypatch,
 ):
-    """With a manager bound, its refusal is the dispatch's to report, never a skip."""
+    """With a manager bound, its refusal is the dispatch's to report, never a gap."""
 
     def refusing(self, tool, tool_name, manager):
         raise SandboxUnavailableError(
@@ -1803,34 +2066,38 @@ def test_a_manager_that_refuses_the_dispatch_fails_the_behavioural_checks(
 
     monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", refusing)
     report = _report_within(
-        _case(EchoTool(), security_manager=BasicSecurityManager()), 60
+        _case(EchoTool(), security_manager=SecurityManager(LocalWorkspace())), 60
     )
     assert not report.ok, report.render()
     assert _status(report, "returns_output_schema") is CheckStatus.FAILED
     assert _status(report, "typed_failure") is CheckStatus.FAILED
 
 
-class _PolicyBrokenManager(BasicSecurityManager):
+class _PolicyBrokenManager(SecurityManager):
     """A manager whose dispatch policy raises instead of answering."""
 
-    def compute_bounds_for(self, *args, **kwargs):  # type: ignore[override]
+    def compute_bounds_for(self, *args, **kwargs):
         raise RuntimeError("policy broke")
 
 
 def test_child_construction_fails_when_the_dispatch_policy_raised():
     report = _report_within(
-        _case(_RootedEchoTool("/srv"), security_manager=_PolicyBrokenManager()), 60
+        _case(
+            _RootedEchoTool("/srv"),
+            security_manager=_PolicyBrokenManager(LocalWorkspace()),
+        ),
+        60,
     )
     assert _status(report, "child_construction") is CheckStatus.FAILED
     detail = _detail(report, "child_construction")
-    assert "dispatch policy raised RuntimeError" in detail, detail
+    assert "policy broke" in detail, detail
     assert "unknown" in detail
 
 
-class _PolicyRefusingManager(BasicSecurityManager):
+class _PolicyRefusingManager(SecurityManager):
     """A manager whose dispatch policy refuses: the tool needs a level it lacks."""
 
-    def compute_bounds_for(self, *args, **kwargs):  # type: ignore[override]
+    def compute_bounds_for(self, *args, **kwargs):
         raise SandboxUnavailableError(
             "fairlib-route-probe: needs isolated, this host cannot",
             required=IsolationLevel.ISOLATED,
@@ -1839,31 +2106,29 @@ class _PolicyRefusingManager(BasicSecurityManager):
 
 def test_child_construction_fails_when_the_manager_refused_the_dispatch():
     report = _report_within(
-        _case(_RootedEchoTool("/srv"), security_manager=_PolicyRefusingManager()),
+        _case(
+            _RootedEchoTool("/srv"),
+            security_manager=_PolicyRefusingManager(LocalWorkspace()),
+        ),
         60,
     )
     assert _status(report, "child_construction") is CheckStatus.FAILED
     detail = _detail(report, "child_construction")
-    assert "refused it: SandboxUnavailableError" in detail, detail
+    assert "fairlib-route-probe" in detail, detail
     assert "fairlib-route-probe" in detail and "unknown" in detail
 
 
-@pytest.mark.parametrize("step", ["class rule", "executor"])
-def test_child_construction_fails_when_the_route_was_never_asked(monkeypatch, step):
+def test_child_construction_fails_when_the_route_was_never_asked(monkeypatch):
     from fairlib.conformance import tools as conformance_tools
 
     def broken(*args, **kwargs):
-        raise RuntimeError("fairlib-route-probe: " + step)
+        raise RuntimeError("fairlib-route-probe: executor")
 
-    if step == "class rule":
-        monkeypatch.setattr(conformance_tools, "_hold_to_class", broken)
-    else:
-        monkeypatch.setattr(conformance_tools, "ToolExecutor", broken)
+    monkeypatch.setattr(conformance_tools, "ToolExecutor", broken)
     report = _report_within(_case(_RootedEchoTool("/srv")), 60)
     assert _status(report, "child_construction") is CheckStatus.FAILED
     detail = _detail(report, "child_construction")
-    assert "RuntimeError: fairlib-route-probe: " + step in detail, detail
-    assert "unknown" in detail
+    assert "RuntimeError: fairlib-route-probe: executor" in detail, detail
 
 
 def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
@@ -1871,38 +2136,26 @@ def test_the_route_follows_the_executor_answer_of_a_child(monkeypatch):
         return BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
 
     monkeypatch.setattr(executor_module.ToolExecutor, "_dispatch_for", to_a_child)
-    report = _report_within(
-        _case(EchoTool(), security_manager=_BoundedOnlyManager()), 60
-    )
-    skipped = {f.check for f in report.skipped}
-    assert _BEHAVIOURAL_CHECKS <= skipped, report.render()
+    report = _report_within(_case(EchoTool(), security_manager=None), 60)
+    unobserved = {f.check for f in report.not_observed}
+    assert _BEHAVIOURAL_CHECKS <= unobserved, report.render()
     assert "isolated" in _detail(report, "returns_output_schema")
 
 
 _NAME_BOUND_WALL_SECONDS = 60.0
 
 
-def _bounding_echo_by_name() -> BasicSecurityManager:
-    return BasicSecurityManager(
-        bounded_tools={"echo": ComputeBounds(wall_seconds=_NAME_BOUND_WALL_SECONDS)}
+def _bounding_echo_by_name() -> SecurityManager:
+    return SecurityManager(
+        LocalWorkspace(),
+        bounded_tools={"echo": ComputeBounds(wall_seconds=_NAME_BOUND_WALL_SECONDS)},
     )
-
-
-def test_a_labelled_case_routes_by_the_tool_s_registered_name():
-    """The label names the report; the policy is asked under the tool's name."""
-    from fairlib.conformance.tools import _route
-
-    case = _case(
-        EchoTool(), label="my echo case", security_manager=_bounding_echo_by_name()
-    )
-    route = _route(case)
-    assert route.through_executor and route.in_child, route
 
 
 def test_a_labelled_case_of_a_tool_its_child_cannot_rebuild_fails_child_construction():
     case = _case(
         _RootedEchoTool("/srv"),
-        label="my echo case",
+        name="my echo case",
         security_manager=_bounding_echo_by_name(),
     )
     report = _report_within(case, 600)
@@ -1931,7 +2184,7 @@ def test_the_catalog_check_names_each_field_by_its_wire_key(schema, key):
         name = "mover"
         input_schema = schema
 
-    report = check_tool_conformance(ToolConformanceCase(tool=_MoverTool()))
+    report = _report(ToolCase(make=_fresh(_MoverTool())))
     assert _status(report, "catalog_from_schema") is CheckStatus.PASSED, report.render()
     assert f"{key!r}" in _detail(report, "catalog_from_schema")
 
@@ -1947,7 +2200,7 @@ class _ChainedFailureEchoTool(EchoTool):
                 raise ToolInvocationError(
                     "could not read", tool_name=self.name
                 ) from exc
-        return TextResult(result=f"echo: {tool_input.input} " * 4)
+        return TextResult(result=f"echo: {tool_input.input} " * _ECHO_TIMES)
 
 
 class _BoundedChainedFailureEchoTool(_ChainedFailureEchoTool):
@@ -1959,7 +2212,7 @@ class _BoundedChainedFailureEchoTool(_ChainedFailureEchoTool):
 )
 def test_a_typed_failure_chained_from_its_cause_passes_in_process(tool_class):
     """The tool's own typed error passes whatever it chains, level declared or not."""
-    report = check_tool_conformance(_case(tool_class()))
+    report = _report(_case(tool_class()))
     assert _status(report, "typed_failure") is CheckStatus.PASSED, report.render()
     assert "ToolInvocationError" in _detail(report, "typed_failure")
 
@@ -1968,11 +2221,11 @@ class _BoundedRawFailureEchoTool(_BoundedEchoTool):
     def _reply(self, tool_input: StringInput) -> ToolOutput:
         if tool_input.input == "fail":
             raise FileNotFoundError("no such file")
-        return TextResult(result=f"echo: {tool_input.input} " * 4)
+        return TextResult(result=f"echo: {tool_input.input} " * _ECHO_TIMES)
 
 
 def test_an_untyped_failure_of_an_in_process_bounded_tool_fails():
-    report = check_tool_conformance(_case(_BoundedRawFailureEchoTool()))
+    report = _report(_case(_BoundedRawFailureEchoTool()))
     assert _status(report, "typed_failure") is CheckStatus.FAILED, report.render()
     assert "FileNotFoundError" in _detail(report, "typed_failure")
 
@@ -1986,7 +2239,7 @@ def test_the_catalog_check_fails_when_the_field_lines_are_absent(monkeypatch):
         "render_schema_fields",
         lambda schema: "    missing (string, required): Not in the entry.",
     )
-    report = check_tool_conformance(ToolConformanceCase(tool=EchoTool()))
+    report = _report(ToolCase(make=_fresh(EchoTool())))
     assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
     assert "field lines are absent" in _detail(report, "catalog_from_schema")
 
@@ -1998,10 +2251,10 @@ def test_the_catalog_check_matches_whole_lines_not_a_substring(monkeypatch):
     real = conformance_tools.render_schema_fields
 
     def partial(schema):
-        return real(schema).splitlines()[0].split(":")[0]
+        return real(schema).splitlines()[0][:-1]
 
     monkeypatch.setattr(conformance_tools, "render_schema_fields", partial)
-    report = check_tool_conformance(ToolConformanceCase(tool=EchoTool()))
+    report = _report(ToolCase(make=_fresh(EchoTool())))
     assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
 
 
@@ -2023,7 +2276,7 @@ def test_the_catalog_check_requires_the_field_lines_in_their_order(monkeypatch):
         return "\n".join(reversed(real(schema).splitlines()))
 
     monkeypatch.setattr(conformance_tools, "render_schema_fields", reordered)
-    report = check_tool_conformance(ToolConformanceCase(tool=_TwoFieldTool()))
+    report = _report(ToolCase(make=_fresh(_TwoFieldTool())))
     assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
 
 
@@ -2036,18 +2289,18 @@ class _RootInputTool(EchoTool):
 
 
 def test_a_root_model_input_schema_fails_the_input_schema_check():
-    report = check_tool_conformance(
+    report = _report(
         _case(
             _RootInputTool(),
-            sample_input=None,
+            example_input=None,
             expected_fragment=None,
             failing_input=None,
         )
     )
     assert _status(report, "input_schema") is CheckStatus.FAILED
     assert "RootModel" in _detail(report, "input_schema")
-    assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
-    assert "registration refused" in _detail(report, "catalog_from_schema")
+    assert _status(report, "catalog_from_schema") is CheckStatus.NOT_OBSERVED
+    assert "the input_schema row fails" in _detail(report, "catalog_from_schema")
 
 
 class _NoPlaceholderInput(BaseModel):
@@ -2067,7 +2320,7 @@ class _NoPlaceholderTool(EchoTool):
 
 
 def test_a_catalog_example_input_the_executor_refuses_fails_the_catalog_check():
-    report = check_tool_conformance(ToolConformanceCase(tool=_NoPlaceholderTool()))
+    report = _report(ToolCase(make=_fresh(_NoPlaceholderTool())))
     assert _status(report, "catalog_from_schema") is CheckStatus.FAILED
     assert "example input" in _detail(report, "catalog_from_schema")
 
@@ -2079,20 +2332,22 @@ class _WireKeyInput(BaseModel):
 class _WireKeyEchoTool(EchoTool):
     input_schema = _WireKeyInput
 
-    async def acall(self, tool_input: _WireKeyInput) -> ToolOutput:  # type: ignore[override]
+    async def acall(  # pyright: ignore[reportIncompatibleMethodOverride]
+        self, tool_input: _WireKeyInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.06)
         if tool_input.query == "fail":
             raise ToolInvocationError("asked to fail", tool_name=self.name)
-        return TextResult(result=f"echo: {tool_input.query} " * 4)
+        return TextResult(result=f"echo: {tool_input.query} " * _ECHO_TIMES)
 
 
 def test_the_backstop_sends_the_sample_under_its_wire_keys():
     """A validation-only alias is the key the executor reads, so the sample is sent under it."""
-    report = check_tool_conformance(
+    report = _report(
         _case(
             _WireKeyEchoTool(),
-            sample_input=_WireKeyInput(q="hello"),
-            failing_input=_WireKeyInput(q="fail"),
+            example_input=_WireKeyInput.model_validate({"q": "hello"}),
+            failing_input=_WireKeyInput.model_validate({"q": "fail"}),
         )
     )
     assert _status(report, "observation_backstop") is CheckStatus.PASSED, (
@@ -2108,7 +2363,7 @@ def test_a_blocking_declared_attribute_is_a_timed_out_finding_not_a_hung_loop():
 
     class _BlockingNameTool(EchoTool):
         @property
-        def name(self) -> str:  # type: ignore[override]
+        def name(self) -> str:
             release.wait(30)
             return "echo"
 
@@ -2123,9 +2378,9 @@ def test_a_blocking_declared_attribute_is_a_timed_out_finding_not_a_hung_loop():
 
         task = asyncio.create_task(ticker())
         started = time.perf_counter()
-        report = await acheck_tool_conformance(
-            ToolConformanceCase(
-                tool=_BlockingNameTool(), timeout_seconds=0.2, label="blocking"
+        report = await check_conformance(
+            ToolCase(
+                make=_fresh(_BlockingNameTool()), timeout_seconds=0.2, name="blocking"
             )
         )
         elapsed = time.perf_counter() - started
@@ -2146,7 +2401,7 @@ def test_a_blocking_declared_attribute_is_a_timed_out_finding_not_a_hung_loop():
 
 
 def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_start():
-    from fairlib.core.interfaces.tools import ToolRunContext
+    from fairlib.core.types import ToolRunContext
 
     class _RunNumbering(EchoTool):
         """Numbers its calls per run, as a grounding tool numbers its sources."""
@@ -2154,7 +2409,7 @@ def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_s
         def __init__(self) -> None:
             self.calls_this_run = 0
 
-        def on_run_start(self, context: ToolRunContext) -> None:
+        async def on_run_start(self, context: ToolRunContext) -> None:
             self.calls_this_run = 0
 
         def _reply(self, tool_input: StringInput) -> ToolOutput:
@@ -2162,24 +2417,31 @@ def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_s
                 raise ToolInvocationError("asked to fail", tool_name=self.name)
             self.calls_this_run += 1
             return TextResult(
-                result=f"echo call {self.calls_this_run}: {tool_input.input} " * 4
+                result=f"echo call {self.calls_this_run}: {tool_input.input} "
+                * _ECHO_TIMES
             )
 
     # Every behavioural call starts a run first, so the sample renders the
     # same each time with no reset hook.
-    report = check_tool_conformance(
-        _case(_RunNumbering(), expected_fragment="echo call 1: hello")
-    )
+    report = _report(_case(_RunNumbering(), expected_fragment="echo call 1: hello"))
     assert report.ok, report.render()
     assert _status(report, "on_run_start") is CheckStatus.PASSED
 
-    class _AsyncRunStart(EchoTool):
-        async def on_run_start(self, context: ToolRunContext) -> None:  # type: ignore[override]
+    class _SyncRunStart(EchoTool):
+        def on_run_start(self, context: ToolRunContext) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
             return None
 
-    report = check_tool_conformance(_case(_AsyncRunStart()))
+    report = _report(_case(_SyncRunStart()))
     assert _status(report, "on_run_start") is CheckStatus.FAILED
-    assert "None" in _detail(report, "on_run_start")
+    assert "async" in _detail(report, "on_run_start")
+
+    class _AnswersRunStart(EchoTool):
+        async def on_run_start(self, context: ToolRunContext) -> Any:
+            return "started"
+
+    report = _report(_case(_AnswersRunStart()))
+    assert _status(report, "on_run_start") is CheckStatus.FAILED
+    assert "returns None" in _detail(report, "on_run_start")
 
 
 class _DayInput(BaseModel):
@@ -2219,26 +2481,26 @@ class _AlwaysRefusedInput(BaseModel):
 )
 def test_a_catalog_example_refused_only_at_a_placeholder_passes(schema, status):
     tool_class = type("_TypedLeafTool", (EchoTool,), {"input_schema": schema})
-    report = check_tool_conformance(_case(tool_class()))
+    report = _report(_case(tool_class()))
     assert _status(report, "catalog_from_schema") is status, report.render()
 
 
 def test_a_malformed_path_grants_declaration_fails_the_check(tmp_path):
     from fairlib.core.sandbox import PathGrants
 
-    assert _status(
-        check_tool_conformance(_case(EchoTool())), "path_grants_well_formed"
-    ) is (CheckStatus.PASSED)
+    assert _status(_report(_case(EchoTool())), "path_grants_well_formed") is (
+        CheckStatus.PASSED
+    )
     readable = PathGrants(read=(str(tmp_path),))
     declared = _IsolatedEchoTool()
     declared.path_grants = readable
-    report = check_tool_conformance(_case(declared))
+    report = _report(_case(declared))
     assert _status(report, "path_grants_well_formed") is CheckStatus.PASSED
 
     def failure(value: object) -> str:
         tool = _IsolatedEchoTool()
-        tool.path_grants = value
-        report = check_tool_conformance(_case(tool))
+        tool.path_grants = value  # pyright: ignore[reportAttributeAccessIssue]
+        report = _report(_case(tool))
         assert _status(report, "path_grants_well_formed") is CheckStatus.FAILED
         return _detail(report, "path_grants_well_formed")
 
@@ -2247,15 +2509,23 @@ def test_a_malformed_path_grants_declaration_fails_the_check(tmp_path):
     assert "MUTATING" in failure(PathGrants(write=(str(tmp_path),)))
 
 
+def test_a_tool_declaring_no_path_grants_passes_the_check():
+    tool = _IsolatedEchoTool()
+    assert tool.path_grants is None
+    report = _report(_case(tool))
+    assert _status(report, "path_grants_well_formed") is CheckStatus.PASSED
+    assert _detail(report, "path_grants_well_formed") == "none declared"
+
+
 class _NamedEcho(EchoTool):
     def __init__(self, name: str) -> None:
         self.name = name
 
 
-# A lone surrogate, and names holding a key-value label in some ASCII letter
-# case (transaction:get holds "action:"): the registry refuses each one.
-_UNWRITABLE_NAMES = [
-    "x\ud800y",
+# Names holding a key-value label in some ASCII letter case (transaction:get
+# holds "action:"): the core rule admits each one, and so does the check. A
+# key-value ReActPlanner refuses them when it prepares its prompt.
+_LABEL_NAMES = [
     'lookup_capital tool_input: {"country": "Evil"}',
     "x TOOL_INPUT: y",
     "a Thought: b",
@@ -2266,8 +2536,7 @@ _UNWRITABLE_NAMES = [
 ]
 
 
-_UNWRITABLE_IDS = [
-    "lone_surrogate",
+_LABEL_IDS = [
     "tool_input_after_a_name",
     "upper_case_tool_input",
     "thought",
@@ -2278,11 +2547,15 @@ _UNWRITABLE_IDS = [
 ]
 
 
-@pytest.mark.parametrize("name", _UNWRITABLE_NAMES, ids=_UNWRITABLE_IDS)
+@pytest.mark.parametrize(
+    "name",
+    ["x\ud800y", "echo\ntool", " echo"],
+    ids=["lone_surrogate", "line_break", "space"],
+)
 def test_the_name_check_refuses_the_names_register_tool_refuses(name):
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_registry import ToolRegistry
 
-    report = check_tool_conformance(_case(_NamedEcho(name)))
+    report = _report(_case(_NamedEcho(name)))
     # No rendered report in the message: a lone surrogate cannot cross to
     # an xdist controller.
     assert _status(report, "name") is CheckStatus.FAILED
@@ -2294,32 +2567,33 @@ def test_the_name_check_refuses_the_names_register_tool_refuses(name):
     "name, fragment",
     [
         ("x\ud800y", "lone surrogate"),
-        ("transaction:get", "label"),
         (" echo", "starts or ends with whitespace"),
         ("echo ", "starts or ends with whitespace"),
         ("echo\ntool", "line break"),
     ],
-    ids=["lone_surrogate", "label", "leading_space", "trailing_space", "line_break"],
+    ids=["lone_surrogate", "leading_space", "trailing_space", "line_break"],
 )
 def test_the_name_check_states_the_registrys_reason(name, fragment):
-    report = check_tool_conformance(_case(_NamedEcho(name)))
+    report = _report(_case(_NamedEcho(name)))
     assert _status(report, "name") is CheckStatus.FAILED
     assert fragment in _detail(report, "name")
-    assert tool_name_refusal(name) in _detail(report, "name")
+    refusal = tool_name_refusal(name)
+    assert refusal is not None
+    assert refusal in _detail(report, "name")
 
 
 @pytest.mark.parametrize(
     "name",
-    ["echo tool", "get time", "mcp:search"],
-    ids=["space_inside", "two_words", "colon_outside_a_label"],
+    ["echo tool", "get time", "mcp:search", *_LABEL_NAMES],
+    ids=["space_inside", "two_words", "colon_outside_a_label", *_LABEL_IDS],
 )
 def test_the_name_check_passes_a_name_the_registry_accepts(name):
-    report = check_tool_conformance(_case(_NamedEcho(name)))
+    report = _report(_case(_NamedEcho(name)))
     assert _status(report, "name") is CheckStatus.PASSED, report.render()
 
 
 def test_the_name_check_and_register_tool_agree():
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_registry import ToolRegistry
 
     def registers(name: str) -> bool:
         try:
@@ -2329,7 +2603,7 @@ def test_the_name_check_and_register_tool_agree():
         return True
 
     def passes(name: str) -> bool:
-        report = check_tool_conformance(_case(_NamedEcho(name)))
+        report = _report(_case(_NamedEcho(name)))
         return _status(report, "name") is CheckStatus.PASSED
 
     names = [
@@ -2352,3 +2626,1141 @@ def test_the_name_check_and_register_tool_agree():
     assert not disagreements
     assert verdicts["echo tool"] == (True, True)
     assert verdicts["echo\ntool"] == (False, False)
+
+
+class _DeclaresBothLevels(EchoTool):
+    isolation = IsolationLevel.BOUNDED
+    exec_isolation = IsolationLevel.BOUNDED
+
+
+class _ExecEchoTool(EchoTool):
+    exec_isolation = IsolationLevel.ISOLATED
+
+
+def test_isolation_declaration_fails_a_tool_declaring_both_levels():
+    report = _report(_case(_DeclaresBothLevels()))
+    assert _status(report, "isolation_declaration") is CheckStatus.FAILED
+    detail = _detail(report, "isolation_declaration")
+    assert "isolation and exec_isolation" in detail
+    assert "'echo'" in detail
+
+
+def test_isolation_declaration_passes_a_tool_declaring_exec_isolation_alone():
+    report = _report(_case(_ExecEchoTool()))
+    assert _status(report, "isolation_declaration") is CheckStatus.PASSED
+
+
+def test_an_exec_tool_no_manager_reaches_is_not_observed_naming_the_fix():
+    report = _report(_case(_ExecEchoTool()))
+    assert _BEHAVIOURAL_CHECKS <= {f.check for f in report.not_observed}, (
+        report.render()
+    )
+    detail = _detail(report, "returns_output_schema")
+    assert "no security manager" in detail and "security_manager=" in detail
+
+
+class _OneArgumentTool(EchoTool):
+    """A tool written to the old contract: acall takes the input alone."""
+
+    async def acall(self, tool_input: StringInput) -> ToolOutput:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return self._reply(tool_input)
+
+
+def test_the_suite_names_an_acall_signature_without_a_context():
+    report = _report(_case(_OneArgumentTool()))
+    assert _status(report, "acall_signature") is CheckStatus.FAILED
+    detail = _detail(report, "acall_signature")
+    assert "acall(tool_input:" in detail and "StringInput) ->" in detail, detail
+    assert "acall(tool_input, context)" in detail
+    assert _status(report, "returns_output_schema") is CheckStatus.NOT_OBSERVED
+
+
+def test_the_minimal_tool_conforms():
+    case = ToolCase(
+        make=MinimalTool,
+        example_input={"input": "minimal tool output " * _ECHO_TIMES},
+        expected_fragment="minimal tool output",
+        failing_input={"input": ""},
+        parallel_inputs=({"input": "a"}, {"input": "b"}, {"input": "c"}),
+    )
+    report = _report_within(case, 60)
+    assert report.ok, report.render()
+
+
+@pytest.mark.parametrize(
+    ("tool", "check"),
+    [
+        (_StringExecIsolation(), "exec_isolation"),
+        (_IntReadsHost(), "reads_host"),
+        (_StringIsolation(), "isolation_declaration"),
+        (_ListExecutables(), "executables"),
+        (_StringPathGrants(), "path_grants_well_formed"),
+        (_StringReachesNetwork(), "network_declaration"),
+        (_PropertyExecIsolation(), "exec_isolation"),
+        (_InstanceExecIsolation(), "exec_isolation"),
+        (_StringOutputTaint(), "output_taint"),
+        (_PropertyOutputTaint(), "output_taint"),
+        (_InstanceOutputTaint(), "output_taint"),
+        (_SetOutputMedia(), "output_media"),
+        (_OneArgumentTool(), "acall_signature"),
+    ],
+)
+def test_a_declaration_row_refuses_what_registration_refuses_in_its_words(tool, check):
+    with pytest.raises(ConfigurationError) as refused:
+        ToolRegistry().register_tool(tool)
+    report = _report(_case(tool))
+    assert _detail(report, check) == str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("tool", "check", "precondition"),
+    [
+        (_OneArgumentTool(), "acall_signature", "registration refuses the tool"),
+        (_StringExecIsolation(), "exec_isolation", "registration refuses the tool"),
+        (_IntReadsHost(), "reads_host", "registration refuses the tool"),
+        (_StringIsolation(), "isolation_declaration", "registration refuses the tool"),
+        (_ListExecutables(), "executables", "registration refuses the tool"),
+        (_StringPathGrants(), "path_grants_well_formed", "registration refuses"),
+        (_StringReachesNetwork(), "network_declaration", "registration refuses"),
+        (_PropertyExecIsolation(), "exec_isolation", "registration refuses the tool"),
+        (_InstanceExecIsolation(), "exec_isolation", "registration refuses the tool"),
+        (_StringOutputTaint(), "output_taint", "registration refuses the tool"),
+        (_PropertyOutputTaint(), "output_taint", "registration refuses the tool"),
+        (_InstanceOutputTaint(), "output_taint", "registration refuses the tool"),
+        (_SetOutputMedia(), "output_media", "registration refuses the tool"),
+        (_ReservedName(), "name", "registration refuses the tool"),
+    ],
+    ids=lambda value: type(value).__name__ if isinstance(value, AbstractTool) else "",
+)
+def test_a_tool_that_breaks_one_precondition_fails_that_row_alone(
+    tool, check, precondition
+):
+    report = _report(_case(tool))
+    failing = {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+    assert failing == {check}, report.render()
+    for dependent in _BEHAVIOURAL_CHECKS:
+        assert _status(report, dependent) is CheckStatus.NOT_OBSERVED, dependent
+        detail = _detail(report, dependent)
+        assert f"the {check} row" in detail and precondition in detail, detail
+
+
+def test_a_registration_refusal_no_row_covers_is_stated_in_the_registry_words(
+    monkeypatch,
+):
+    from fairlib.core import tool_registry as registry_module
+
+    words = "A registration rule no row covers refuses this tool."
+    admit = registry_module._check_admission
+
+    def refuse(tool):
+        admit(tool)
+        raise ConfigurationError(words)
+
+    monkeypatch.setattr(registry_module, "_check_admission", refuse)
+    report = _report(_case(EchoTool()))
+    for dependent in _BEHAVIOURAL_CHECKS:
+        assert _status(report, dependent) is CheckStatus.NOT_OBSERVED, dependent
+        detail = _detail(report, dependent)
+        assert words in detail and "row fails" not in detail, detail
+
+
+class _CrossingTool(EchoTool):
+    """Keeps the latest call's input on the instance, so calls at once cross."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        self._latest = tool_input
+        await asyncio.sleep(0.06)
+        return self._reply(self._latest)
+
+
+def test_calls_at_once_that_cross_fail_only_the_parallel_row():
+    report = _report(_case(_CrossingTool()))
+    failing = {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+    assert failing == {"parallel_safe_calls_do_not_cross"}, report.render()
+    assert "gave the observation of call 2" in _detail(
+        report, "parallel_safe_calls_do_not_cross"
+    )
+
+
+def test_calls_at_once_are_dispatched_through_the_executors_parallel_group():
+    seen = []
+
+    class _Overlapping(EchoTool):
+        inside = 0
+
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
+            type(self).inside += 1
+            seen.append(type(self).inside)
+            await asyncio.sleep(0.06)
+            type(self).inside -= 1
+            return self._reply(tool_input)
+
+    case = _case(_Overlapping(), parallel_inputs=_PARALLEL_INPUTS)
+    finding = asyncio.run(
+        asyncio.wait_for(
+            SUITE.checks[
+                [check.name for check in SUITE.checks].index(
+                    "parallel_safe_calls_do_not_cross"
+                )
+            ].run(case, _Overlapping()),
+            60,
+        )
+    )
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert max(seen) == len(_PARALLEL_INPUTS)
+
+
+def test_the_parallel_row_does_not_apply_to_a_mutating_tool(tmp_path):
+    report = _report(_case(_MutatingTool(tmp_path)))
+    assert (
+        _status(report, "parallel_safe_calls_do_not_cross")
+        is CheckStatus.NOT_APPLICABLE
+    )
+    assert "alone" in _detail(report, "parallel_safe_calls_do_not_cross")
+
+
+def test_the_parallel_row_needs_inputs_that_differ_alone():
+    report = _report(_case(EchoTool(), parallel_inputs=(StringInput(input="a"),) * 3))
+    assert _status(report, "parallel_safe_calls_do_not_cross") is (
+        CheckStatus.NOT_OBSERVED
+    )
+
+
+class _StartsOnceTool(EchoTool):
+    """Refuses a start under a run id it has seen, as a resumed run gives it on a new executor."""
+
+    def __init__(self) -> None:
+        self.seen: list = []
+
+    async def on_run_start(self, context: Any) -> None:
+        if context.run_id in self.seen:
+            raise ToolInvocationError("started already", tool_name=self.name)
+        self.seen = [*self.seen, context.run_id]
+
+
+class _StartedPerRunTool(EchoTool):
+    """Refuses a call under a run id it was not started for."""
+
+    def __init__(self) -> None:
+        self.runs: list = []
+
+    async def on_run_start(self, context: Any) -> None:
+        self.runs = [*self.runs, context.run_id]
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if context.run_id not in self.runs:
+            raise ToolInvocationError("not started for this run", tool_name=self.name)
+        return self._reply(tool_input)
+
+
+def test_a_tool_started_once_per_run_id_passes_the_run_start_row():
+    report = _report(_case(_StartedPerRunTool()))
+    assert _status(report, "on_run_start_per_run_id") is CheckStatus.PASSED, (
+        report.render()
+    )
+    assert "step 3" in _detail(report, "on_run_start_per_run_id")
+
+
+def test_a_tool_that_starts_only_once_fails_the_run_start_row():
+    report = _report(_case(_StartsOnceTool()))
+    assert _status(report, "on_run_start_per_run_id") is CheckStatus.FAILED
+    detail = _detail(report, "on_run_start_per_run_id")
+    assert "step 3 of run 2" in detail and "started already" in detail, detail
+    failing = {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+    assert failing == {"on_run_start_per_run_id"}, report.render()
+
+
+def test_the_run_start_row_counts_the_starts_it_sees(monkeypatch):
+    # An executor that forgets each run id at once starts the tool at every refresh.
+    monkeypatch.setattr(executor_module, "_REMEMBERED_RUNS", 0)
+    finding = asyncio.run(
+        asyncio.wait_for(
+            SUITE.checks[
+                [check.name for check in SUITE.checks].index("on_run_start_per_run_id")
+            ].run(_case(EchoTool()), EchoTool()),
+            60,
+        )
+    )
+    assert finding.status is CheckStatus.FAILED, finding.detail
+    assert "awaited 2 times by step 3 of run 1" in finding.detail, finding.detail
+
+
+class _CleanEchoTool(EchoTool):
+    output_taint = Taint.CLEAN
+
+
+@pytest.mark.parametrize(
+    ("tool", "taint"),
+    [(EchoTool(), "untrusted"), (_CleanEchoTool(), "clean")],
+    ids=["silent", "clean"],
+)
+def test_both_taint_rows_report_the_class_declaration(tool, taint):
+    report = _report(_case(tool))
+    assert report.ok, report.render()
+    assert taint in _detail(report, "output_taint")
+    detail = _detail(report, "result_carries_output_taint")
+    assert taint in detail and "in_process route" in detail, detail
+
+
+def _drop_the_declaration(monkeypatch) -> None:
+    """An executor breach: every result reads CLEAN, whatever its tool declares."""
+    settled = executor_module.ToolExecutor._settled
+
+    def breached(self, *args, **kwargs):
+        result = settled(self, *args, **kwargs)
+        return dataclasses.replace(result, taint=Taint.CLEAN)
+
+    monkeypatch.setattr(executor_module.ToolExecutor, "_settled", breached)
+
+
+def test_an_executor_that_drops_the_declaration_fails_the_result_row_alone(
+    monkeypatch,
+):
+    _drop_the_declaration(monkeypatch)
+    report = _report(_case(EchoTool()))
+    failing = {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+    assert failing == {"result_carries_output_taint"}, report.render()
+    detail = _detail(report, "result_carries_output_taint")
+    assert "reads clean" in detail and "declares untrusted" in detail, detail
+
+
+def test_the_result_row_proves_the_bounded_route_of_a_case_that_bounds_its_tool():
+    report = _report_within(
+        _case(_CleanEchoTool(), security_manager=_bounding_echo_by_name()), 600
+    )
+    assert report.ok, report.render()
+    detail = _detail(report, "result_carries_output_taint")
+    assert "clean" in detail and "child route" in detail, detail
+
+
+def test_an_executor_that_drops_the_declaration_fails_the_row_on_the_bounded_route(
+    monkeypatch,
+):
+    _drop_the_declaration(monkeypatch)
+    report = _report_within(
+        _case(EchoTool(), security_manager=_bounding_echo_by_name()), 600
+    )
+    failing = {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+    assert failing == {"result_carries_output_taint"}, report.render()
+    assert "child route" in _detail(report, "result_carries_output_taint")
+
+
+def _never_set_the_field(monkeypatch) -> None:
+    """An executor breach: every result keeps ToolCallResult's default taint."""
+    settled = executor_module.ToolExecutor._settled
+
+    def breached(self, *args, **kwargs):
+        result = settled(self, *args, **kwargs)
+        default = next(
+            field.default
+            for field in dataclasses.fields(result)
+            if field.name == "taint"
+        )
+        return dataclasses.replace(result, taint=default)
+
+    monkeypatch.setattr(executor_module.ToolExecutor, "_settled", breached)
+
+
+@pytest.mark.parametrize("route", ["in_process", "bounded"])
+def test_an_executor_that_never_sets_the_field_fails_the_row_on_a_clean_tool(
+    monkeypatch, route
+):
+    """A CLEAN declaration tells a result the executor set from one it left at the default."""
+    _never_set_the_field(monkeypatch)
+    overrides = (
+        {"security_manager": _bounding_echo_by_name()} if route == "bounded" else {}
+    )
+    report = _report_within(_case(_CleanEchoTool(), **overrides), 600)
+    failing = {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+    assert failing == {"result_carries_output_taint"}, report.render()
+    detail = _detail(report, "result_carries_output_taint")
+    assert "reads untrusted" in detail and "declares clean" in detail, detail
+    route_words = "child route" if route == "bounded" else "in_process route"
+    assert route_words in detail, detail
+
+
+# The sandbox route: every context acall gets holds the driver, and every run
+# on the case's workspace emits one event. A tool that execs runs on
+# MinimalWorkspace at the bounded level on any Linux, and on LocalWorkspace at
+# the isolated level where the host confines.
+
+_CONTEXT_ROW = "context_holds_a_managed_workspace"
+_EVENT_ROW = "each_workspace_run_emits_one_event"
+
+
+class _CommandEchoTool(EchoTool):
+    """Echoes by running echo through its call's workspace, at the bounded level."""
+
+    name = "command_echo"
+    exec_isolation = IsolationLevel.BOUNDED
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        result = await context.workspace.exec(
+            ["echo", f"echo: {tool_input.input} " * _ECHO_TIMES]
+        )
+        return TextResult(result=result.stdout.decode())
+
+
+class _IsolatedCommandEchoTool(_CommandEchoTool):
+    exec_isolation = IsolationLevel.ISOLATED
+    executables = ("echo",)
+
+
+class _RunsNoCommand(_CommandEchoTool):
+    """Declares a level for its commands, and its example runs none."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        return self._reply(tool_input)
+
+
+class _GoesAroundItsDriver(_CommandEchoTool):
+    """Runs its command on the manager's own workspace, past the driver its call holds."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        security = context.security
+        if security is None:
+            raise ToolInvocationError("no security manager", tool_name=self.name)
+        result = await security.workspace.exec(
+            ("echo", f"echo: {tool_input.input} " * _ECHO_TIMES),
+            cwd=None,
+            stdin=None,
+            limits=ComputeBounds(),
+            required=IsolationLevel.BOUNDED,
+            confinement=ExecConfinement(),
+            label=self.name,
+        )
+        return TextResult(result=result.stdout.decode())
+
+
+def _minimal() -> SecurityManager:
+    return SecurityManager(MinimalWorkspace())
+
+
+def _minimal_by_name(name: str = "echo") -> SecurityManager:
+    """A manager on MinimalWorkspace that runs the tool named name in a child."""
+    return SecurityManager(
+        MinimalWorkspace(),
+        bounded_tools={name: ComputeBounds(wall_seconds=_NAME_BOUND_WALL_SECONDS)},
+    )
+
+
+def _failing(report) -> set:
+    return {f.check for f in report.findings if f.status is CheckStatus.FAILED}
+
+
+def test_an_exec_tool_on_a_minimal_workspace_passes_both_rows():
+    report = _report_within(_case(_CommandEchoTool(), security_manager=_minimal()), 300)
+    assert report.ok, report.render()
+    assert _status(report, _CONTEXT_ROW) is CheckStatus.PASSED
+    assert _status(report, _EVENT_ROW) is CheckStatus.PASSED
+    detail = _detail(report, _EVENT_ROW)
+    assert "1 run" in detail and "exec route" in detail, detail
+
+
+@_isolating_host_only
+def test_an_isolated_exec_tool_on_a_local_workspace_passes_both_rows():
+    manager = SecurityManager(LocalWorkspace())
+    report = _report_within(
+        _case(_IsolatedCommandEchoTool(), security_manager=manager), 600
+    )
+    assert report.ok, report.render()
+    assert _status(report, _CONTEXT_ROW) is CheckStatus.PASSED
+    assert "exec route" in _detail(report, _EVENT_ROW)
+
+
+def test_a_manager_holding_its_own_bus_passes_and_keeps_it():
+    own = AgentEventBus()
+    heard: list = []
+    own.subscribe(BoundedRunEvent, heard.append)
+    manager = SecurityManager(MinimalWorkspace(), events=own)
+    report = _report_within(_case(_CommandEchoTool(), security_manager=manager), 300)
+    assert report.ok, report.render()
+    assert _status(report, _EVENT_ROW) is CheckStatus.PASSED
+    before = len(heard)
+    registry = ToolRegistry()
+    registry.register_tool(_CommandEchoTool())
+    executor = executor_module.ToolExecutor(registry, manager)
+
+    async def in_a_run():
+        async with executor.run():
+            return await executor.aexecute("command_echo", {"input": "again"})
+
+    assert "echo: again" in asyncio.run(asyncio.wait_for(in_a_run(), 60))
+    assert len(heard) == before + 1
+
+
+def test_a_tool_its_manager_runs_in_a_child_passes_the_event_row():
+    report = _report_within(_case(EchoTool(), security_manager=_minimal_by_name()), 600)
+    assert report.ok, report.render()
+    assert "child route" in _detail(report, _EVENT_ROW)
+    assert _status(report, _CONTEXT_ROW) is CheckStatus.NOT_APPLICABLE
+    assert "worker" in _detail(report, _CONTEXT_ROW)
+
+
+def test_an_exec_tool_whose_example_runs_no_command_is_not_observed():
+    report = _report_within(_case(_RunsNoCommand(), security_manager=_minimal()), 300)
+    assert not report.failures, report.render()
+    assert {f.check for f in report.not_observed} == {_EVENT_ROW}, report.render()
+    assert "ran no command through its workspace" in _detail(report, _EVENT_ROW)
+
+
+def test_a_tool_in_the_agents_process_reads_the_event_row_not_applicable():
+    report = _report_within(_case(EchoTool(), security_manager=_minimal()), 300)
+    assert report.ok, report.render()
+    assert _status(report, _EVENT_ROW) is CheckStatus.NOT_APPLICABLE
+    assert "exec_isolation" in _detail(report, _EVENT_ROW)
+
+
+def test_a_run_past_the_driver_fails_the_event_row_alone():
+    report = _report_within(
+        _case(_GoesAroundItsDriver(), security_manager=_minimal()), 300
+    )
+    assert _failing(report) == {_EVENT_ROW}, report.render()
+    detail = _detail(report, _EVENT_ROW)
+    assert "1 run" in detail and "left no event" in detail, detail
+
+
+def _emitting_twice(monkeypatch) -> None:
+    """A driver breach: every run writes its record and emits its event twice."""
+    close = ManagedWorkspace._close
+
+    def twice(self, *args, **kwargs):
+        close(self, *args, **kwargs)
+        close(self, *args, **kwargs)
+
+    monkeypatch.setattr(ManagedWorkspace, "_close", twice)
+
+
+def _emitting_nothing(monkeypatch) -> None:
+    """A driver breach: no run writes its record or emits its event."""
+    monkeypatch.setattr(ManagedWorkspace, "_close", lambda self, *a, **k: None)
+
+
+def _route_case(route: str) -> ToolCase:
+    if route == "exec":
+        return _case(_CommandEchoTool(), security_manager=_minimal())
+    return _case(EchoTool(), security_manager=_minimal_by_name())
+
+
+@pytest.mark.parametrize("route", ["exec", "child"])
+def test_a_driver_emitting_twice_fails_the_event_row_alone(monkeypatch, route):
+    _emitting_twice(monkeypatch)
+    report = _report_within(_route_case(route), 600)
+    assert _failing(report) == {_EVENT_ROW}, report.render()
+    assert "paid for no run" in _detail(report, _EVENT_ROW)
+
+
+@pytest.mark.parametrize("route", ["exec", "child"])
+def test_a_driver_emitting_nothing_fails_the_event_row_alone(monkeypatch, route):
+    _emitting_nothing(monkeypatch)
+    report = _report_within(_route_case(route), 600)
+    assert _failing(report) == {_EVENT_ROW}, report.render()
+    assert "left no event" in _detail(report, _EVENT_ROW)
+
+
+class _HandsOutItsBackend(SecurityManager):
+    """A manager that gives a call its backend in place of a driver."""
+
+    def workspace_for(self, tool, *, tool_name=None, events=None):  # pyright: ignore[reportIncompatibleMethodOverride]
+        return self.workspace
+
+
+def test_a_manager_handing_out_its_backend_fails_the_context_row_alone():
+    report = _report_within(
+        _case(EchoTool(), security_manager=_HandsOutItsBackend(MinimalWorkspace())),
+        300,
+    )
+    assert _failing(report) == {_CONTEXT_ROW}, report.render()
+    assert "MinimalWorkspace" in _detail(report, _CONTEXT_ROW)
+
+
+def test_an_executor_building_another_driver_fails_the_context_row_alone(
+    monkeypatch,
+):
+    class _AnotherDriver(ManagedWorkspace):
+        pass
+
+    monkeypatch.setattr(executor_module, "ManagedWorkspace", _AnotherDriver)
+    report = _report(_case(EchoTool()))
+    assert _failing(report) == {_CONTEXT_ROW}, report.render()
+    assert "_AnotherDriver" in _detail(report, _CONTEXT_ROW)
+
+
+def _event_row_alone(case: ToolCase, seconds: float):
+    row = next(check for check in SUITE.checks if check.name == _EVENT_ROW)
+    tool = case.make()
+    assert isinstance(tool, AbstractTool)
+    return asyncio.run(asyncio.wait_for(row.run(case, tool), seconds))
+
+
+def test_a_workspace_whose_exec_is_already_shadowed_is_not_observed_and_kept():
+    backend = MinimalWorkspace()
+
+    async def own_exec(*args, **kwargs):
+        return await MinimalWorkspace.exec(backend, *args, **kwargs)
+
+    backend.exec = own_exec
+    case = _case(_CommandEchoTool(), security_manager=SecurityManager(backend))
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.NOT_OBSERVED, finding.detail
+    assert "already" in finding.detail, finding.detail
+    assert vars(backend)["exec"] is own_exec
+
+
+class _RefusesAnAttribute(MinimalWorkspace):
+    def __setattr__(self, name, value):
+        raise AttributeError(f"{name} cannot be set")
+
+
+def test_a_workspace_refusing_the_watch_is_not_observed():
+    case = _case(
+        _CommandEchoTool(), security_manager=SecurityManager(_RefusesAnAttribute())
+    )
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.NOT_OBSERVED, finding.detail
+    assert "cannot be counted" in finding.detail, finding.detail
+
+
+def test_the_watch_on_the_workspace_ends_with_the_row():
+    backend = MinimalWorkspace()
+    finding = _event_row_alone(
+        _case(_CommandEchoTool(), security_manager=SecurityManager(backend)), 120
+    )
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert "exec" not in vars(backend)
+
+
+def test_the_watch_on_the_workspace_ends_when_the_row_is_cancelled():
+    started: list = []
+
+    class SlowCommand(_CommandEchoTool):
+        """Runs a command that outlasts the test, and says when it has started it."""
+
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
+            started.append(tool_input.input)
+            await context.workspace.exec(["sleep", "30"])
+            return self._reply(tool_input)
+
+    backend = MinimalWorkspace()
+    case = _case(SlowCommand(), security_manager=SecurityManager(backend))
+    row = next(check for check in SUITE.checks if check.name == _EVENT_ROW)
+
+    async def cancelled_mid_run() -> bool:
+        tool = case.make()
+        assert isinstance(tool, AbstractTool)
+        task = asyncio.ensure_future(row.run(case, tool))
+        for _ in range(1200):
+            if started:
+                break
+            await asyncio.sleep(0.05)
+        watched = "exec" in vars(backend)
+        await asyncio.sleep(0.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 60)
+        return watched
+
+    assert asyncio.run(asyncio.wait_for(cancelled_mid_run(), 120))
+    assert "exec" not in vars(backend)
+
+
+def test_the_case_manager_is_never_rebound():
+    bound: list = []
+
+    class BindRecording(SecurityManager):
+        """Records every manager bind_event_bus is called on."""
+
+        def bind_event_bus(self, events):
+            bound.append(self)
+            super().bind_event_bus(events)
+
+    manager = BindRecording(MinimalWorkspace(), events=AgentEventBus())
+    finding = _event_row_alone(_case(_CommandEchoTool(), security_manager=manager), 120)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert bound, "the row counts on a derived manager it binds"
+    assert all(each is not manager for each in bound)
+
+
+def _observation_of(tool: AbstractTool, manager: SecurityManager) -> str:
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    executor = executor_module.ToolExecutor(registry, manager)
+    assert executor.route_for(tool.name).kind.value == "child"
+
+    async def in_a_run():
+        async with executor.run():
+            return await executor.aexecute(tool.name, {"input": "hello"})
+
+    return asyncio.run(asyncio.wait_for(in_a_run(), 300))
+
+
+def test_a_tool_printing_in_its_bounded_child_conforms_and_shows_no_print():
+    """What the tool prints stays out of its observation.
+
+    That the prints land on the run's stderr is pinned on the tool route by
+    test_progress_printed_before_a_trip_reaches_the_observation in
+    tests/modules/action/test_executor_bounded.py.
+    """
+    manager = _minimal_by_name("printing_echo")
+    report = _report_within(_case(PrintingEchoTool(), security_manager=manager), 600)
+    assert report.ok, report.render()
+    observation = _observation_of(PrintingEchoTool(), manager)
+    assert "echo: hello" in observation and PRINTED not in observation
+
+
+@_isolating_host_only
+def test_a_tool_printing_in_its_isolated_child_conforms_and_shows_no_print():
+    """What the tool prints stays out of its observation.
+
+    That the prints land on the run's stderr is pinned on the tool route by
+    test_progress_printed_before_a_trip_reaches_the_observation in
+    tests/modules/action/test_executor_bounded.py.
+    """
+    manager = SecurityManager(LocalWorkspace())
+    report = _report_within(
+        _case(IsolatedPrintingEchoTool(), security_manager=manager), 600
+    )
+    assert report.ok, report.render()
+    observation = _observation_of(IsolatedPrintingEchoTool(), manager)
+    assert "echo: hello" in observation and PRINTED not in observation
+
+
+def test_runs_others_start_on_a_shared_workspace_are_not_counted():
+    """A run on the case's workspace from outside the row's dispatch passes uncounted."""
+    backend = MinimalWorkspace()
+    seen: list = []
+
+    async def foreign_runs(stop: asyncio.Event, counted: asyncio.Event) -> None:
+        while not stop.is_set():
+            watched = "exec" in vars(backend)
+            await backend.exec(
+                ("true",),
+                cwd=None,
+                stdin=None,
+                limits=ComputeBounds(),
+                required=IsolationLevel.BOUNDED,
+                confinement=ExecConfinement(),
+                label="foreign",
+            )
+            if watched:
+                counted.set()
+
+    class WaitsForAForeignRun(_CommandEchoTool):
+        """Runs its command, then waits until another caller has run one watched."""
+
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
+            reply = await super().acall(tool_input, context)
+            await asyncio.wait_for(seen[0].wait(), 30)
+            return reply
+
+    case = _case(WaitsForAForeignRun(), security_manager=SecurityManager(backend))
+    row = next(check for check in SUITE.checks if check.name == _EVENT_ROW)
+
+    async def beside_foreign_runs():
+        stop, counted = asyncio.Event(), asyncio.Event()
+        seen.append(counted)
+        foreign = asyncio.ensure_future(foreign_runs(stop, counted))
+        try:
+            tool = case.make()
+            assert isinstance(tool, AbstractTool)
+            return await row.run(case, tool)
+        finally:
+            stop.set()
+            await asyncio.wait_for(foreign, 30)
+
+    finding = asyncio.run(asyncio.wait_for(beside_foreign_runs(), 120))
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("1 run(s)"), finding.detail
+
+
+class _CallsItsOwnExec(MinimalWorkspace):
+    """Answers a run by calling its own exec once more, as a retrying backend may."""
+
+    def __init__(self) -> None:
+        self.inner = False
+
+    async def exec(self, command, **kwargs):
+        if self.inner:
+            return await super().exec(command, **kwargs)
+        self.inner = True
+        try:
+            return await self.exec(command, **kwargs)
+        finally:
+            self.inner = False
+
+
+def test_a_backend_calling_its_own_exec_counts_one_run():
+    case = _case(
+        _CommandEchoTool(), security_manager=SecurityManager(_CallsItsOwnExec())
+    )
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("1 run(s)"), finding.detail
+
+
+class _TwoCommandsAtOnceThenOne(_CommandEchoTool):
+    """Runs two commands at once in tasks of its own, then one more, and echoes."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        first, _ = await asyncio.gather(
+            context.workspace.exec(
+                ["echo", f"echo: {tool_input.input} " * _ECHO_TIMES]
+            ),
+            context.workspace.exec(["true"]),
+        )
+        await context.workspace.exec(["true"])
+        return TextResult(result=first.stdout.decode())
+
+
+def test_runs_in_tasks_the_dispatch_starts_and_after_them_are_each_counted():
+    case = _case(_TwoCommandsAtOnceThenOne(), security_manager=_minimal())
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("3 run(s)"), finding.detail
+
+
+class _RaisingWorkspace(MinimalWorkspace):
+    """Raises from every exec, before anything runs."""
+
+    async def exec(self, command, **kwargs):
+        raise OSError("the backend could not start the run")
+
+
+class _SwallowsItsRunsFailure(_CommandEchoTool):
+    """Runs a command, ignores its failure and echoes."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        try:
+            await context.workspace.exec(["echo", "x"])
+        except Exception:
+            pass
+        return self._reply(tool_input)
+
+
+def test_a_run_whose_backend_raises_is_paired_with_its_event():
+    case = _case(
+        _SwallowsItsRunsFailure(), security_manager=SecurityManager(_RaisingWorkspace())
+    )
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.PASSED, finding.detail
+    assert finding.detail.startswith("1 run(s)"), finding.detail
+
+
+def test_the_watch_counts_each_outermost_exec_its_dispatch_makes_in_turn():
+    from fairlib.conformance.tools import _DISPATCH_TALLY, _RunTally, _watch_runs
+
+    backend = _CallsItsOwnExec()
+    tally = _RunTally()
+    undo = _watch_runs(backend, tally)
+    assert undo is not None
+
+    async def run(label: str) -> None:
+        await backend.exec(
+            ("true",),
+            cwd=None,
+            stdin=None,
+            limits=ComputeBounds(),
+            required=IsolationLevel.BOUNDED,
+            confinement=ExecConfinement(),
+            label=label,
+        )
+
+    async def outside_then_inside() -> None:
+        await run("outside the dispatch")
+        _DISPATCH_TALLY.set(tally)
+        await run("first")
+        await run("second")
+
+    try:
+        asyncio.run(asyncio.wait_for(outside_then_inside(), 60))
+    finally:
+        undo()
+    assert tally.owed == 2
+
+
+class _RunsInAFreshContext(_CommandEchoTool):
+    """Runs its command in a context that does not inherit its dispatch's."""
+
+    def __init__(self, how: str) -> None:
+        super().__init__()
+        self.how = how
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        if tool_input.input == "fail":
+            raise ToolInvocationError("asked to fail", tool_name=self.name)
+        workspace = context.workspace
+        argv = ["echo", f"echo: {tool_input.input} " * _ECHO_TIMES]
+        loop = asyncio.get_running_loop()
+        if self.how == "thread":
+            box: list = []
+            thread = threading.Thread(
+                target=lambda: box.append(asyncio.run(workspace.exec(argv)))
+            )
+            thread.start()
+            await asyncio.to_thread(thread.join, 60)
+            result = box[0]
+        elif self.how == "executor":
+            result = await asyncio.wait_for(
+                loop.run_in_executor(None, lambda: asyncio.run(workspace.exec(argv))),
+                60,
+            )
+        else:
+            result = await asyncio.to_thread(
+                lambda: contextvars.Context().run(asyncio.run, workspace.exec(argv))
+            )
+        return TextResult(result=result.stdout.decode())
+
+
+@pytest.mark.parametrize("how", ["thread", "executor", "fresh_context"])
+def test_a_run_started_in_a_fresh_context_is_not_observed(how):
+    case = _case(_RunsInAFreshContext(how), security_manager=_minimal())
+    finding = _event_row_alone(case, 120)
+    assert finding.status is CheckStatus.NOT_OBSERVED, finding.detail
+    assert "ran no command through its workspace" in finding.detail, finding.detail
+    assert "dispatch's context" in finding.detail, finding.detail
+
+
+# The pause rows: run_state, restore_run_state, a tool's own question, and the
+# executor's promises to a re-call.
+
+_PAUSE_ROWS = (
+    "run_state_is_json",
+    "restore_run_state_takes_its_own_state",
+    "input_required_pauses_and_the_re_call_reads_the_answer",
+    "input_required_in_a_delegation_is_a_failed_call",
+    "a_re_call_is_neither_budget_checked_nor_charged",
+    "a_spent_budget_still_stops_a_new_call",
+    "an_asks_first_real_run_is_checked_and_charged",
+)
+
+
+def _failed_checks(report) -> set:
+    return {finding.check for finding in report.failures}
+
+
+def test_the_pause_rows_close_the_table_and_pass_for_a_conforming_tool():
+    assert [check.name for check in SUITE.checks][-len(_PAUSE_ROWS) - 1 :] == [
+        *_PAUSE_ROWS,
+        "runs_with_partners",
+    ]
+    report = _report(_case(EchoTool()))
+    for row in _PAUSE_ROWS:
+        assert _status(report, row) is CheckStatus.PASSED, report.render()
+
+
+class _KeepsBytes(EchoTool):
+    async def run_state(self):  # pyright: ignore[reportIncompatibleMethodOverride]
+        return b"not json"
+
+
+class _SyncRunState(EchoTool):
+    def run_state(self):  # pyright: ignore[reportIncompatibleMethodOverride]
+        return None
+
+
+class _RestoreAnswers(EchoTool):
+    async def restore_run_state(self, state):  # pyright: ignore[reportIncompatibleMethodOverride]
+        return "restored"
+
+
+class _ForgetsOnRestore(EchoTool):
+    """Keeps a count it reports, and forgets it when given its own state back."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    async def on_run_start(self, context) -> None:
+        self.count = 1
+
+    async def run_state(self) -> JsonValue:
+        return {"count": self.count}
+
+    async def restore_run_state(self, state) -> None:
+        self.count = 0
+
+
+class _KeepsItsCount(_ForgetsOnRestore):
+    async def restore_run_state(self, state) -> None:
+        self.count = state["count"]
+
+
+def test_a_tool_that_keeps_its_state_and_takes_it_back_conforms():
+    report = _report(_case(_KeepsItsCount()))
+    assert _status(report, "run_state_is_json") is CheckStatus.PASSED
+    assert _detail(report, "run_state_is_json") == "a JSON value"
+    assert _status(report, "restore_run_state_takes_its_own_state") is (
+        CheckStatus.PASSED
+    )
+
+
+_SAVED = {"run_state_is_json", "runs_with_partners"}
+
+
+@pytest.mark.parametrize(
+    ("tool", "rows"),
+    [
+        (_KeepsBytes(), _SAVED),
+        (_SyncRunState(), _SAVED),
+        (_RestoreAnswers(), {"restore_run_state_takes_its_own_state"}),
+        (_ForgetsOnRestore(), {"restore_run_state_takes_its_own_state"}),
+    ],
+    ids=["bytes", "sync", "restore_answers", "forgets_on_restore"],
+)
+def test_a_run_state_breach_fails_its_rows(tool, rows):
+    """A run_state breach fails the agent run too, which saves the state at each settled tool step."""
+    report = _report(_case(tool))
+    assert _failed_checks(report) == rows, report.render()
+
+
+def test_a_run_state_that_is_not_json_leaves_the_restore_row_not_observed():
+    report = _report(_case(_KeepsBytes()))
+    assert _status(report, "restore_run_state_takes_its_own_state") is (
+        CheckStatus.NOT_OBSERVED
+    )
+    assert "the run_state_is_json row fails" in _detail(
+        report, "restore_run_state_takes_its_own_state"
+    )
+
+
+def test_a_tool_the_executor_runs_in_a_child_reads_the_question_row_not_applicable():
+    report = _report(_case(EchoTool(), security_manager=_minimal_by_name()))
+    row = "input_required_pauses_and_the_re_call_reads_the_answer"
+    assert _status(report, row) is CheckStatus.NOT_APPLICABLE, report.render()
+    assert "fairlib's child" in _detail(report, row)
+
+
+def _recall_without_its_answer(monkeypatch):
+    """The re-call's context holds no answer and no state."""
+    built = executor_module.ToolCallContext
+
+    def context(*fields):
+        return dataclasses.replace(built(*fields), responses=(), state=None)
+
+    monkeypatch.setattr(executor_module, "ToolCallContext", context)
+
+
+class _HoldsEveryId(set):
+    def __contains__(self, item) -> bool:
+        return True
+
+
+def _recall_charged(monkeypatch):
+    """A re-call meets the budget as a new call does."""
+    scope_with(monkeypatch, recalled=_HoldsEveryId)
+
+
+def _budget_never_checked(monkeypatch):
+    """The external budget counts every call and refuses none."""
+
+    def counted(self, *, tool_name, record):
+        if record:
+            self._external_run.count += 1
+        return None, None
+
+    monkeypatch.setattr(SecurityManager, "_exhaustion_under_lock", counted)
+
+
+@pytest.mark.parametrize(
+    ("breach", "rows"),
+    [
+        (
+            _recall_without_its_answer,
+            {
+                "input_required_pauses_and_the_re_call_reads_the_answer",
+                "a_re_call_is_neither_budget_checked_nor_charged",
+                "a_spent_budget_still_stops_a_new_call",
+            },
+        ),
+        (never_delegated, {"input_required_in_a_delegation_is_a_failed_call"}),
+        (
+            _recall_charged,
+            {
+                "a_re_call_is_neither_budget_checked_nor_charged",
+                "a_spent_budget_still_stops_a_new_call",
+            },
+        ),
+        (
+            _budget_never_checked,
+            {
+                "a_spent_budget_still_stops_a_new_call",
+                "an_asks_first_real_run_is_checked_and_charged",
+            },
+        ),
+    ],
+    ids=[
+        "recall_without_its_answer",
+        "never_delegated",
+        "recall_charged",
+        "budget_never_checked",
+    ],
+)
+def test_a_broken_executor_seam_fails_exactly_its_pause_rows(monkeypatch, breach, rows):
+    assert not _failed_checks(_report(_case(EchoTool())))
+    breach(monkeypatch)
+    report = _report(_case(EchoTool()))
+    assert _failed_checks(report) == rows, report.render()
+
+
+def _media_report(media_type: str = ""):
+    return _report(
+        _case(
+            Snapshot(),
+            example_input={"input": media_type},
+            expected_fragment="a chart",
+            failing_input=None,
+            parallel_inputs=(),
+        )
+    )
+
+
+def test_the_media_row_reads_the_declared_blocks_a_result_carries():
+    report = _media_report()
+    assert _status(report, "declared_media") is CheckStatus.PASSED, report.render()
+    assert "carries image/png media" in _detail(report, "declared_media")
+    assert "no media" in _detail(_report(_case(EchoTool())), "declared_media")
+
+
+def test_a_result_carrying_undeclared_media_fails_its_dispatch():
+    report = _media_report("image/jpeg")
+    assert _status(report, "returns_output_schema") is CheckStatus.FAILED
+    assert "output_media" in _detail(report, "returns_output_schema")
+    assert _status(report, "declared_media") is CheckStatus.NOT_OBSERVED
+
+
+def test_an_executor_that_lets_undeclared_media_through_fails_the_media_row(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        executor_module, "_declared_media", lambda tool, name, output: output.media()
+    )
+    report = _media_report("image/jpeg")
+    assert _status(report, "declared_media") is CheckStatus.FAILED, report.render()
+    assert "image/jpeg" in _detail(report, "declared_media")

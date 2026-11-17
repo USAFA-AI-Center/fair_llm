@@ -1,3 +1,4 @@
+# fairlib/core/tool_input_schema.py
 """The keys a tool's input takes, read from its input JSON Schema, and the one validation of a tool's input.
 
 A tool's input_schema is declared once, as a pydantic model. Its JSON
@@ -27,7 +28,9 @@ populate_by_name or validate_by_alias=False, an aliased TypedDict field, a
 level that reads object attributes (from_attributes=True), a custom
 __init__, a callable discriminator, and a custom JSON Schema hook
 (WithJsonSchema, SkipJsonSchema, a custom __get_pydantic_json_schema__, or
-a json_schema_extra that is callable or sets a structural keyword). A
+a json_schema_extra that is callable or sets a keyword other than title,
+description, examples, deprecated, readOnly, writeOnly, $comment or an
+x- key, which validation does not read). A
 schema that declares extra="allow" at any level is validated with its
 declared configuration, so it declares extra (forbid or allow) at every
 model, TypedDict and dataclass level, or the level that declares none is
@@ -146,8 +149,10 @@ _KEY_BEARING_KINDS = frozenset(
         "any",
         "arguments",
         "call",
+        "counter",
         "dataclass",
         "dataclass-args",
+        "deque",
         "dict",
         "frozenset",
         "generator",
@@ -155,6 +160,8 @@ _KEY_BEARING_KINDS = frozenset(
         "list",
         "model",
         "model-fields",
+        "named-tuple",
+        "ordered-dict",
         "set",
         "tuple",
         "typed-dict",
@@ -183,35 +190,25 @@ _VALUE_KEYS = frozenset(
     }
 )
 
-# JSON Schema keywords that change which keys or values a schema takes. A
-# json_schema_extra that sets one would make the published schema say
-# something validation does not read.
-_STRUCTURAL_KEYWORDS = frozenset(
+# The JSON Schema annotation keywords a json_schema_extra may set, besides any
+# key starting "x-": validation reads none of them, so the published schema
+# says nothing validation does not check.
+_ANNOTATION_KEYWORDS = frozenset(
     {
-        "$defs",
-        "$ref",
-        "additionalProperties",
-        "allOf",
-        "anyOf",
-        "const",
-        "contentMediaType",
-        "contentSchema",
-        "discriminator",
-        "else",
-        "enum",
-        "if",
-        "items",
-        "not",
-        "oneOf",
-        "patternProperties",
-        "prefixItems",
-        "properties",
-        "propertyNames",
-        "required",
-        "then",
-        "type",
-        "unevaluatedProperties",
+        "title",
+        "description",
+        "examples",
+        "deprecated",
+        "readOnly",
+        "writeOnly",
+        "$comment",
     }
+)
+
+_UNREAD_EXTRA = (
+    "has a json_schema_extra that is callable or sets a keyword validation does "
+    "not read; declare it on the field (Field(ge=...), a type) or describe it "
+    "with Field(description=...)"
 )
 
 # What each refused core schema kind is, in the adopter's words, and what to
@@ -220,6 +217,10 @@ _REFUSED_KINDS = {
     "arguments": "is a NamedTuple or a validated call; declare a model or a Tuple",
     "call": "is a NamedTuple or a validated call; declare a model or a Tuple",
     "chain": (
+        "is an abstract or custom collection (Sequence, OrderedDict, "
+        "DefaultDict, Counter); declare a List or a Dict"
+    ),
+    "counter": (
         "is an abstract or custom collection (Sequence, OrderedDict, "
         "DefaultDict, Counter); declare a List or a Dict"
     ),
@@ -241,6 +242,11 @@ _REFUSED_KINDS = {
         "DefaultDict, Counter); declare a List or a Dict"
     ),
     "lax-or-strict": (
+        "is an abstract or custom collection (Sequence, OrderedDict, "
+        "DefaultDict, Counter); declare a List or a Dict"
+    ),
+    "named-tuple": "is a NamedTuple or a validated call; declare a model or a Tuple",
+    "ordered-dict": (
         "is an abstract or custom collection (Sequence, OrderedDict, "
         "DefaultDict, Counter); declare a List or a Dict"
     ),
@@ -780,13 +786,19 @@ def _class_config(cls: object) -> Mapping[str, Any]:
     return config if exact_isinstance(config, dict) else {}
 
 
-def _structural_extra(extra: object) -> bool:
-    """Whether a json_schema_extra is callable or sets a keyword that changes the schema's keys or values."""
+def _unread_extra(extra: object) -> bool:
+    """Whether a json_schema_extra is callable or sets a keyword that is no annotation."""
     if extra is None:
         return False
     if not exact_isinstance(extra, dict):
         return True
-    return any(key in _STRUCTURAL_KEYWORDS for key in extra)
+    return any(
+        not (
+            key in _ANNOTATION_KEYWORDS
+            or (exact_isinstance(key, str) and key.startswith("x-"))
+        )
+        for key in extra
+    )
 
 
 class _GrammarCheck:
@@ -845,12 +857,8 @@ class _GrammarCheck:
                 cls = node.get("cls")
                 where = _class_name(cls)
                 declared = _class_config(cls)
-                if _structural_extra(declared.get("json_schema_extra")):
-                    raise self._refuse(
-                        where,
-                        "has a json_schema_extra that is callable or sets a "
-                        "structural keyword; describe fields with Field(description=...)",
-                    )
+                if _unread_extra(declared.get("json_schema_extra")):
+                    raise self._refuse(where, _UNREAD_EXTRA)
                 if declared.get("from_attributes") or _core_config(node).get(
                     "from_attributes"
                 ):
@@ -923,12 +931,8 @@ class _GrammarCheck:
                         "(__get_pydantic_json_schema__); the schema is "
                         "generated from the fields",
                     )
-            if _structural_extra(metadata.get("pydantic_js_extra")):
-                raise self._refuse(
-                    where,
-                    "has a json_schema_extra that is callable or sets a "
-                    "structural keyword; describe fields with Field(description=...)",
-                )
+            if _unread_extra(metadata.get("pydantic_js_extra")):
+                raise self._refuse(where, _UNREAD_EXTRA)
         kind = _core_kind(node)
         if kind == "function-plain" and not _is_pydantic_function(_function_of(node)):
             raise self._refuse(where, _REFUSED_KINDS["function-plain"])
@@ -1020,7 +1024,7 @@ class _GrammarCheck:
             then(node.get("schema"))
         elif kind == "any":
             self.kinds.add(kind)
-        elif kind in ("list", "set", "frozenset"):
+        elif kind in ("deque", "list", "set", "frozenset"):
             self.kinds.add(kind)
             then(node.get("items_schema"))
         elif kind == "tuple":
@@ -1279,7 +1283,7 @@ class _GrammarCheck:
         )
 
     def _deque_items(self, node: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-        """The items schema of pydantic's deque (a lax list wrapped by pydantic's deque validator), else None."""
+        """The items schema of a deque below pydantic 2.14 (a lax list wrapped by its deque validator), else None."""
         lax = node.get("lax_schema")
         if _core_kind(lax) != "function-wrap":
             return None
@@ -1832,7 +1836,7 @@ class _WireDump:
         positional: Sequence[object] = ()
         variadic: Optional[int] = None
         every: object = None
-        if kind in ("list", "set", "frozenset"):
+        if kind in ("deque", "list", "set", "frozenset"):
             every = node.get("items_schema")
         elif kind == "tuple":
             items = node.get("items_schema")

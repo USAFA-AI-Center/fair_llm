@@ -15,21 +15,11 @@ import logging
 import operator
 import traceback
 from collections.abc import Mapping
-from typing import Callable
 
-from fairlib.core.limits import switch
+from fairlib.core.limits import object_text, switch, type_name
 from fairlib.core.text_hygiene import log_safe
 
 __all__ = ["get_logger"]
-
-
-def _render(value: object, convert: "Callable[[object], str]") -> str:
-    """Render value with convert, collapsed to one line; never raises."""
-    try:
-        text = convert(value)
-    except Exception:  # a hostile __str__ or __repr__ must not break the log call
-        text = f"<unrenderable {type(value).__name__}>"
-    return log_safe(text)
 
 
 class _SafeRendering:
@@ -46,13 +36,13 @@ class _SafeRendering:
         self._value = value
 
     def __str__(self) -> str:
-        return _render(self._value, str)
+        return log_safe(object_text(self._value, str))
 
     def __repr__(self) -> str:
-        return _render(self._value, repr)
+        return log_safe(object_text(self._value, repr))
 
     def __format__(self, spec: str) -> str:
-        return _render(self._value, lambda v: format(v, spec))
+        return log_safe(object_text(self._value, lambda v: format(v, spec)))
 
     def __int__(self) -> int:
         return int(self._value)  # type: ignore[call-overload]
@@ -73,7 +63,7 @@ class _UnrenderableMapping(dict):
 
     def __init__(self, original: object) -> None:
         super().__init__()
-        self._token = f"<unrenderable {type(original).__name__}>"
+        self._token = f"<unrenderable {type_name(original)}>"
 
     def __missing__(self, key: object) -> str:
         return self._token

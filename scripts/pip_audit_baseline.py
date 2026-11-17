@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# scripts/pip_audit_baseline.py
 """Run pip-audit against the uv.lock-resolved [all,test] set.
 
 IDs in scripts/pip-audit-ignore.txt must match a strict allowlist. Optional

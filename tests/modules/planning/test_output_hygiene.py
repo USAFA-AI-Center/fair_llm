@@ -1,3 +1,4 @@
+# tests/modules/planning/test_output_hygiene.py
 """Contract tests: malformed LLM outputs raise PlannerParseError.
 
 Every item in MALFORMED_RESPONSES simulates a real scaffolding leak that
@@ -14,10 +15,11 @@ failure.
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 MALFORMED_RESPONSES = [
     # Leading Thought: prefix followed by usable prose.
@@ -61,7 +63,9 @@ class TestKeyValueHygiene:
     @pytest.mark.parametrize("raw", MALFORMED_RESPONSES)
     def test_malformed_raises_with_raw_output_preserved(self, raw):
         planner = ReActPlanner(
-            llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+            llm=ChatModel(ScriptedAdapter([])),
+            tool_registry=ToolRegistry(),
+            reply_format=ReplyFormat.KEY_VALUE,
         )
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
@@ -70,7 +74,9 @@ class TestKeyValueHygiene:
     @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
     def test_garbage_raises_with_raw_output_preserved(self, raw):
         planner = ReActPlanner(
-            llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+            llm=ChatModel(ScriptedAdapter([])),
+            tool_registry=ToolRegistry(),
+            reply_format=ReplyFormat.KEY_VALUE,
         )
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
@@ -80,14 +86,18 @@ class TestKeyValueHygiene:
 class TestReActPlannerHygiene:
     @pytest.mark.parametrize("raw", MALFORMED_RESPONSES)
     def test_malformed_raises_with_raw_output_preserved(self, raw):
-        planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+        planner = ReActPlanner(
+            llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+        )
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
         assert ei.value.raw_output == raw
 
     @pytest.mark.parametrize("raw", GARBAGE_RESPONSES)
     def test_garbage_raises_with_raw_output_preserved(self, raw):
-        planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+        planner = ReActPlanner(
+            llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+        )
         with pytest.raises(PlannerParseError) as ei:
             planner._parse_response(raw)
         assert ei.value.raw_output == raw

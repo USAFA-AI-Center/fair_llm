@@ -56,19 +56,22 @@ just a few turns ago.
 
 \begin{itemize}
 \item
-  \textbf{WorkingMemory (modules/memory/base.py)}: This is the simplest
-  implementation, a list of Message objects that stores the recent
-  back-and-forth. It's fast, efficient, and perfect for
-  most single-task agents. However, its fixed size means it can lose
-  context in very long conversations.
+  \textbf{SessionLog (core/session\_log.py)}: Every agent keeps its
+  conversation in a session log, the records of the recent
+  back-and-forth, and the model reads its transcript, the view of that
+  log. With no compactor nothing is trimmed, which is perfect for most
+  single-task agents.
 \item
-  \textbf{SummarizingMemory (modules/memory/summarization.py)}: This is
-  a more advanced form of short-term memory designed to combat the
-  context window limitations of LLMs. When a conversation exceeds a
-  certain length, this module uses an LLM to "compress" the middle
-  portion of the history into a concise summary. The memory then
-  consists of the original system prompt, the new summary, and the most
-  recent few messages. This preserves the agent's core
+  \textbf{WindowCompactor (modules/memory/compactors.py)}: The simplest
+  compactor keeps the view to the last few messages. Its fixed size means
+  it can lose context in very long conversations.
+\item
+  \textbf{SummarizingCompactor (modules/memory/compactors.py)}: This is
+  a more advanced compactor designed to combat the context window
+  limitations of LLMs. When a conversation exceeds a certain length, it
+  uses an LLM to "compress" the older portion of the history into a
+  concise summary. The view then consists of the new summary and the
+  most recent few messages. This preserves the agent's core
   instructions and recent context while preventing the prompt from
   becoming excessively long and costly.
 \end{itemize}
@@ -90,13 +93,13 @@ through a robust Retrieval-Augmented Generation (RAG) pipeline.
   implementations: \texttt{FaissVectorStore}
   (modules/memory/vector\_faiss.py) for persistent, production-grade
   retrieval with optional GPU acceleration and cross-encoder re-ranking,
-  and \texttt{ChromaDBVectorStore} (modules/memory/vector\_store.py) for
+  and \texttt{ChromaDBVectorStore} (modules/memory/vector\_chroma.py) for
   simpler in-memory or lightly-persistent setups. When
   a query is made, a \textbf{Retriever} (modules/memory/retriever.py)
   uses the vector store to find the most semantically similar document
   chunks. This entire process is exposed to the agent through a
   dedicated tool, the \textbf{RAGQueryTool}
-  (modules/action/tools/knowledge\_tool.py), allowing the agent to
+  (modules/action/tools/rag\_tool.py), allowing the agent to
   consciously decide when to access its long-term memory.
 \end{itemize}
 
@@ -117,14 +120,14 @@ uniquely identified ones.
 
 \begin{itemize}
 \item
-  \textbf{Persistent Short-Term Memory}: Instead of the default
-  WorkingMemory, you would implement a custom memory module that saves
-  the conversation history to a persistent, session-based store. A
-  key-value database like Redis is an excellent choice for this, as it
-  provides the speed needed for rapid conversational turns. Each user
-  session would have a unique key (e.g.,
-  session\_history\_:\{user\_id\}), and each new message would be
-  appended to that user's list in Redis.
+  \textbf{Persistent Short-Term Memory}: The agent keeps its
+  conversation in its session log, which lives in process unless it is
+  bound to a session store. fairlib ships two behind AbstractSessionStore,
+  FileSessionStore(directory) and SqliteSessionStore(path); a backend
+  such as Redis is one more implementation of that interface. Each user
+  gets a session id, and an agent built with
+  \texttt{session\_log=await SessionLog.open(store, session\_id)}
+  reopens that user's conversation where it ended.
 \item
   \textbf{Persistent and Scoped Long-Term Memory}: The RAG pipeline can
   be made persistent and multi-tenant by making a simple but critical
@@ -157,8 +160,11 @@ user_vector_store = FaissVectorStore(
     index_dir=user_index_dir
 )
 
-# In both cases, wrap in LongTermMemory for use with the agent
-user_long_term_memory = LongTermMemory(user_vector_store)
+# In both cases, the agent searches the store through a retriever
+from fairlib import RAGQueryTool, SimpleRetriever
+user_retriever = SimpleRetriever(user_vector_store)
+# The agent searches it through a RAGQueryTool
+rag_tool = RAGQueryTool(user_retriever)
 \end{lstlisting}
 
 
@@ -169,46 +175,42 @@ the FAISS path is preferred because it persists the index as files on
 disk, supports optional GPU acceleration, and integrates with
 cross-encoder re-ranking through \texttt{retriever\_rerank.py}.
 
-\subsection{Dynamic Memory: The MemorizationTool}\label{dynamic-memory-the-memorizationtool}
+\subsection{Dynamic Memory: Remember and Recall}\label{dynamic-memory-remember-and-recall}
 
 In a standard ReAct loop, an agent can only read from its long-term
-memory. It cannot decide to add new information to it based on the
-conversation. A more advanced agent should be able to learn from its
-interactions. This can be achieved by creating a MemorizationTool.
+memory. AbstractLongTermMemory (core/interfaces/long\_term\_memory.py)
+lets it keep what it learns across sessions through three calls:
+remember(message), recall(query, top\_k) and forget(metadata\_filter).
+VectorLongTermMemory keeps each remembered message as one document in
+any vector store, and three shipped components call it:
 
 \begin{itemize}
 \item
-  \textbf{The Tool's Function}: This custom tool would
-  take a string of text as input (a "fact" or piece of information) and
-  its use method would call the add\_documents method of the
-  LongTermMemory's vector store.
+  \textbf{RememberTool}: the model calls remember with one fact. The tool
+  stamps the run's id and taint on it, so memory.forget(\{"run\_id": ...\})
+  undoes what one run kept.
 \item
-  \textbf{Updating the Prompt}: The agent's intelligence
-  doesn't come from the tool alone, but from knowing
-  when to use it. You would need to update the Planner's
-  PromptBuilder to teach the agent this new skill. You would add a
-  ToolInstruction for the new MemorizationTool and, critically, add a
-  new Example demonstrating a workflow where the agent uses it.
+  \textbf{RecallTool}: the model looks facts up when it decides to.
+\item
+  \textbf{RecallContextProvider}: before every model request it recalls by
+  the request's text and adds what it finds, marked untrusted, so the
+  model reads it without asking.
 \end{itemize}
 
-Example Prompt Snippet
+The model learns the tools from the catalog fairlib generates from their
+schemas, so no prompt example is written by hand.
 
-\begin{lstlisting}[language={}]
-# --- Example: Learning a new fact ---
-
-user: My favorite color is blue. Please remember that.
-
-A:
-Thought: The user has given me a specific fact to remember for later. I
-should use the memorization_tool to commit this to my long-term knowledge base.
-
-Action:
-tool_name: memorization_tool
-tool_input: The user's favorite color is blue.
+\begin{lstlisting}[language=Python]
+memory = VectorLongTermMemory(InMemoryVectorStore(SentenceTransformerEmbedder()))
+registry.register_tool(RememberTool(memory))
+registry.register_tool(RecallTool(memory))
+agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry),
+                    context_providers=[RecallContextProvider(memory)])
 \end{lstlisting}
 
 This gives the agent \emph{\textbf{agency over its own memory}},
-allowing it to dynamically build its knowledge base over time.
+allowing it to build its knowledge over time. demos/memory/demo\_long\_term\_memory.py
+runs it against a real model.
 
 \subsection{Managed Forgetting: Pruning and Time-Based Decay}\label{managed-forgetting-pruning-and-time-based-decay}
 

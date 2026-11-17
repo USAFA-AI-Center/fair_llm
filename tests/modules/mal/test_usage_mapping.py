@@ -1,6 +1,8 @@
+# tests/modules/mal/test_usage_mapping.py
 """Provider usage blocks map onto Usage with drop-not-coerce reads and the shared overflow sentinel."""
 
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,6 +11,8 @@ from fairlib.core.message import DoneReason, Usage
 from fairlib.modules.mal.usage_mapping import (
     GEMINI_FINISH_REASONS,
     build_usage,
+    finished_usage,
+    stream_partial_usage,
     usage_from_anthropic_response,
     usage_from_gemini_response,
     usage_from_local_counts,
@@ -49,6 +53,7 @@ class TestOpenAI:
             usage=None, choices=[SimpleNamespace(finish_reason=raw)], model=None
         )
         usage = usage_from_openai_response(response)
+        assert usage is not None
         assert usage.done_reason is expected
         assert usage.raw_done_reason == raw
 
@@ -64,6 +69,7 @@ class TestOpenAI:
             "model": "lb-model",
         }
         usage = usage_from_openai_json(body)
+        assert usage is not None
         assert usage.prompt_tokens == 7
         assert usage.completion_tokens == 3
         assert usage.model == "lb-model"
@@ -82,6 +88,7 @@ class TestAnthropic:
             model="claude-x",
         )
         usage = usage_from_anthropic_response(response)
+        assert usage is not None
         assert usage.prompt_tokens == 20
         assert usage.completion_tokens == 5
         assert usage.model == "claude-x"
@@ -100,14 +107,16 @@ class TestAnthropic:
     )
     def test_stop_reason_vocabulary(self, raw, expected):
         response = SimpleNamespace(usage=None, stop_reason=raw, model=None)
-        assert usage_from_anthropic_response(response).done_reason is expected
+        usage = usage_from_anthropic_response(response)
+        assert usage is not None
+        assert usage.done_reason is expected
 
     def test_a_bare_mock_response_maps_to_none(self):
         assert usage_from_anthropic_response(MagicMock()) is None
 
 
 class TestGemini:
-    def _response(self, finish="MAX_TOKENS", thoughts=4):
+    def _response(self, finish: str = "MAX_TOKENS", thoughts: Optional[int] = 4):
         return SimpleNamespace(
             usage_metadata=SimpleNamespace(
                 prompt_token_count=3,
@@ -131,6 +140,7 @@ class TestGemini:
 
     def test_thinking_tokens_absent_leaves_the_candidate_count(self):
         usage = usage_from_gemini_response(self._response(thoughts=None))
+        assert usage is not None
         assert usage.completion_tokens == 1
 
     def test_a_hostile_token_count_subclass_never_runs_its_operators(self):
@@ -149,21 +159,27 @@ class TestGemini:
         response = self._response()
         response.usage_metadata.candidates_token_count = _Exploding(1)
         response.usage_metadata.thoughts_token_count = _Exploding(4)
-        assert usage_from_gemini_response(response).completion_tokens == 5
+        usage = usage_from_gemini_response(response)
+        assert usage is not None
+        assert usage.completion_tokens == 5
 
     def test_a_token_count_subclass_lying_about_addition_is_not_believed(self):
         class _Lying(int):
-            def __add__(self, other):
+            def __add__(self, other):  # pyright: ignore[reportIncompatibleMethodOverride]
                 return "not a number"
 
         response = self._response()
         response.usage_metadata.candidates_token_count = _Lying(1)
-        assert usage_from_gemini_response(response).completion_tokens == 5
+        usage = usage_from_gemini_response(response)
+        assert usage is not None
+        assert usage.completion_tokens == 5
 
     def test_a_plain_string_finish_reason_is_read_as_it_is(self):
         response = self._response()
         response.candidates[0].finish_reason = "STOP"
-        assert usage_from_gemini_response(response).done_reason is DoneReason.STOP
+        usage = usage_from_gemini_response(response)
+        assert usage is not None
+        assert usage.done_reason is DoneReason.STOP
 
     @pytest.mark.parametrize(
         "raw, expected",
@@ -180,10 +196,9 @@ class TestGemini:
     )
     def test_finish_reason_vocabulary(self, raw, expected):
         assert GEMINI_FINISH_REASONS.get(raw, DoneReason.OTHER) is expected
-        assert (
-            usage_from_gemini_response(self._response(finish=raw)).done_reason
-            is expected
-        )
+        usage = usage_from_gemini_response(self._response(finish=raw))
+        assert usage is not None
+        assert usage.done_reason is expected
 
     def test_a_bare_mock_response_maps_to_none(self):
         assert usage_from_gemini_response(MagicMock()) is None
@@ -192,6 +207,7 @@ class TestGemini:
         response = self._response()
         response.candidates = []
         usage = usage_from_gemini_response(response)
+        assert usage is not None
         assert usage.done_reason is None and usage.raw_done_reason is None
 
 
@@ -206,6 +222,7 @@ class TestOllama:
                 "model": "llama",
             }
         )
+        assert usage is not None
         assert usage.total_duration_ms == 3.0
         assert usage.done_reason is DoneReason.LENGTH
         assert usage.prompt_tokens == 9
@@ -225,6 +242,7 @@ class TestLocalCounts:
         usage = usage_from_local_counts(
             prompt_tokens=10, completion_tokens=8, max_new_tokens=8, model="local"
         )
+        assert usage is not None
         assert usage.done_reason is DoneReason.LENGTH
         assert usage.raw_done_reason == "length"
         assert usage.completion_tokens == 8
@@ -233,12 +251,14 @@ class TestLocalCounts:
         usage = usage_from_local_counts(
             prompt_tokens=10, completion_tokens=3, max_new_tokens=8, model="local"
         )
+        assert usage is not None
         assert usage.done_reason is DoneReason.STOP
 
     def test_no_budget_is_stop(self):
         usage = usage_from_local_counts(
             prompt_tokens=1, completion_tokens=1, max_new_tokens=None, model="local"
         )
+        assert usage is not None
         assert usage.done_reason is DoneReason.STOP
 
     def test_no_counts_leave_no_stop_reason(self):
@@ -258,7 +278,9 @@ class TestHostileShapes:
                 raise ValueError("hostile len")
 
         body = {"choices": LyingList([{"finish_reason": "stop"}])}
-        assert usage_from_openai_json(body).done_reason is DoneReason.STOP
+        usage = usage_from_openai_json(body)
+        assert usage is not None
+        assert usage.done_reason is DoneReason.STOP
         assert usage_from_openai_json({"choices": LyingList()}) is None
 
     def test_a_str_subclass_finish_reason_is_looked_up_by_its_real_text(self):
@@ -267,7 +289,28 @@ class TestHostileShapes:
                 raise ValueError("hostile hash")
 
         body = {"choices": [{"finish_reason": LyingStr("length")}]}
-        assert usage_from_openai_json(body).done_reason is DoneReason.LENGTH
+        usage = usage_from_openai_json(body)
+        assert usage is not None
+        assert usage.done_reason is DoneReason.LENGTH
+
+
+class TestFinishedUsage:
+    def test_absent_usage_states_other(self):
+        assert finished_usage(None) == Usage(done_reason=DoneReason.OTHER)
+
+    def test_a_usage_with_no_reason_keeps_its_counts_and_states_other(self):
+        usage = finished_usage(Usage(prompt_tokens=3, model="m"))
+        assert usage == Usage(prompt_tokens=3, model="m", done_reason=DoneReason.OTHER)
+        assert usage.raw_done_reason is None
+
+    def test_a_stated_reason_is_kept(self):
+        stated = Usage(done_reason=DoneReason.LENGTH, raw_done_reason="length")
+        assert finished_usage(stated) is stated
+
+    def test_a_finished_usage_is_no_partial(self):
+        assert (
+            stream_partial_usage(finished_usage(Usage(prompt_tokens=3)), None) is None
+        )
 
 
 class TestBuildUsage:

@@ -1,26 +1,31 @@
+# fairlib/core/prompts/models.py
 """Typed prompt wire models for agent config export and load."""
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Union
+import keyword
+from typing import Any, Dict, List, Optional, Union, cast
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     StrictBool,
+    StrictInt,
+    StrictStr,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
-from fairlib.core.interfaces.planner import ReplyFormat
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import exact_isinstance, exception_text, type_name
+from fairlib.core.message import Observation
 from fairlib.core.prompts.builders import PromptBuilder
 from fairlib.core.prompts.items import (
     Example,
     FormatInstruction,
     RoleDefinition,
-    WorkerInstruction,
     entry_name,
     repeated_names,
 )
@@ -44,17 +49,34 @@ def _validate_mandatory_instructions_list(value: Any) -> Any:
     return value
 
 
-class WorkerInstructionEntry(BaseModel):
-    """One worker description in prompt content."""
+# The constructor parameters a planner record never names: load passes the
+# first two itself, and the document records the per-turn count on its own.
+_UNRECORDED_PLANNER_KEYWORDS = ("llm", "tool_registry", "max_actions_per_turn")
 
-    model_config = ConfigDict(extra="forbid")
 
-    name: str
-    role_description: str
+def validate_planner_keywords(
+    value: Dict[str, Union[StrictBool, StrictInt, StrictStr]],
+) -> Dict[str, Union[StrictBool, StrictInt, StrictStr]]:
+    """Require each planner keyword to be a parameter name load can pass back."""
+    for name in value:
+        if not name.isidentifier() or keyword.iskeyword(name):
+            raise PydanticCustomError(
+                "planner_keyword_name",
+                "'planner_keywords' names {name}, which is not a parameter name.",
+                {"name": repr(name)},
+            )
+        if name in _UNRECORDED_PLANNER_KEYWORDS:
+            raise PydanticCustomError(
+                "planner_keyword_unrecorded",
+                "'planner_keywords' names {name}, which load passes on its own; "
+                "leave it out.",
+                {"name": repr(name)},
+            )
+    return value
 
 
 class PromptEntry(BaseModel):
-    """One named format instruction or example in prompt content."""
+    """One named format instruction in prompt content."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -62,28 +84,96 @@ class PromptEntry(BaseModel):
     text: str
 
 
-def _entry_for(item: Union[FormatInstruction, Example]) -> Union[str, PromptEntry]:
-    """The wire form of an item: its text, or a named entry when it has a name."""
+def _entry_for(item: FormatInstruction) -> Union[str, PromptEntry]:
+    """The wire form of a format instruction: its text, or a named entry when it has a name."""
     name = entry_name(item)
     if name is None:
         return item.text
     return PromptEntry(name=name, text=item.text)
 
 
+def _example_document(example: Example) -> Dict[str, Any]:
+    """The wire form of an example: its name, user and steps.
+
+    Each step is {"kind": "step" or "observation", "content": ...}, the content
+    written by the serializer a session log's Commit uses.
+    """
+    # Imported here: the session records import the events, which import
+    # this module.
+    from fairlib.core.session_records import content_document
+
+    return {
+        "name": entry_name(example),
+        "user": example.user,
+        "steps": [
+            {
+                "kind": "observation"
+                if exact_isinstance(step, Observation)
+                else "step",
+                "content": content_document(step),
+            }
+            for step in example.steps
+        ],
+    }
+
+
+def _example_from(document: object) -> Example:
+    """Read what _example_document wrote; name and user may be left out.
+
+    Raises:
+        ConfigurationError: When document is not an object of those keys, a
+            step is not a step or observation entry its serializer reads, a
+            step's content holds a key its value does not write back, or
+            Example refuses the example.
+    """
+    from fairlib.core.session_records import content_document, content_from
+
+    if not exact_isinstance(document, dict):
+        raise ConfigurationError(
+            f"An example is an object with steps; got {type_name(document)}."
+        )
+    entry = cast(Dict[str, Any], document)
+    if not set(entry) <= {"name", "user", "steps"} or not exact_isinstance(
+        entry.get("steps"), list
+    ):
+        raise ConfigurationError(
+            "An example is an object with a steps list and an optional name and "
+            f"user; got the keys {sorted(map(str, entry))}."
+        )
+    steps: List[Any] = []
+    for number, step in enumerate(entry["steps"], start=1):
+        what = f"An example's step {number}"
+        kind = step.get("kind") if exact_isinstance(step, dict) else None
+        if kind not in ("step", "observation") or set(step) != {"kind", "content"}:
+            raise ConfigurationError(
+                f"{what} is not an object of a kind (step or observation) and its "
+                "content."
+            )
+        value = content_from(kind, step["content"], what)
+        if content_document(value) != step["content"]:
+            raise ConfigurationError(
+                f"{what}'s content holds a key or value that its "
+                f"{type_name(value)} does not write back."
+            )
+        steps.append(value)
+    return Example(entry.get("user"), tuple(steps), name=entry.get("name"))
+
+
 class PromptContent(BaseModel):
     """Loadable prompt builder fields (no hand-written tool catalog).
 
-    A format instruction or example is either a plain string or a named
-    entry ({"name": ..., "text": ...}); both load, and a builder entry
-    exports in the named form only when it carries a name.
+    A format instruction is either a plain string or a named entry
+    ({"name": ..., "text": ...}); both load, and a builder entry exports in
+    the named form only when it carries a name. An example is a structured
+    document (_example_document): a plain string is refused, since an
+    example is its steps, never text.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     role_definition: Optional[str] = None
-    worker_instructions: List[WorkerInstructionEntry] = Field(default_factory=list)
     format_instructions: List[Union[str, PromptEntry]] = Field(default_factory=list)
-    examples: List[Union[str, PromptEntry]] = Field(default_factory=list)
+    examples: List[Dict[str, Any]] = Field(default_factory=list)
     temporal_context: Optional[StrictBool] = None
     """The builder's time-line switch; None follows the setting prompts.temporal_context."""
 
@@ -99,12 +189,16 @@ class PromptContent(BaseModel):
     @model_validator(mode="after")
     def _reject_repeated_entry_names(self) -> PromptContent:
         """Refuse a name two entries of one section share."""
-        for field_name in ("format_instructions", "examples"):
-            repeated = repeated_names(
+        sections = {
+            "format_instructions": [
                 entry.name
-                for entry in getattr(self, field_name)
+                for entry in self.format_instructions
                 if isinstance(entry, PromptEntry)
-            )
+            ],
+            "examples": [entry["name"] for entry in self.examples],
+        }
+        for field_name, names in sections.items():
+            repeated = repeated_names(names)
             if repeated:
                 raise PydanticCustomError(
                     "prompt_entry_name_repeated",
@@ -119,11 +213,36 @@ class PromptContent(BaseModel):
     def _coerce_null_lists(cls, data: Any) -> Any:
         """Treat null list fields as empty lists for load resilience."""
         if isinstance(data, dict):
-            for key in ("worker_instructions", "format_instructions", "examples"):
+            for key in ("format_instructions", "examples"):
                 if data.get(key) is None:
                     data = dict(data)
                     data[key] = []
         return data
+
+    @field_validator("examples", mode="before")
+    @classmethod
+    def _read_examples(cls, value: Any) -> Any:
+        """Read each example document back, written whole; refuse a text example."""
+        if not isinstance(value, list):
+            return value
+        documents = []
+        for index, entry in enumerate(value):
+            if isinstance(entry, str):
+                raise PydanticCustomError(
+                    "example_structured",
+                    "'examples' entry {index} is text; an example is structured: "
+                    "an object with steps (and an optional name and user).",
+                    {"index": index},
+                )
+            try:
+                documents.append(_example_document(_example_from(entry)))
+            except ConfigurationError as exc:
+                raise PydanticCustomError(
+                    "example_refused",
+                    "'examples' entry {index} is refused: {reason}",
+                    {"index": index, "reason": exception_text(exc)},
+                ) from exc
+        return documents
 
     @model_validator(mode="before")
     @classmethod
@@ -146,14 +265,8 @@ class PromptContent(BaseModel):
             role_text = builder.role_definition.text or None
         return cls(
             role_definition=role_text,
-            worker_instructions=[
-                WorkerInstructionEntry(
-                    name=wi.name, role_description=wi.role_description
-                )
-                for wi in builder.worker_instructions
-            ],
             format_instructions=[_entry_for(fi) for fi in builder.format_instructions],
-            examples=[_entry_for(ex) for ex in builder.examples],
+            examples=[_example_document(example) for example in builder.examples],
             temporal_context=builder.temporal_context,
         )
 
@@ -164,11 +277,6 @@ class PromptContent(BaseModel):
             role = RoleDefinition(self.role_definition)
         builder.role_definition = role
         builder.temporal_context = self.temporal_context
-        builder.worker_instructions.clear()
-        builder.worker_instructions.extend(
-            WorkerInstruction(w.name, w.role_description)
-            for w in self.worker_instructions
-        )
         builder.format_instructions.clear()
         builder.format_instructions.extend(
             FormatInstruction(entry)
@@ -177,12 +285,7 @@ class PromptContent(BaseModel):
             for entry in self.format_instructions
         )
         builder.examples.clear()
-        builder.examples.extend(
-            Example(entry)
-            if isinstance(entry, str)
-            else Example(entry.text, name=entry.name)
-            for entry in self.examples
-        )
+        builder.examples.extend(_example_from(entry) for entry in self.examples)
         return builder
 
 
@@ -235,8 +338,10 @@ class PromptCapture(BaseModel):
     mandatory_instructions: List[str] = Field(default_factory=list)
     tool_instructions: str = ""
     system_prompt: str = ""
-    reply_format: Optional[ReplyFormat] = None
-    """The reply format the planner is configured with, whatever path the capture is taken on; None when the planner has none."""
+    planner_keywords: Dict[str, Union[StrictBool, StrictInt, StrictStr]] = Field(
+        default_factory=dict
+    )
+    """The constructor keywords, beyond llm, tool_registry and max_actions_per_turn, that rebuild a planner of this configuration; an agent document records them."""
 
     stream_enabled: Optional[bool] = None
     temporal_context: Optional[bool] = None
@@ -274,6 +379,14 @@ class PromptCapture(BaseModel):
     def _validate_mandatory_instructions(cls, value: Any) -> Any:
         """Validate capture mandatory_instructions as a string list."""
         return _validate_mandatory_instructions_list(value)
+
+    @field_validator("planner_keywords")
+    @classmethod
+    def _validate_keywords(
+        cls, value: Dict[str, Union[StrictBool, StrictInt, StrictStr]]
+    ) -> Dict[str, Union[StrictBool, StrictInt, StrictStr]]:
+        """Require keyword names load can pass back."""
+        return validate_planner_keywords(value)
 
     def to_prompts_section(self) -> PromptsSection:
         """Build the wire prompts section from this capture."""

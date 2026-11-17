@@ -1,3 +1,4 @@
+# tests/test_no_raw_exception_text.py
 """Every use of a caught raw exception in fairlib is a permitted use.
 
 A raw exception (one that is not a fairlib error type) comes from a plugin, a
@@ -26,7 +27,7 @@ called with arguments, sys.exc_info() and gather(return_exceptions=True)
 results are not sources. The review rule covers those.
 
 tests/raw_exception_exemptions.txt lists what the guard does not analyze: a
-module the bounded child imports before it confines itself (it cannot import
+module the bounded child runs before it confines itself (it cannot import
 fairlib) and a reviewed renderer whose source digest reopens the review on
 any edit. Its contents are pinned here, so the list can only shrink.
 """
@@ -47,16 +48,28 @@ REPO = Path(__file__).resolve().parents[1]
 EXEMPTIONS = REPO / "tests" / "raw_exception_exemptions.txt"
 
 PINNED_EXEMPTIONS = (
-    "fairlib/modules/security/sandbox_worker.py module  # stdlib-only child (module "
+    "fairlib/core/sandbox_worker.py module  # stdlib-only child (module "
     "docstring): it cannot import fairlib.core.limits before it confines itself; its "
     "own exact-type renderers are pinned by the protocol tests in "
     "tests/modules/security/test_bounded_tool.py\n"
     "fairlib/modules/mcp/client/mcp_client.py::_connect_failure_text sink "
-    "sha=31a27958ce12  # reviewed renderer: walks exception groups and cause chains "
-    "through the base descriptors (a list work queue, id() for cycles), bounded by "
-    "_MAX_FAILURE_NODES, renders each part through exception_type_name/exception_text "
-    "and cuts the whole to _FAILURE_TEXT_CHARS; the digest covers _leaf_failures, "
-    "_root_cause and _described too\n"
+    "sha=34c0bd892679  # reviewed renderer: a leaf that is an "
+    "httpx.HTTPStatusError by exact type whose response status is 401 or 403 "
+    "reads as the credential refusal by that status alone, nothing of the "
+    "request, whose headers hold the token, being read; otherwise it walks "
+    "exception groups and cause chains through the base descriptors (a list work "
+    "queue, id() for cycles), bounded by _MAX_FAILURE_NODES, renders each part "
+    "through exception_type_name/exception_text and cuts the whole to "
+    "_FAILURE_TEXT_CHARS; the digest covers _refused_credentials_status, "
+    "_leaf_failures, _root_cause and _described too\n"
+    "fairlib/modules/security/code_drivers.py::_print_traceback sink "
+    "sha=74c92e12ff02  # reviewed renderer: it prints the script's own exception "
+    "with traceback.print_exception, as the interpreter would, inside the confined "
+    "child the script runs in, where the code that raised it already runs; the text "
+    "reaches the parent as the run's captured standard error\n"
+    "fairlib/modules/security/sandbox_launcher.py module  # stdlib-only launcher: it "
+    "runs before the child confines itself, so it cannot import fairlib.core.limits; "
+    "it renders through the worker's own exact-type describe_exception\n"
 )
 
 # Library classes known by more than one import path, read as one class.
@@ -99,8 +112,11 @@ _TRUSTED_ATTRS: Dict[str, Set[str]] = {
     "requests.exceptions.ConnectionError": {"response"},
     "requests.exceptions.Timeout": {"response"},
     "google.genai.errors.APIError": {"code"},
+    "sqlite3.OperationalError": {"sqlite_errorcode"},
     "builtins.ImportError": {"name"},
     "builtins.ModuleNotFoundError": {"name"},
+    "builtins.UnicodeDecodeError": {"start"},
+    "builtins.SystemExit": {"code"},
 }
 for _name in _OSERROR_FAMILY:
     _TRUSTED_ATTRS.setdefault(_name, set()).add("errno")
@@ -179,10 +195,11 @@ class _Scope:
                         )
                     else:
                         built[target.id].add(None)
-        self.built = {
-            name: next(iter(kinds))
+        self.built: Dict[str, str] = {
+            name: kind
             for name, kinds in built.items()
-            if len(kinds) == 1 and None not in kinds
+            for kind in kinds
+            if len(kinds) == 1 and kind is not None
         }
 
 
@@ -694,7 +711,11 @@ class RawExceptionGuard:
             ):
                 return None
             return f"name.{parent.attr}"
-        if isinstance(parent, ast.Call) and current in parent.args:
+        if (
+            isinstance(parent, ast.Call)
+            and isinstance(current, ast.expr)
+            and current in parent.args
+        ):
             index = parent.args.index(current)
             func = parent.func
             called = self.resolve(func, scope.path)

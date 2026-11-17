@@ -1,3 +1,4 @@
+# fairlib/utils/response_pool.py
 """Deterministic response-template cycling utilities.
 
 ResponsePool is a tiny primitive for places that need varied but predictable
@@ -8,25 +9,19 @@ simple by storing the integer cursor if they need to resume a cycle.
 
 from __future__ import annotations
 
-from typing import Iterable, Iterator, Mapping, Sequence
+from typing import Iterable, Mapping
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.response_pool import (
-    AbstractResponsePool,
-    ResponsePoolState,
-)
+from fairlib.core.types import ResponsePoolState
 
 
-class ResponsePool(AbstractResponsePool):
+class ResponsePool:
     """Cycle deterministically through a non-empty set of templates.
 
     Args:
         templates: Ordered response strings.  Empty strings are rejected rather
             than silently skipped, because accidental blank fallbacks are almost
             always a bug.
-        start_index: Zero-based cursor.  Values outside the template range are
-            wrapped with modulo arithmetic, which makes persisted cursors robust
-            to a process restart.
 
     Examples:
         >>> pool = ResponsePool(["Try this", "Let's redirect"])
@@ -38,7 +33,7 @@ class ResponsePool(AbstractResponsePool):
         'Try this'
     """
 
-    def __init__(self, templates: Iterable[str], *, start_index: int = 0) -> None:
+    def __init__(self, templates: Iterable[str]) -> None:
         items = tuple(templates)
         if not items:
             raise ConfigurationError("ResponsePool requires at least one template.")
@@ -49,19 +44,7 @@ class ResponsePool(AbstractResponsePool):
                 "ResponsePool templates must not be empty strings."
             )
         self._templates: tuple[str, ...] = items
-        self._index = int(start_index) % len(self._templates)
-
-    @property
-    def templates(self) -> Sequence[str]:
-        """The immutable template sequence backing this pool."""
-
-        return self._templates
-
-    @property
-    def index(self) -> int:
-        """The index that will be returned on the next call to next()."""
-
-        return self._index
+        self._index = 0
 
     def next(self) -> str:
         """Return the next template and advance the cursor by one."""
@@ -98,17 +81,6 @@ class ResponsePool(AbstractResponsePool):
         else:
             index = int(state["index"])
         self.reset(index)
-
-    def __iter__(self) -> Iterator[str]:
-        """Yield templates forever, advancing the same cursor as next()."""
-
-        while True:
-            yield self.next()
-
-    def __call__(self, **values: object) -> str:
-        """Alias for render(), convenient when passing as a callback."""
-
-        return self.render(**values)
 
 
 __all__ = ["ResponsePool"]

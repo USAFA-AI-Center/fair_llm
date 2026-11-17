@@ -1,3 +1,4 @@
+# fairlib/modules/security/confinement.py
 """Kernel confinement for the isolated child: Landlock and a seccomp filter.
 
 The bounded child loads this file by its path, before anything from the
@@ -32,9 +33,9 @@ pid (resource limits, scheduling, priority, memory placement, the robust
 futex list) may name only 0 or the child itself, the fcntl commands that
 point a file's signals at a process are refused, ioctl is limited to a
 short list of descriptor queries and close-on-exec (every other command is
-answered with ENOTTY), and prctl may not set the dumpable flag. A program
-the child executes starts dumpable, because exec sets the flag again; the
-child's core size limit (1 where the host's hard limit allows it, see
+answered with ENOTTY), and prctl may clear the dumpable flag and never set
+it. A program the child executes starts dumpable, because exec sets the flag
+again; the child's core size limit (1 where the host's hard limit allows it, see
 FIXED_LIMITS), which exec keeps and which no process under the filter may
 change, lower included, is what stops its crash reaching the host's crash
 handler.
@@ -47,6 +48,11 @@ Landlock. Every filesystem right the running ABI knows is handled, TCP bind
 and connect are handled with no port granted, and signals are scoped where
 the ABI can scope them. What the child may touch is a RuleSet: read roots,
 list-only roots, write roots and single-file rules.
+
+The walk of a path, its one lookup of each link and the test of a written link,
+and the check of which path no rule may be on, are the worker's, which core
+imports as well. This file names no module to reach them, so whoever builds a
+rule set hands them in: the launcher hands in its own load of the worker's.
 """
 
 import ctypes
@@ -57,9 +63,9 @@ import stat
 import struct
 import sys
 import sysconfig
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping, Optional, Sequence, Union
+from typing import Any, Callable, Mapping, Optional, Sequence, Union
 
 _MIN_LANDLOCK_ABI = 4
 """The lowest Landlock ABI the isolated level runs on: the one the escape
@@ -592,11 +598,13 @@ kernel checks those against the file's owner, not the descriptor's open
 mode, and Landlock governs ioctl only on devices (from ABI 5), never on a
 regular file."""
 
-PRCTL_REFUSED_OPTIONS: tuple[int, ...] = (4,)  # PR_SET_DUMPABLE
-"""prctl options refused with EPERM. The child clears its dumpable flag
-before the filter is installed, and no process under the filter can set it:
-a dumpable process that crashes feeds the host's core-dump helper, which
-runs outside the confinement. exec makes a program dumpable again, so a
+PR_SET_DUMPABLE = 4
+"""The prctl option the filter judges by its argument: clearing the dumpable
+flag is the one value it lets through. The child clears its flag before the
+filter is installed, a run of fairlib's worker a command starts clears it again
+under the filter, and no process under the filter can set it: a dumpable
+process that crashes feeds the host's core-dump helper, which runs outside the
+confinement. exec makes a program dumpable again, so a
 program the child executes is dumpable; the fixed core size limit (see
 FIXED_LIMITS) keeps that program's crash from the helper, except on a host
 whose hard core limit is 0, where that host's own policy governs."""
@@ -649,6 +657,7 @@ _DATA_NR = 0
 _DATA_ARCH = 4
 _DATA_ARG0 = 16
 _DATA_ARG1 = 24
+_DATA_ARG1_HIGH = 28
 _DATA_ARG2 = 32
 _DATA_ARG2_HIGH = 36
 
@@ -762,6 +771,24 @@ def _prlimit_block(own: int) -> list[tuple[int, int, int, int]]:
     return block
 
 
+def _prctl_block() -> list[tuple[int, int, int, int]]:
+    """Let PR_SET_DUMPABLE through only when both words of its argument are 0, else EPERM.
+
+    Every other option reloads the call number and falls through.
+    """
+    return [
+        _op(_BPF_LD_W_ABS, _DATA_ARG0),
+        _op(_BPF_JEQ_K, PR_SET_DUMPABLE, 0, 6),
+        _op(_BPF_LD_W_ABS, _DATA_ARG1),
+        _op(_BPF_JEQ_K, 0, 0, 3),
+        _op(_BPF_LD_W_ABS, _DATA_ARG1_HIGH),
+        _op(_BPF_JEQ_K, 0, 0, 1),
+        _op(_BPF_RET_K, SECCOMP_RET_ALLOW),
+        _op(_BPF_RET_K, _errno(errno.EPERM)),
+        _op(_BPF_LD_W_ABS, _DATA_NR),
+    ]
+
+
 def build_seccomp_program(
     table: SyscallTable, signal_scope: Optional[SignalScope], own_pid: int
 ) -> bytes:
@@ -831,9 +858,7 @@ def build_seccomp_program(
         numbers["ioctl"],
         _allow_values(_DATA_ARG1, IOCTL_ALLOWED_COMMANDS, errno.ENOTTY),
     )
-    program += _guarded(
-        numbers["prctl"], _refuse_values(_DATA_ARG0, PRCTL_REFUSED_OPTIONS)
-    )
+    program += _guarded(numbers["prctl"], _prctl_block())
     if signal_scope is not None:
         scoped = signal_scope.pid & 0xFFFFFFFF
         group = -signal_scope.pgid & 0xFFFFFFFF
@@ -965,9 +990,6 @@ FAIRLIB_ROOT = os.path.dirname(
 """The fairlib package directory this file ships in."""
 
 _FAIRLIB_SUB_PACKAGES = ("core", "modules", "utils", "__pycache__")
-_FAIRLIB_CONFIG = "config"
-_WHOLE_SYSTEM_ROOTS = ("/", "/usr")
-_NEVER_GRANTED_TREES = ("/proc", "/dev/shm")
 _VENV_CONFIG = "pyvenv.cfg"
 
 
@@ -1036,141 +1058,11 @@ def _within(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-# The most links one lookup follows, as the kernel's own lookup allows.
-_MAX_LINKS = 40
+# The worker's link_walk, which this file cannot import because the child loads it by path.
+_LinkWalker = Callable[[str, Sequence[str]], Any]
 
-
-def lookup_entries(
-    path: str,
-) -> Union[tuple[tuple[str, ...], str, tuple[str, ...]], str]:
-    """Every entry the kernel looks up resolving path, the path it reaches and the links; or why not.
-
-    Each entry is named as its real directory joined with its name, which
-    is where a call would have to write to replace it. A link's target,
-    absolute or relative, is walked in its place, a link on the way to a
-    directory is an entry like any other, and .. leaves the real directory
-    reached so far, never the link. An entry that does not exist is looked
-    up all the same, so a path a call could create is named too. The links
-    are the entries this walk followed as links, in order, as they were
-    when it read them. More than 40 links, as the kernel refuses them, and
-    a link that cannot be read are reasons.
-    """
-    if not os.path.isabs(path):
-        return f"{path} is not an absolute path"
-    pending = [part for part in path.split("/") if part]
-    current = "/"
-    entries: list[str] = []
-    links: list[str] = []
-    while pending:
-        name = pending.pop(0)
-        if name == ".":
-            continue
-        if name == "..":
-            current = os.path.dirname(current)
-            continue
-        entry = os.path.join(current, name)
-        entries.append(entry)
-        if not os.path.islink(entry):
-            current = entry
-            continue
-        if len(links) == _MAX_LINKS:
-            return f"{path} passes through more than {_MAX_LINKS} links"
-        try:
-            target = os.readlink(entry)
-        except OSError as exc:
-            return f"the link {entry} could not be read: {os.strerror(exc.errno or 0)}"
-        links.append(entry)
-        if os.path.isabs(target):
-            current = "/"
-        pending[:0] = [part for part in target.split("/") if part]
-    return tuple(entries), current, tuple(links)
-
-
-def link_beneath(
-    links: Sequence[str], roots: Sequence[str]
-) -> Optional[tuple[str, str]]:
-    """The first of links that lies strictly beneath one of roots, and that root; None for none.
-
-    links are the links one walk followed, roots are real paths. A link
-    beneath a root can be replaced by whoever may write that root, so what
-    the walk reached through it may be elsewhere by the time it is used. A
-    link that is a root itself is not beneath it. This is the one test of
-    a written link, for the parent's checks and the child's alike.
-    """
-    for link in links:
-        for root in roots:
-            if link.startswith(root.rstrip("/") + "/"):
-                return link, root
-    return None
-
-
-@dataclass(frozen=True)
-class LinkWalk:
-    """One walk of a path: where it led, a written link on the way, or why it stopped.
-
-    reached is the real path the walk arrived at, None when it could not
-    finish; links are the links it followed, in order; link and root name
-    the first of them strictly beneath one of the roots it was checked
-    against; unfinished says why the walk stopped (more than 40 links, a
-    link that could not be read, a relative path).
-    """
-
-    path: str
-    reached: Optional[str] = None
-    link: Optional[str] = None
-    root: Optional[str] = None
-    unfinished: Optional[str] = None
-    links: tuple[str, ...] = ()
-
-    def against(self, write_roots: Sequence[str]) -> "LinkWalk":
-        """This walk with the links it followed checked against write_roots.
-
-        Nothing is looked up again: the test reads the links this walk
-        recorded, so a caller that learns its roots from other walks checks
-        each walk once they are known.
-        """
-        if self.unfinished is not None:
-            return self
-        written = link_beneath(self.links, write_roots)
-        if written is None:
-            return replace(self, link=None, root=None)
-        return replace(self, link=written[0], root=written[1])
-
-    @property
-    def rule_path(self) -> Optional[str]:
-        """The path a rule may be taken from: what the walk reached, when nothing on it is written."""
-        if self.link is not None or self.unfinished is not None:
-            return None
-        return self.reached
-
-    @property
-    def reason(self) -> str:
-        """Why no rule may be taken from this walk; empty when one may."""
-        if self.unfinished is not None:
-            return f"it cannot be checked: {self.unfinished}"
-        if self.link is not None:
-            return (
-                f"it is reached through the link {self.link}, which lies under "
-                f"the write root {self.root}"
-            )
-        return ""
-
-
-def link_walk(path: str, write_roots: Sequence[str]) -> LinkWalk:
-    """Walk path once, as lookup_entries does, and check the links it followed.
-
-    A caller that turns the path into a rule takes the rule path from the
-    walk's rule_path, never from a second resolution of path: a second
-    lookup could follow a link put there after this one was checked. A walk
-    that could not finish reaches no path to check, so it gives no rule
-    path either; its failure is never read as a clean walk. What happens
-    to the reached path after the walk is the no-follow open's to refuse.
-    """
-    walked = lookup_entries(path)
-    if isinstance(walked, str):
-        return LinkWalk(path, unfinished=walked)
-    _, reached, links = walked
-    return LinkWalk(path, reached, links=links).against(write_roots)
+# The worker's rule_refusal, which this file cannot import for the same reason.
+_RuleRefusal = Callable[..., Optional[str]]
 
 
 # The loader a program's ELF header names.
@@ -1294,7 +1186,11 @@ def _in_system_library_tree(path: str) -> bool:
 
 
 def loader_directories(
-    loader: str, layout: InterpreterLayout, held: Sequence[str] = ()
+    loader: str,
+    layout: InterpreterLayout,
+    held: Sequence[str] = (),
+    *,
+    refuse: _RuleRefusal,
 ) -> Union[tuple[str, ...], str]:
     """The directories to grant so a program's loader can be read, or why none can be.
 
@@ -1302,9 +1198,9 @@ def loader_directories(
     holds the resolved loader. Otherwise the loader's resolved directory is
     granted with its twin across /usr, since a host whose /usr is not merged
     splits the system libraries between the two. The loader must lie in a
-    system library tree, and each directory passes the same refusal as
-    every other read root. A loader that is not an absolute path, or whose
-    resolved path is not a regular file, is refused.
+    system library tree, and each directory passes refuse, the worker's
+    rule_refusal, as every other read root does. A loader that is not an
+    absolute path, or whose resolved path is not a regular file, is refused.
     """
     if not os.path.isabs(loader):
         return f"it is loaded by {loader!r}, which is not an absolute path"
@@ -1334,7 +1230,13 @@ def loader_directories(
     ):
         directories.append(twin)
     for candidate in directories:
-        refusal = directory_grant_refusal(candidate, layout)
+        refusal = refuse(
+            candidate,
+            directory=True,
+            writes=False,
+            base_prefix=_real(layout.base_prefix),
+            package=FAIRLIB_ROOT,
+        )
         if refusal is not None:
             return (
                 f"it is loaded by {loader}, which {cause}, and the directory "
@@ -1360,15 +1262,17 @@ def _own_library_paths(layout: InterpreterLayout) -> list[str]:
 
 
 def _loader_grant(
-    layout: InterpreterLayout, paths: Sequence[str]
+    layout: InterpreterLayout, paths: Sequence[str], refuse: _RuleRefusal
 ) -> Union[tuple[str, ...], str]:
     """The directories the interpreter's loader adds to paths, or why it adds none."""
     if not layout.loader:
         return ()
-    return loader_directories(layout.loader, layout, [_real(path) for path in paths])
+    return loader_directories(
+        layout.loader, layout, [_real(path) for path in paths], refuse=refuse
+    )
 
 
-def library_paths(layout: InterpreterLayout) -> list[str]:
+def library_paths(layout: InterpreterLayout, *, refuse: _RuleRefusal) -> list[str]:
     """The interpreter's library directories as it reports them, links and all.
 
     When the interpreter keeps its libraries apart from the system's, its
@@ -1379,30 +1283,32 @@ def library_paths(layout: InterpreterLayout) -> list[str]:
     and interpreter_loader_refusal says why.
     """
     paths = _own_library_paths(layout)
-    found = _loader_grant(layout, paths)
+    found = _loader_grant(layout, paths, refuse)
     if not isinstance(found, str):
         paths += found
     return paths
 
 
-def interpreter_loader_refusal(layout: InterpreterLayout) -> Optional[str]:
+def interpreter_loader_refusal(
+    layout: InterpreterLayout, *, refuse: _RuleRefusal
+) -> Optional[str]:
     """Why library_paths holds no directory for the interpreter's loader, or None.
 
     None when the interpreter names no loader, when its own library
     directories hold the loader, or when the loader's directory is granted.
     The reason is the one the grant itself gave, so the two never disagree.
     """
-    found = _loader_grant(layout, _own_library_paths(layout))
+    found = _loader_grant(layout, _own_library_paths(layout), refuse)
     return found if isinstance(found, str) else None
 
 
-def library_roots(layout: InterpreterLayout) -> list[str]:
+def library_roots(layout: InterpreterLayout, *, refuse: _RuleRefusal) -> list[str]:
     """The interpreter's library directories, resolved, that every isolated child reads."""
-    return [_real(path) for path in library_paths(layout)]
+    return [_real(path) for path in library_paths(layout, refuse=refuse)]
 
 
 def _split_around(
-    root: str, kept_out: str, granted: Sequence[str]
+    root: str, kept_out: str, granted: Sequence[str], walk: _LinkWalker
 ) -> Union[tuple[list[str], list[str], list[str]], str]:
     """Grant everything under root except the path to kept_out.
 
@@ -1431,90 +1337,12 @@ def _split_around(
         for entry in entries:
             if entry.name == part:
                 continue
-            resolved = link_walk(entry.path, granted).rule_path
+            resolved = walk(entry.path, granted).rule_path
             if resolved is None or not os.path.exists(resolved):
                 continue
             (dirs if os.path.isdir(resolved) else files).append(resolved)
         current = os.path.join(current, part)
     return lists, dirs, files
-
-
-def _refusal(path: str, kind: str, exact: Sequence[str], config: str) -> Optional[str]:
-    if path in exact:
-        return f"The {kind} {path} would grant the whole of it."
-    for tree in (*_NEVER_GRANTED_TREES, config):
-        if _within(path, tree):
-            return f"The {kind} {path} lies inside {tree}, which is never granted."
-        if kind != "list root" and kind != "file" and _within(tree, path):
-            return f"The {kind} {path} holds {tree}, which is never granted."
-    return None
-
-
-def _never_granted(
-    layout: InterpreterLayout, fairlib_root: str
-) -> tuple[tuple[str, ...], str]:
-    """The paths no rule may be, and fairlib's configuration directory, which none may reach."""
-    config = os.path.join(_real(fairlib_root), _FAIRLIB_CONFIG)
-    return (*_WHOLE_SYSTEM_ROOTS, _real(layout.base_prefix)), config
-
-
-def file_grant_refusal(
-    path: str, layout: InterpreterLayout, *, fairlib_root: str = FAIRLIB_ROOT
-) -> Optional[str]:
-    """Why a single-file rule on path would be refused, or None when it would not.
-
-    The check is the one build_rule_set applies to every file rule, so a
-    caller that turns a path into a rule can refuse it before any child
-    starts. path is resolved first.
-    """
-    exact, config = _never_granted(layout, fairlib_root)
-    return _refusal(_real(path), "file", exact, config)
-
-
-def directory_grant_refusal(
-    path: str, layout: InterpreterLayout, *, fairlib_root: str = FAIRLIB_ROOT
-) -> Optional[str]:
-    """Why a read rule on the directory path would be refused, or None when it would not.
-
-    The check is the one build_rule_set applies to the root: a directory
-    that holds the fairlib package, other than the package itself, is a
-    list root with everything beside the package granted in its place, and
-    any other directory is a read root. path is resolved first.
-    """
-    exact, config = _never_granted(layout, fairlib_root)
-    resolved = _real(path)
-    package = _real(fairlib_root)
-    holds_package = _within(package, resolved) and resolved != package
-    kind = "list root" if resolved not in exact and holds_package else "read root"
-    return _refusal(resolved, kind, exact, config)
-
-
-def reached_grant_refusal(
-    path: str,
-    layout: InterpreterLayout,
-    *,
-    directory: bool,
-    writes: bool,
-    fairlib_root: str = FAIRLIB_ROOT,
-) -> Optional[str]:
-    """Why the rule build_rule_set makes of a granted path would be refused, or None.
-
-    path is the path a checked walk already reached and is taken as it is,
-    never resolved again. A directory is a write root when the dispatch
-    writes, else a read root (a list root when it holds the fairlib package
-    and is not it); a file is a written file or a file. The check is the
-    one build_rule_set applies to that rule, so the parent refuses such a
-    grant before any child starts.
-    """
-    exact, config = _never_granted(layout, fairlib_root)
-    if not directory:
-        return _refusal(path, "written file" if writes else "file", exact, config)
-    if writes:
-        return _refusal(path, "write root", exact, config)
-    package = _real(fairlib_root)
-    holds_package = _within(package, path) and path != package
-    kind = "list root" if path not in exact and holds_package else "read root"
-    return _refusal(path, kind, exact, config)
 
 
 def _derived_rule_paths(
@@ -1523,6 +1351,7 @@ def _derived_rule_paths(
     libraries: Sequence[str],
     venv_config: Optional[str],
     write_roots: Sequence[str],
+    walk: _LinkWalker,
 ) -> Union[dict[str, str], str]:
     """The rule path of each path the child derives itself, or why one is not granted.
 
@@ -1540,10 +1369,10 @@ def _derived_rule_paths(
         derived.append(("environment file", venv_config))
     checked: dict[str, str] = {}
     for kind, path in derived:
-        walk = link_walk(path, write_roots)
-        rule_path = walk.rule_path
+        walked = walk(path, write_roots)
+        rule_path = walked.rule_path
         if rule_path is None:
-            return f"The {kind} {path} is not granted: {walk.reason}."
+            return f"The {kind} {path} is not granted: {walked.reason}."
         checked[path] = rule_path
     return checked
 
@@ -1552,6 +1381,8 @@ def build_rule_set(
     work_dir: str,
     layout: InterpreterLayout,
     *,
+    walk: _LinkWalker,
+    refuse: _RuleRefusal,
     fairlib_root: str = FAIRLIB_ROOT,
     read_dirs: Sequence[str] = (),
     read_files: Sequence[str] = (),
@@ -1571,14 +1402,15 @@ def build_rule_set(
     environment its pyvenv.cfg is readable, which an interpreter the child
     starts reads before anything else. The work directory and the null
     device are writable. The extra arguments add the caller's own rules;
-    they are checked like the rest. The work directory and the caller's
+    they are checked like the rest, every rule by refuse, the worker's
+    rule_refusal. The work directory and the caller's
     paths are taken as given, never resolved again: the parent sends each
     as its real path, and each rule is later opened without following a
     link, so a link put on one after the parent checked it refuses the run
     instead of moving the grant.
 
     The paths the child derives itself are resolved here, each by one
-    walk (link_walk) that also checks the links it follows against the
+    walk (walk, the worker's) that also checks the links it follows against the
     write roots, the work directory included, and each rule is on the path
     that same walk reached. The interpreter, its environment file, its
     library directories and the fairlib package refuse the run when a link
@@ -1598,28 +1430,34 @@ def build_rule_set(
     has_venv_config = _real(layout.prefix) != _real(
         layout.base_prefix
     ) and os.path.isfile(venv_config)
-    libraries = library_paths(layout)
+    libraries = library_paths(layout, refuse=refuse)
     checked = _derived_rule_paths(
         layout,
         fairlib_root,
         libraries,
         venv_config if has_venv_config else None,
         write_roots,
+        walk,
     )
     if isinstance(checked, str):
         return checked
     package = checked[fairlib_root]
-    exact, config = _never_granted(layout, package)
+    refusal_of = functools.partial(
+        refuse, base_prefix=_real(layout.base_prefix), package=package
+    )
     reads: list[str] = []
     lists: list[str] = [package, *list_dirs]
     files: list[str] = [checked[layout.executable], *read_files]
     if has_venv_config:
         files.append(checked[venv_config])
     for root in (*(checked[path] for path in libraries), *read_dirs):
-        if root in exact or not (_within(package, root) and root != package):
+        if not _within(package, root) or root == package:
             reads.append(root)
             continue
-        split = _split_around(root, package, granted)
+        refusal = refusal_of(root, directory=True, writes=False)
+        if refusal is not None:
+            return refusal
+        split = _split_around(root, package, granted, walk)
         if isinstance(split, str):
             return split
         lists += split[0]
@@ -1642,23 +1480,23 @@ def build_rule_set(
         # of the bag could repoint, or cannot finish, gets no rule rather
         # than a refusal: the list rule only shows names, and a run needs
         # none.
-        resolved = link_walk(entry_path, granted).rule_path
+        resolved = walk(entry_path, granted).rule_path
         if resolved is None:
             continue
         if not any(_within(resolved, root) for root in reads):
             lists.append(resolved)
     writes = [work_dir, *write_dirs]
     written = list(write_files)
-    checks = (
-        (reads, "read root"),
-        (writes, "write root"),
-        (lists, "list root"),
-        (files, "file"),
-        (written, "written file"),
+    checks: tuple[tuple[Sequence[str], Mapping[str, bool]], ...] = (
+        (reads, {"directory": True, "writes": False}),
+        (writes, {"directory": True, "writes": True}),
+        (lists, {"directory": True, "writes": False, "listed": True}),
+        (files, {"directory": False, "writes": False}),
+        (written, {"directory": False, "writes": True}),
     )
-    for paths, kind in checks:
+    for paths, rule in checks:
         for path in paths:
-            refusal = _refusal(path, kind, exact, config)
+            refusal = refusal_of(path, **rule)
             if refusal is not None:
                 return refusal
     return RuleSet(
@@ -1701,7 +1539,7 @@ def prctl(option: int, value: int = 0) -> tuple[int, int]:
 
     The remaining arguments are zero. The answer is -1 with ENOSYS off
     Linux or when the C library cannot be reached, so a caller never sees
-    a raise. This is the one prctl wrapper the bounded child uses.
+    a raise.
     """
     if not sys.platform.startswith("linux"):
         return -1, errno.ENOSYS

@@ -1,14 +1,11 @@
+# tests/core/test_tool_interface_isolation.py
 """The isolation declaration and the child-construction hook on AbstractTool."""
 
 import pytest
 
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect, StringInput, TextResult, ToolCallContext
 
 
 class _PlainTool(AbstractTool):
@@ -18,7 +15,9 @@ class _PlainTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> TextResult:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result=tool_input.input)
 
 
@@ -107,7 +106,7 @@ def test_the_binding_takes_a_level_only(value: object) -> None:
     from fairlib.core.security_context import _bind_isolation, current_isolation
 
     with pytest.raises(ConfigurationError, match="IsolationLevel"):
-        _bind_isolation(value)  # type: ignore[arg-type]
+        _bind_isolation(value)  # pyright: ignore[reportArgumentType]
     assert current_isolation() is None
 
 
@@ -119,8 +118,5 @@ def test_current_isolation_is_public_and_its_binding_is_not() -> None:
 
 
 def test_path_grants_default_to_none() -> None:
-    from fairlib.core.sandbox import PathGrants
-
-    assert AbstractTool.path_grants == PathGrants()
-    assert _PlainTool().path_grants.read == ()
-    assert _PlainTool().path_grants.write == ()
+    assert AbstractTool.path_grants is None
+    assert _PlainTool().path_grants is None

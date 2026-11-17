@@ -1,54 +1,43 @@
-# demo_mcp_agent_tool_calling.py
+# demos/mcp/demo_mcp_agent_tool_calling.py
 """
 Local tools and MCP tools in one agent.
 
-A ToolRegistry holds two local file tools rooted at the demos folder. An
-MCPToolRegistry holds the tools a Brave Search MCP server declares. A
-CompositeToolRegistry combines the two, and one agent plans over the result.
-The planner, the executor, and the tool catalog the model reads treat every
-tool alike: each description is generated from the tool's schema, local and
-MCP alike, so the agent needs no hand-written examples for either source.
+Overview:
+    Two local file tools rooted at the demos folder and the tools of a Brave
+    Search MCP server feed one registry. One agent answers a scripted query
+    that needs both, then takes typed queries in the same conversation. At
+    the end the server is removed, and the source offers no tools.
 
-One query needs both sources: list a folder with a local tool, then search
-the web with an MCP tool. Every tool call is printed as it returns, so the
-answer can be checked against what each tool sent back.
+Teaches:
+    - MCPToolSource and MCPServerConfig: connect to an MCP server and offer its
+        tools
+    - MCPToolSource.add_server: connects a server now, so a failure shows there
+    - ToolRegistry.add_source: feeds the one registry an agent plans over, read
+        at the start of every run and before every step
+    - async with source: keeps the connection across runs
+    - MCPToolSource.get_tools_by_server: the tools one server offers
+    - MCPToolSource.discover_tools: asks every connected server for its
+        current tools again
+    - MCPToolSource.remove_server: disconnects one server and drops its tools
 
-The agent is built once. The scripted query and every query typed after it
-go to that one agent, whose memory holds the whole conversation, so a typed
-follow-up can refer to an earlier answer.
-
-Architecture:
-
-    +---------------------------+     +----------------------------+
-    | ToolRegistry (local)      |     | MCPToolRegistry (brave)    |
-    |   list_dir, read_file     |     |   Brave Search over SSE    |
-    |   rooted at demos/        |     |   (Docker container)       |
-    +-------------+-------------+     +-------------+--------------+
-                  |                                 |
-                  +----------------+----------------+
-                                   |
-                     +-------------v--------------+
-                     |   CompositeToolRegistry    |
-                     +-------------+--------------+
-                                   |
-                     +-------------v--------------+
-                     |  SimpleAgent (ReAct loop)  |
-                     |  planner + executor        |
-                     +-------------+--------------+
-                                   |
-                     +-------------v--------------+
-                     |        Final answer        |
-                     +----------------------------+
+You will see:
+    Each source's tools, every tool call with its full result, and the final
+    answer, then the server's tools after a re-discovery and a Query prompt
+    ('q' quits). After you quit, the count of tools the source offers once the
+    server is removed.
 
 Prerequisites:
+    - Packages: pip install "fair-llm[local,mcp]"
+    - Hardware: a GPU with about 30 GB
+    - Services: the Brave Search MCP server at http://localhost:8080/sse (set
+        BRAVE_MCP_SSE_URL for another address), started with:
+        docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
+          --name brave-search-mcp shoofio/brave-search-mcp-sse:latest
+    - Keys: a Brave Search API key, given to the server as BRAVE_API_KEY
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
-1. pip install "fair-llm[mcp,local]"
-2. Start the Brave Search MCP server:
-   docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
-     --name brave-search-mcp shoofio/brave-search-mcp-sse:latest
-
-Set BRAVE_MCP_SSE_URL to reach the server somewhere other than
-http://localhost:8080/sse.
+Run:
+    python demos/mcp/demo_mcp_agent_tool_calling.py
 """
 
 import asyncio
@@ -58,13 +47,13 @@ from pathlib import Path
 
 from fairlib import (
     AgentEventBus,
-    CompositeToolRegistry,
+    ChatModel,
     FairlibError,
     HuggingFaceAdapter,
     ListDirTool,
     MCPError,
     MCPServerConfig,
-    MCPToolRegistry,
+    MCPToolSource,
     ReActPlanner,
     ReadFileTool,
     RoleDefinition,
@@ -72,10 +61,12 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
+SERVER_NAME = "brave-search"
 
 # The local file tools see only the demos folder. The repository root holds
 # the .env file with API keys, so it is never granted to a tool.
@@ -101,29 +92,21 @@ def build_local_registry() -> ToolRegistry:
     return local
 
 
-def print_tools_by_source(
-    local: ToolRegistry, brave: MCPToolRegistry, registry: CompositeToolRegistry
-) -> None:
-    """Print each source's tools, then the size of the one catalog."""
-    print("\nTool sources feeding one agent:")
-    print(f"  Local ToolRegistry (root {DEMOS_DIR}):")
-    for name in local.get_all_tools():
+def print_tools_by_source(registry: ToolRegistry, brave: MCPToolSource) -> None:
+    """Print the registered tools, then the tools the source offers."""
+    print("\nTools feeding one agent:")
+    print(f"  Registered on the ToolRegistry (root {DEMOS_DIR}):")
+    for name in registry.get_all_tools():
         print(f"    - {name}")
-    print("  MCPToolRegistry (Brave Search over SSE):")
-    for name in brave.get_all_tools():
+    print(f"  MCPToolSource, server {SERVER_NAME} (Brave Search over SSE):")
+    for name in brave.get_tools_by_server(SERVER_NAME):
         print(f"    - {name}")
-    count = len(registry.get_all_tools())
-    print(f"  One CompositeToolRegistry: {count} tools for the agent")
 
 
 def build_agent(
-    llm: HuggingFaceAdapter, registry: CompositeToolRegistry, bus: AgentEventBus
+    llm: ChatModel, registry: ToolRegistry, bus: AgentEventBus
 ) -> SimpleAgent:
-    """One conversational agent over the combined registry.
-
-    The agent is stateful, so its WorkingMemory keeps every query, tool call,
-    and answer from one run to the next.
-    """
+    """One conversational agent over the one registry."""
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a research assistant with local file tools and a web search "
@@ -133,8 +116,7 @@ def build_agent(
     return SimpleAgent(
         llm,
         planner,
-        ToolExecutor(registry),
-        WorkingMemory(),
+        tool_executor=ToolExecutor(registry),
         max_steps=8,
         events=bus,
     )
@@ -146,18 +128,17 @@ async def main() -> int:
     print("       Local Tools + MCP Tools in One Agent")
     print("=" * 70)
 
-    local = build_local_registry()
+    registry = build_local_registry()
+    sse_url = os.environ.get("BRAVE_MCP_SSE_URL", DEFAULT_BRAVE_SSE_URL)
     # Every MCP tool is named mcp_<server>_<tool>, such as
     # mcp_brave-search_brave_web_search, so it cannot collide with a local tool.
-    brave = MCPToolRegistry(tool_prefix="mcp")
-    sse_url = os.environ.get("BRAVE_MCP_SSE_URL", DEFAULT_BRAVE_SSE_URL)
+    brave = MCPToolSource(tool_prefix="mcp")
+    registry.add_source(brave)
 
-    # Connect to the Brave Search server. MCPError means it is not reachable.
+    # add_server connects now, so a server that is not reachable shows here.
     try:
         await brave.add_server(
-            MCPServerConfig(
-                name="brave-search", transport="sse", url=sse_url, timeout=30
-            )
+            MCPServerConfig(name=SERVER_NAME, transport="sse", url=sse_url, timeout=30)
         )
     except MCPError as exc:
         print(f"\nBrave Search MCP server not reachable at {sse_url}: {exc}")
@@ -166,17 +147,16 @@ async def main() -> int:
             '  docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" '
             "--name brave-search-mcp shoofio/brave-search-mcp-sse:latest"
         )
-        await brave.close_all()
         return 1
-    print(f"\nBrave Search connected at {sse_url}")
 
-    # From here on the MCP connection is open, finally closes it
-    try:
-        registry = CompositeToolRegistry([local, brave])
-        print_tools_by_source(local, brave, registry)
+    # A source no block holds connects at the start of each run and closes at
+    # its end. Holding it keeps that connection across the runs below.
+    async with brave:
+        print(f"\nBrave Search connected at {sse_url}")
+        print_tools_by_source(registry, brave)
 
-        print("\nLoading LLM (Qwen2.5-7B)...")
-        llm = HuggingFaceAdapter("qwen25-7b")
+        print("\nLoading LLM (Qwen2.5-14B)...")
+        llm = ChatModel(HuggingFaceAdapter(MODEL_NAME, do_sample=False))
 
         bus = AgentEventBus()
         bus.subscribe(ToolCallPostEvent, on_tool_call)
@@ -194,6 +174,17 @@ async def main() -> int:
             print(f"\n--- FINAL ANSWER:\n{answer}")
         except FairlibError as exc:
             print(f"\nThe agent did not finish: {type(exc).__name__}: {exc}")
+
+        # Connecting discovered the server's tools once. A server can change
+        # its tool list while it stays connected, so discover_tools asks every
+        # connected server again and rebuilds its tools from the answer.
+        try:
+            await brave.discover_tools()
+        except MCPError as exc:
+            print(f"\nThe server did not answer the re-discovery: {exc}")
+        print(f"\nThe tools of {SERVER_NAME} after the re-discovery:")
+        for name in brave.get_tools_by_server(SERVER_NAME):
+            print(f"  - {name}")
 
         # Interactive mode: the same agent, so it remembers the scripted query
         # and every answer since.
@@ -216,10 +207,13 @@ async def main() -> int:
                 print(f"\n--- FINAL ANSWER:\n{answer}")
             except FairlibError as exc:
                 print(f"\nThe agent did not finish: {type(exc).__name__}: {exc}")
-        return 0
-    finally:
+
+        # The server leaves. remove_server disconnects it and drops its tools,
+        # and the registry reads that at the start of the next run.
+        await brave.remove_server(SERVER_NAME)
+        print(f"\n{SERVER_NAME} removed; the source offers {brave.tool_count} tools.")
         print("\nClosing MCP connections...")
-        await brave.close_all()
+    return 0
 
 
 if __name__ == "__main__":

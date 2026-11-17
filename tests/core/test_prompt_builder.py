@@ -1,3 +1,4 @@
+# tests/core/test_prompt_builder.py
 """Tests for PromptBuilder assembly of the system prompt.
 
 These replace the ad-hoc main-guard demonstration that used to live at
@@ -15,23 +16,39 @@ import pytest
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 from typing_extensions import TypeAliasType
 
-from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
+from fairlib.conformance.partners import (
+    MinimalNativePlanner,
+    MinimalPlanner,
+    ScriptedAdapter,
 )
-from fairlib.core.message import Message
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import (
+    Action,
+    FinalAnswer,
+    MediaBlock,
+    Message,
+    Observation,
+    Provenance,
+    Thought,
+    ToolCallBatch,
+    observation_text,
+)
 from fairlib.core.prompts import (
     Example,
     FormatInstruction,
-    History,
     PromptBuilder,
     RoleDefinition,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 
 
 class _EchoTool(AbstractTool):
@@ -47,15 +64,37 @@ class _EchoTool(AbstractTool):
         self.name = name
         self.description = description
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"echo: {tool_input.input}")
+
+
+def _call(tool_name: str = "echo_tool", text: str = "2+2") -> ToolCallBatch:
+    return ToolCallBatch(Thought("Echo it."), (Action(tool_name, {"input": text}),))
+
+
+# A whole worked example: a request, a call, its result and the answer.
+_ADD = Example(
+    "What is 2+2?",
+    (
+        _call(),
+        Observation("echo_tool", "4"),
+        FinalAnswer("4", thought=Thought("Done.")),
+    ),
+)
+
+
+def _echo_registry() -> ToolRegistry:
+    registry = ToolRegistry()
+    registry.register_tool(_EchoTool())
+    return registry
 
 
 @pytest.fixture
 def builder() -> PromptBuilder:
     """A builder populated the way the old prompts.py demo populated it."""
-    registry = ToolRegistry()
-    registry.register_tool(_EchoTool())
+    registry = _echo_registry()
     registry.register_tool(
         _EchoTool("weather_tool", "Gets the current weather for a city.")
     )
@@ -66,11 +105,8 @@ def builder() -> PromptBuilder:
     b.format_instructions.append(
         FormatInstruction("Your response must contain a 'Thought' and an 'Action'.")
     )
-    b.examples.append(
-        Example(
-            'User: What is 2+2?\nAction: {"tool_name": "echo_tool", "tool_input": "2+2"}'
-        )
-    )
+    b.examples.append(_ADD)
+    b.set_example_renderer(MinimalPlanner(ChatModel(ScriptedAdapter([])), registry))
     return b
 
 
@@ -106,7 +142,9 @@ def _catalog_for(schema: type) -> str:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input):  # pragma: no cover - not invoked here
+        async def acall(
+            self, tool_input, context: ToolCallContext
+        ):  # pragma: no cover - not invoked here
             return TextResult(result="ok")
 
     registry = ToolRegistry()
@@ -177,28 +215,24 @@ def test_tool_catalog_unwraps_container_elements_and_nested_models() -> None:
         )
         # A list of enums likewise enumerates the element's choices.
         picks: List[_Choice] = Field(default_factory=list, description="choices")
-        # A nested model is expanded one level so the model sees the shape.
+        # A nested model's fields are listed below it, each with its description.
         origin: _Point = Field(description="a nested point")
-        # A list of nested models combines both: array of an expanded object.
+        # A list of nested models lists the item's fields.
         path: List[_Point] = Field(default_factory=list, description="a route")
-        # An optional nested model still expands; requiredness is separate.
+        # An optional nested model lists them too; requiredness is separate.
         anchor: Optional[_Point] = Field(default=None, description="optional point")
 
-    catalog = _catalog_for(_DeepInput)
-    assert "flags (array of one of 'on', 'off', optional): toggles" in catalog
-    assert "picks (array of one of 'alpha', 'beta', optional): choices" in catalog
-    assert (
-        "origin (object {x (integer), y (integer)}, required): a nested point"
-        in catalog
+    point = (
+        "      x (integer, required): the x coord\n"
+        "      y (integer, required): the y coord\n"
     )
     assert (
-        "path (array of object {x (integer), y (integer)}, optional): a route"
-        in catalog
-    )
-    assert (
-        "anchor (object {x (integer), y (integer)}, optional): optional point"
-        in catalog
-    )
+        "    flags (array of one of 'on', 'off', optional): toggles\n"
+        "    picks (array of one of 'alpha', 'beta', optional): choices\n"
+        f"    origin (_Point, required): a nested point\n{point}"
+        f"    path (array of _Point, optional): a route\n{point}"
+        f"    anchor (_Point, optional): optional point\n{point}"
+    ) in _catalog_for(_DeepInput) + "\n"
 
 
 def test_render_schema_hint_includes_a_valid_json_example() -> None:
@@ -227,7 +261,7 @@ def test_render_schema_hint_includes_a_valid_json_example() -> None:
 
     hint = render_schema_hint(_HintInput)
     # The field grammar is still present.
-    assert "where (object {x (integer), y (integer)}, required): a nested point" in hint
+    assert "where (_Point, required): a nested point\n      x (integer" in hint
     # And a concrete, parseable example input follows, with the right shapes:
     assert "Example input:" in hint
     example = json.loads(hint.split("Example input:", 1)[1].strip())
@@ -240,9 +274,14 @@ def test_render_schema_hint_includes_a_valid_json_example() -> None:
     _HintInput.model_validate(example)
 
 
-def test_tool_catalog_bounds_nested_model_depth() -> None:
-    # Expansion stops after one level so a deep tree cannot blow up the line:
-    # the second-level model renders as its bare name, not its fields.
+class _Tree(BaseModel):
+    label: str = Field(description="the node's label")
+    children: List["_Tree"] = Field(default_factory=list)
+
+
+def test_tool_catalog_lists_every_level_of_nested_fields() -> None:
+    # Each level is listed one indent deeper; a model met again inside
+    # itself reads as its title and lists nothing more.
     class _Inner(BaseModel):
         deep: int = Field(description="deep value")
 
@@ -251,10 +290,39 @@ def test_tool_catalog_bounds_nested_model_depth() -> None:
 
     class _OuterInput(BaseModel):
         mid: _Middle = Field(description="the middle model")
+        tree: Optional[_Tree] = None
 
-    catalog = _catalog_for(_OuterInput)
-    # One level expands (mid -> its inner field); the next level stops at the name.
-    assert "mid (object {inner (_Inner)}, required): the middle model" in catalog
+    from fairlib.core.prompts import render_schema_fields
+
+    assert render_schema_fields(_OuterInput) == (
+        "    mid (_Middle, required): the middle model\n"
+        "      inner (_Inner, required): the inner model\n"
+        "        deep (integer, required): deep value\n"
+        "    tree (_Tree, optional)\n"
+        "      label (string, required): the node's label\n"
+        "      children (array of _Tree, optional)"
+    )
+
+
+def test_a_union_of_objects_lists_each_members_fields_under_its_name() -> None:
+    from fairlib.core.prompts import render_schema_fields
+
+    class Circle(BaseModel):
+        radius: float = Field(description="the radius")
+
+    class Square(BaseModel):
+        side: float
+
+    class _ShapeInput(BaseModel):
+        shape: Union[Circle, Square, str] = Field(description="the shape")
+
+    assert render_schema_fields(_ShapeInput) == (
+        "    shape (Circle or Square or string, required): the shape\n"
+        "      Circle:\n"
+        "        radius (number, required): the radius\n"
+        "      Square:\n"
+        "        side (number, required)"
+    )
 
 
 def test_tool_catalog_follows_schema_field_renames() -> None:
@@ -276,42 +344,29 @@ def test_history_feeds_the_message_list_not_the_system_prompt(
 ) -> None:
     # History is conversation, not static instruction: it belongs in the message list, so the
     # system prompt string must not carry it.
-    convo = [Message("user", "Hello there!"), Message("assistant", "Hi!")]
-    builder.history = History(convo)
+    convo = [Message.user("Hello there!"), Message.assistant("Hi!")]
     assert "Hello there!" not in builder.build_system_prompt_string()
     messages = builder.build_message_list(convo, "What is the capital of France?")
     assert messages[0].role == "system"
-    assert any(m.content == "Hello there!" for m in messages)
-    assert any(m.content == "What is the capital of France?" for m in messages)
+    assert any(m.text == "Hello there!" for m in messages)
+    assert any(m.text == "What is the capital of France?" for m in messages)
 
 
-def test_repeated_user_input_is_not_dropped(builder: PromptBuilder) -> None:
-    # A user repeating an earlier message verbatim ("yes", "ok") is a NEW
-    # turn: only the LAST history entry (the validator path's pre-committed
-    # user turn) suppresses the append. Matching anywhere in history would
-    # invoke the model with no current user turn.
-    history = [
-        Message(role="user", content="yes"),
-        Message(role="assistant", content="Great, done."),
-    ]
-    messages = builder.build_message_list(history, "yes")
-    user_turns = [m for m in messages if m.role == "user" and m.content == "yes"]
-    assert len(user_turns) == 2
-    assert messages[-1].role == "user" and messages[-1].content == "yes"
+def test_the_continuation_is_appended_after_any_history(builder: PromptBuilder) -> None:
+    # The builder takes no turn for the continuation: a stored user turn of
+    # the same text stays as stored and the continuation joins it.
+    stored = Message.user("Solve it.", importance="pinned")
+    messages = builder.build_message_list([stored], "Solve it.")
+    assert messages[-1].role == "user"
+    assert messages[-1].text == "Solve it.\n\nSolve it."
 
 
-def test_precommitted_last_user_turn_is_not_duplicated(builder: PromptBuilder) -> None:
-    # The validator path commits the user turn before building; the builder
-    # must not append it a second time.
-    history = [
-        Message(role="assistant", content="Earlier answer."),
-        Message(role="user", content="What is 2+2?"),
-    ]
-    messages = builder.build_message_list(history, "What is 2+2?")
-    user_turns = [
-        m for m in messages if m.role == "user" and m.content == "What is 2+2?"
-    ]
-    assert len(user_turns) == 1
+def test_no_continuation_leaves_the_history_as_the_last_turns(
+    builder: PromptBuilder,
+) -> None:
+    history = [Message.user("Solve it."), Message.assistant("Done.")]
+    messages = builder.build_message_list(history)
+    assert messages[1:] == history
 
 
 def test_system_prompt_bytes_stable_across_renders(builder: PromptBuilder) -> None:
@@ -474,22 +529,23 @@ def test_setting_a_named_instruction_replaces_it_in_place() -> None:
 
 def test_setting_a_name_no_entry_carries_appends_it() -> None:
     b = PromptBuilder()
-    b.set_example("add", "one")
-    b.set_example("multiply", "two")
-    assert [(ex.name, ex.text) for ex in b.examples] == [
-        ("add", "one"),
-        ("multiply", "two"),
+    b.set_example("add", "one", (_call(),))
+    b.set_example("multiply", "two", (_call(),))
+    b.set_example("add", "three", (FinalAnswer("3"),))
+    assert [(ex.name, ex.user, ex.steps) for ex in b.examples] == [
+        ("add", "three", (FinalAnswer("3"),)),
+        ("multiply", "two", (_call(),)),
     ]
 
 
 def test_removing_a_named_entry_drops_only_that_entry() -> None:
     b = PromptBuilder()
-    b.set_example("add", "one")
-    b.set_example("multiply", "two")
+    b.set_example("add", "one", (_call(),))
+    b.set_example("multiply", "two", (_call(),))
     b.set_format_instruction("tone", "Be brief.")
     b.remove_example("add")
     b.remove_format_instruction("tone")
-    assert [ex.text for ex in b.examples] == ["two"]
+    assert [ex.user for ex in b.examples] == ["two"]
     assert b.format_instructions == []
 
 
@@ -507,15 +563,18 @@ def test_an_entry_name_must_be_a_non_empty_string(name) -> None:
     with pytest.raises(ConfigurationError, match="non-empty string"):
         b.set_format_instruction(name, "text")
     with pytest.raises(ConfigurationError, match="non-empty string"):
-        b.set_example(name, "text")
+        b.set_example(name, "text", (_call(),))
 
 
 def test_names_never_render() -> None:
     plain, named = PromptBuilder(), PromptBuilder()
     plain.format_instructions.append(FormatInstruction("Be brief."))
-    plain.examples.append(Example("an example"))
+    plain.examples.append(Example("an example", (_call(),)))
     named.set_format_instruction("tone", "Be brief.")
-    named.set_example("sample", "an example")
+    named.set_example("sample", "an example", (_call(),))
+    for b in (plain, named):
+        b.add_tool_registry(_echo_registry())
+        b.set_example_renderer(_minimal())
     assert named.build_system_prompt_string(
         temporal_context=False
     ) == plain.build_system_prompt_string(temporal_context=False)
@@ -547,17 +606,10 @@ def test_a_subclass_that_never_sets_a_name_reads_as_unnamed() -> None:
         def __init__(self, text):
             self.text = text
 
-    class _LegacyExample(Example):
-        def __init__(self, text):
-            self.text = text
-
     b = PromptBuilder()
     b.format_instructions.append(_LegacyInstruction("rule"))
-    b.examples.append(_LegacyExample("sample"))
     b.check_names()
-    content = PromptContent.from_builder(b)
-    assert content.format_instructions == ["rule"]
-    assert content.examples == ["sample"]
+    assert PromptContent.from_builder(b).format_instructions == ["rule"]
 
 
 class _HostileName(str):
@@ -584,32 +636,201 @@ def test_a_str_subclass_name_is_read_as_plain_text() -> None:
 
     b = PromptBuilder()
     b.format_instructions.append(FormatInstruction("a", name=_HostileName("tone")))
-    b.examples.append(Example("x", name=_HostileName("sample")))
+    b.examples.append(Example("x", (_call(),), name=_HostileName("sample")))
     b.check_names()
     with pytest.raises(ConfigurationError, match="'tone'"):
         b.check_names(reserved={"tone"})
     b.set_format_instruction(_HostileName("tone"), "b")
     assert [(fi.name, fi.text) for fi in b.format_instructions] == [("tone", "b")]
-    assert type(PromptContent.from_builder(b).examples[0].name) is str
+    assert type(PromptContent.from_builder(b).examples[0]["name"]) is str
     b.remove_example(_HostileName("sample"))
     assert b.examples == []
 
 
 def test_repeated_str_subclass_names_are_refused_typed() -> None:
     b = PromptBuilder()
-    b.examples.append(Example("x", name=_HostileName("sample")))
-    b.examples.append(Example("y", name=_HostileName("sample")))
+    b.examples.append(Example("x", (_call(),), name=_HostileName("sample")))
+    b.examples.append(Example("y", (_call(),), name=_HostileName("sample")))
     with pytest.raises(ConfigurationError, match="'sample'"):
         b.check_names()
 
 
 def test_a_name_that_is_not_a_string_is_refused_typed() -> None:
     b = PromptBuilder()
-    b.format_instructions.append(FormatInstruction("a", name=5))
+    b.format_instructions.append(FormatInstruction("a", name=5))  # pyright: ignore[reportArgumentType]
     with pytest.raises(ConfigurationError, match="must be a string; got int"):
         b.check_names()
     with pytest.raises(ConfigurationError, match="non-empty string; got int"):
-        b.set_example(5, "x")
+        b.set_example(5, "x", (_call(),))  # pyright: ignore[reportArgumentType]
+
+
+def _minimal(
+    planner_class: type[MinimalPlanner] | type[MinimalNativePlanner] = MinimalPlanner,
+):
+    return planner_class(ChatModel(ScriptedAdapter([])), ToolRegistry())
+
+
+# An Example is built from the step values; each row breaks one rule.
+@pytest.mark.parametrize(
+    "fields, refusal",
+    [
+        (("q", ()), "at least one step"),
+        (("q", [_call()][0]), "list or tuple"),
+        (("q", (Message.user("hi"),)), "step 1 is Message"),
+        ((3, (_call(),)), "user is int"),
+        (
+            ("q", (_call(), Observation("other_tool", "x"))),
+            "step 2 answers 'other_tool'",
+        ),
+        (
+            (
+                "q",
+                (_call(), Observation("echo_tool", "a"), Observation("echo_tool", "b")),
+            ),
+            "step 3 answers no call",
+        ),
+        (("q", (FinalAnswer("a"), _call())), "final answer is the last step"),
+        (("q", (_call(), _call())), "step 2 follows a call with no result"),
+        (("q", (_call(), FinalAnswer("a"))), "step 2 follows a call with no result"),
+        (
+            (
+                "q",
+                (
+                    _call(),
+                    Observation(
+                        "echo_tool", "x", media=(MediaBlock("image/png", b"x"),)
+                    ),
+                ),
+            ),
+            "carries media",
+        ),
+        (("q", (_call(),), 5), "name must be a string; got int"),
+        (("q", (_call(),), ""), "name must be a non-blank string; got ''"),
+        (("q", (_call(),), " \n"), "name must be a non-blank string"),
+    ],
+)
+def test_an_example_breaking_a_construction_rule_is_refused(fields, refusal):
+    with pytest.raises(ConfigurationError, match=refusal):
+        Example(*fields)
+
+
+def test_an_example_may_open_on_a_result_and_end_on_a_call() -> None:
+    mid_run = Example(None, (Observation("echo_tool", "4"), _call()), name="mid")
+    assert mid_run.user is None and mid_run.name == "mid"
+    assert mid_run.steps == (Observation("echo_tool", "4"), _call())
+
+
+def test_the_example_section_writes_each_turn_its_renderer_writes(
+    builder: PromptBuilder,
+) -> None:
+    builder.examples.append(Example(None, (Observation("echo_tool", "8"), _call())))
+    prompt = builder.build_system_prompt_string(temporal_context=False)
+    planner = _minimal()
+    answer = _ADD.steps[2]
+    assert isinstance(answer, FinalAnswer)
+    section = "\n".join(
+        [
+            "# --- Example Workflows ---",
+            "--- Example 1 ---",
+            "User: What is 2+2?",
+            planner.render_step(_call()).text,
+            observation_text("echo_tool", "4"),
+            planner.render_step(answer).text,
+            "",
+            "--- Example 2 ---",
+            observation_text("echo_tool", "8"),
+            planner.render_step(_call()).text,
+        ]
+    )
+    assert section + "\n\n# --- Output Format ---" in prompt
+
+
+def test_a_builder_holding_examples_without_a_renderer_refuses_to_render() -> None:
+    b = PromptBuilder()
+    b.build_system_prompt_string()
+    b.examples.append(_ADD)
+    with pytest.raises(ConfigurationError, match="no planner to render"):
+        b.build_system_prompt_string()
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        (
+            ToolCallBatch(
+                Thought(""),
+                (Action("echo_tool", {"input": "x"}, provider_call_id="p"),),
+            ),
+        ),
+        (Observation("echo_tool", "4"), FinalAnswer("4")),
+    ],
+    ids=["tool_call_turn", "tool_result_turn"],
+)
+def test_a_native_turn_is_refused_in_an_example(steps) -> None:
+    b = PromptBuilder()
+    b.add_tool_registry(_echo_registry())
+    b.examples.append(Example("q", steps))
+    b.set_example_renderer(_minimal(MinimalNativePlanner))
+    with pytest.raises(ConfigurationError, match="native tool-call turn"):
+        b.build_system_prompt_string()
+
+
+def _stale(*steps) -> Example:
+    return Example("q", steps, name="stale")
+
+
+@pytest.mark.parametrize(
+    "entry, refusal",
+    [
+        (
+            _stale(_call("lookup")),
+            "step 1 of example 2 \\('stale'\\): it calls 'lookup', which the tool "
+            "catalog does not hold",
+        ),
+        (
+            _stale(ToolCallBatch(Thought("t"), (Action("echo_tool", {"text": "x"}),))),
+            "step 1 of example 2 \\('stale'\\): its input to 'echo_tool' is refused",
+        ),
+        (
+            _stale(Observation("removed_tool", "r"), FinalAnswer("a")),
+            "step 1 of example 2 \\('stale'\\): it answers 'removed_tool', which the "
+            "tool catalog does not hold",
+        ),
+        ("User: hi\nThought: greet", "example 2 is str, not an Example"),
+    ],
+    ids=[
+        "unregistered_tool",
+        "refused_input",
+        "unregistered_observation_tool",
+        "not_an_example",
+    ],
+)
+def test_an_example_its_tool_catalog_would_not_take_is_refused_at_render(
+    entry, refusal
+) -> None:
+    b = PromptBuilder()
+    b.add_tool_registry(_echo_registry())
+    b.examples.extend([_ADD, entry])
+    b.set_example_renderer(_minimal())
+    with pytest.raises(ConfigurationError, match=f"PromptBuilder: {refusal}"):
+        b.build_system_prompt_string()
+
+
+def test_the_example_renderer_must_be_a_planner() -> None:
+    with pytest.raises(ConfigurationError, match="AbstractPlanner"):
+        PromptBuilder().set_example_renderer(object())  # pyright: ignore[reportArgumentType]
+
+
+def test_a_clone_renders_through_the_same_planner() -> None:
+    class _Uncopyable(MinimalPlanner):
+        def __deepcopy__(self, memo):
+            raise AssertionError("a clone must not copy its renderer")
+
+    b = PromptBuilder()
+    b.add_tool_registry(_echo_registry())
+    b.examples.append(_ADD)
+    b.set_example_renderer(_minimal(_Uncopyable))
+    assert b.clone().build_system_prompt_string() == b.build_system_prompt_string()
 
 
 # The catalog entry carries the same example input the executor's refusal hint
@@ -719,7 +940,7 @@ def test_schema_example_for_the_read_file_schema_omits_the_open_limit() -> None:
     from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileInput
 
     example = json.loads(render_schema_example(ReadFileInput))
-    assert example == {"path": "[path]", "offset": 0}
+    assert example == {"path": "[path]", "start_line": 1}
     ReadFileInput.model_validate(example)
 
 
@@ -756,7 +977,7 @@ def test_an_alias_choices_field_is_rendered_by_its_one_choice() -> None:
 def test_a_nested_models_fields_are_rendered_by_their_wire_keys() -> None:
     from fairlib.core.prompts import render_schema_example, render_schema_fields
 
-    assert "object {file (string)}" in render_schema_fields(_WithNestedAlias)
+    assert "\n      file (string, required)" in render_schema_fields(_WithNestedAlias)
     example = json.loads(render_schema_example(_WithNestedAlias))
     assert example == {"target": {"file": "[file]"}}
     _WithNestedAlias.model_validate(example)
@@ -793,16 +1014,16 @@ Later = TypeAliasType("Later", Union[List["Later"], int])
 
 
 class _Recursive(BaseModel):
-    v: Nested  # type: ignore[valid-type]
-    w: Later  # type: ignore[valid-type]
+    v: Nested
+    w: Later
 
 
 def test_a_recursive_type_alias_renders_its_name_where_it_recurs() -> None:
     from fairlib.core.prompts import render_schema_hint
 
     assert render_schema_hint(_Recursive) == (
-        "    v (array of integer or Nested, required): no description\n"
-        "    w (array of Later or integer, required): no description\n"
+        "    v (array of integer or Nested, required)\n"
+        "    w (array of Later or integer, required)\n"
         '    Example input: {"v": [0], "w": [[]]}'
     )
 
@@ -810,17 +1031,20 @@ def test_a_recursive_type_alias_renders_its_name_where_it_recurs() -> None:
 # The catalog hint of every shipped tool input schema, captured before the
 # renderer read the input JSON Schema; the rendering must not drift.
 _SHIPPED_HINTS = {
-    ("fairlib.core.interfaces.tools", "StringInput"): (
-        "    input (string, required): no description\n"
-        '    Example input: {"input": "[input]"}'
+    ("fairlib.core.types", "StringInput"): (
+        '    input (string, required)\n    Example input: {"input": "[input]"}'
     ),
     ("fairlib.modules.action.tools.advanced_calculus_tool", "CalculusInput"): (
-        "    expression (string, required): A calculus command such as 'derivative(x**2, x)' or 'integral(x**2, x, 0, 1)'.\n"
-        '    Example input: {"expression": "[expression]"}'
+        "    operation (one of 'derivative', 'integral', required): What to compute.\n"
+        "    expression (string, required): The function in Python math syntax, e.g. 'x**2 + sin(x)'.\n"
+        "    variable (string, required): The variable to differentiate or integrate by, e.g. 'x'.\n"
+        "    lower (string, optional): Lower bound of a definite integral, e.g. '0'. Give lower and upper together; omit both for an indefinite integral or a derivative.\n"
+        "    upper (string, optional): Upper bound of a definite integral, e.g. 'pi' or 'oo'.\n"
+        '    Example input: {"operation": "derivative", "expression": "[expression]", "variable": "[variable]"}'
     ),
     ("fairlib.modules.action.tools.builtin_tools.edit_file", "EditFileInput"): (
         "    path (string, required): File path relative to the tool's root directory.\n"
-        "    old_string (string, required): The exact text to replace; must occur exactly once.\n"
+        "    old_string (string, required): The exact text to replace, copied from the file with its indentation; must occur exactly once.\n"
         "    new_string (string, required): The text to put in its place.\n"
         '    Example input: {"path": "[path]", "old_string": "[old_string]", "new_string": "[new_string]"}'
     ),
@@ -832,7 +1056,7 @@ _SHIPPED_HINTS = {
     ("fairlib.modules.action.tools.builtin_tools.grep_tool", "GrepInput"): (
         "    pattern (string, required): Regular expression to search for in file contents.\n"
         "    path (string, default ''): File or directory within the root to search; empty searches the whole root.\n"
-        "    glob (string, optional): Optional glob to restrict which files are searched, e.g. '*.py'.\n"
+        "    glob (string, optional): Optional glob to restrict which files are searched, matched at any depth below path, so '*.py' chooses every .py file, those directly in path included. One pattern per call; leave it out to search every file.\n"
         "    ignore_case (boolean, default false): Match case-insensitively when true.\n"
         "    max_matches (integer, default 200): Maximum number of matching lines to return.\n"
         '    Example input: {"pattern": "[pattern]", "path": "", "ignore_case": false, "max_matches": 200}'
@@ -843,11 +1067,19 @@ _SHIPPED_HINTS = {
     ),
     ("fairlib.modules.action.tools.builtin_tools.read_file", "ReadFileInput"): (
         "    path (string, required): File path relative to the tool's root directory.\n"
-        "    offset (integer, default 0): Zero-based line number to start reading from.\n"
+        "    start_line (integer, default 1): Number of the first line to read; the file's first line is 1.\n"
         "    limit (integer, optional): Maximum number of lines to return; omit to read to the byte cap.\n"
-        '    Example input: {"path": "[path]", "offset": 0}'
+        '    Example input: {"path": "[path]", "start_line": 1}'
     ),
-    ("fairlib.modules.action.tools.builtin_tools.safe_calculator", "CalculatorInput"): (
+    ("fairlib.modules.action.tools.builtin_tools.replace_file", "ReplaceFileInput"): (
+        "    path (string, required): File path relative to the tool's root directory.\n"
+        "    content (string, required): The file's whole new text.\n"
+        '    Example input: {"path": "[path]", "content": "[content]"}'
+    ),
+    (
+        "fairlib.modules.action.tools.builtin_tools.simple_calculator",
+        "CalculatorInput",
+    ): (
         "    expression (string, required): An arithmetic expression, e.g. '10 + 5 * (2 - 3)'.\n"
         '    Example input: {"expression": "[expression]"}'
     ),
@@ -856,35 +1088,34 @@ _SHIPPED_HINTS = {
         "    timeout (integer, optional): Seconds before the command and everything it started are ended; the partial output returns marked timed out. At least 1. Omit it to use the configured default.\n"
         '    Example input: {"command": "[command]"}'
     ),
-    ("fairlib.modules.action.tools.builtin_tools.weather", "WeatherInput"): (
-        "    query (string, required): A query naming a city, e.g. 'what is the weather in London?'.\n"
-        '    Example input: {"query": "[query]"}'
-    ),
     ("fairlib.modules.action.tools.builtin_tools.write_file", "WriteFileInput"): (
         "    path (string, required): File path relative to the tool's root directory.\n"
         "    content (string, required): The full text content to write to the new file.\n"
         '    Example input: {"path": "[path]", "content": "[content]"}'
     ),
     ("fairlib.modules.action.tools.code_execution_tool", "CodeExecutionInput"): (
-        "    student_code (string, required): The student's Python source under test.\n"
-        "    test_code (string, required): The pytest test module to run against the student code. It imports the code under test from the module student_code. Async tests are not supported.\n"
-        '    Example input: {"student_code": "[student_code]", "test_code": "[test_code]"}'
+        "    test_file (string, required): Path of the pytest test module, relative to the tool's root directory. It runs from a copy of the root, as python -m pytest <test_file> would, so it imports the code under test by its module name: from solution import add for solution.py. Async tests are not supported.\n"
+        '    Example input: {"test_file": "[test_file]"}'
     ),
     ("fairlib.modules.action.tools.grading_tool", "GradeCodeInput"): (
-        "    rubric (string, required): The grading rubric.\n"
-        "    test_results (string, required): The unit-test results for the submission.\n"
-        "    static_analysis (string, required): The static-analysis findings for the submission.\n"
-        "    logic_review (string, required): The logic and efficiency review of the submission.\n"
-        "    code (string, required): The full code submission to grade.\n"
-        '    Example input: {"rubric": "[rubric]", "test_results": "[test_results]", "static_analysis": "[static_analysis]", "logic_review": "[logic_review]", "code": "[code]"}'
+        "    rubric_file (string, required): Path of the file holding the grading rubric, relative to the tool's root directory.\n"
+        "    code_file (string, required): Path of the file holding the full code submission to grade, relative to the tool's root directory.\n"
+        "    test_results_file (string, required): Path of the file holding the unit-test results for the submission, relative to the tool's root directory.\n"
+        "    static_analysis_file (string, required): Path of the file holding the static-analysis findings for the submission, relative to the tool's root directory.\n"
+        "    logic_review_file (string, required): Path of the file holding the logic and efficiency review of the submission, relative to the tool's root directory.\n"
+        '    Example input: {"rubric_file": "[rubric_file]", "code_file": "[code_file]", "test_results_file": "[test_results_file]", "static_analysis_file": "[static_analysis_file]", "logic_review_file": "[logic_review_file]"}'
     ),
     ("fairlib.modules.action.tools.grading_tool", "GradeEssayInput"): (
-        "    rubric (string, required): The grading rubric.\n"
-        "    content_feedback (string, required): The content analysis of the essay.\n"
-        "    style_feedback (string, required): The writing-style analysis of the essay.\n"
-        "    fact_check_results (string, required): The fact-checking results for the essay.\n"
-        "    essay (string, required): The full essay to grade.\n"
-        '    Example input: {"rubric": "[rubric]", "content_feedback": "[content_feedback]", "style_feedback": "[style_feedback]", "fact_check_results": "[fact_check_results]", "essay": "[essay]"}'
+        "    rubric_file (string, required): Path of the file holding the grading rubric, relative to the tool's root directory.\n"
+        "    essay_file (string, required): Path of the file holding the full essay to grade, relative to the tool's root directory.\n"
+        "    content_feedback_file (string, required): Path of the file holding the content analysis of the essay, relative to the tool's root directory.\n"
+        "    style_feedback_file (string, required): Path of the file holding the writing-style analysis of the essay, relative to the tool's root directory.\n"
+        "    fact_check_results_file (string, required): Path of the file holding the fact-checking results for the essay, relative to the tool's root directory.\n"
+        '    Example input: {"rubric_file": "[rubric_file]", "essay_file": "[essay_file]", "content_feedback_file": "[content_feedback_file]", "style_feedback_file": "[style_feedback_file]", "fact_check_results_file": "[fact_check_results_file]"}'
+    ),
+    ("fairlib.modules.action.tools.run_python_tool", "RunPythonInput"): (
+        "    file (string, required): Path of the Python file to run, relative to the tool's root directory. It runs as a script from the root, so it can import the modules beside it and open the root's files by relative path.\n"
+        '    Example input: {"file": "[file]"}'
     ),
     ("fairlib.modules.action.tools.rag_tool", "RAGQueryInput"): (
         "    query (string, required): A natural language query or claim to look up in the knowledge base.\n"
@@ -907,78 +1138,62 @@ def test_every_shipped_input_schema_renders_its_captured_hint(module, name) -> N
     assert render_schema_hint(schema) == _SHIPPED_HINTS[(module, name)]
 
 
-def _observation_message(text: str) -> Message:
-    from fairlib.core.message import OBSERVATION_MARKER_KEY
+def test_only_a_described_field_carries_a_description() -> None:
+    from fairlib.core.prompts import render_schema_fields
 
-    return Message(
-        role="user",
-        content=f"Observation: {text}",
-        metadata={OBSERVATION_MARKER_KEY: True},
+    class _Mixed(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        a: str = Field(description="d")
+        b: str
+
+    assert render_schema_fields(_Mixed) == (
+        "    a (string, required): d\n    b (string, required)"
     )
+
+
+def _observation_message(text: str) -> Message:
+    return Message.user(f"Observation: {text}", provenance=Provenance.OBSERVATION)
 
 
 def test_build_message_list_joins_an_observation_with_the_input(
     builder: PromptBuilder,
 ) -> None:
     history = [
-        Message(role="user", content="What is 2 + 3?"),
-        Message(role="assistant", content="I will use the calculator."),
+        Message.user("What is 2 + 3?"),
+        Message.assistant("I will use the calculator."),
         _observation_message("5"),
     ]
     messages = builder.build_message_list(history, "Continue.")
     assert [m.role for m in messages] == ["system", "user", "assistant", "user"]
-    assert messages[-1].content == "Observation: 5\n\nContinue."
+    assert messages[-1].text == "Observation: 5\n\nContinue."
 
 
 def test_build_message_list_never_returns_adjacent_user_turns(
     builder: PromptBuilder,
 ) -> None:
     history = [
-        Message(role="user", content="q"),
-        Message(role="user", content="more of q"),
-        Message(role="assistant", content="a"),
+        Message.user("q"),
+        Message.user("more of q"),
+        Message.assistant("a"),
         _observation_message("1"),
         _observation_message("2"),
     ]
     messages = builder.build_message_list(history, "Continue.")
     roles = [m.role for m in messages]
     assert all(not (a == b == "user") for a, b in zip(roles, roles[1:]))
-    assert messages[-1].content == "Observation: 1\n\nObservation: 2\n\nContinue."
+    assert messages[-1].text == "Observation: 1\n\nObservation: 2\n\nContinue."
 
 
 def test_memory_history_is_not_changed_by_the_join(builder: PromptBuilder) -> None:
     history = [
-        Message(role="user", content="q"),
-        Message(role="assistant", content="a"),
+        Message.user("q"),
+        Message.assistant("a"),
         _observation_message("5"),
     ]
     snapshot = list(history)
     builder.build_message_list(history, "Continue.")
     assert history == snapshot
-    assert history[-1].metadata == {"fairlib.observation": True}
-
-
-def test_history_render_prints_a_marked_turn_without_the_request_label() -> None:
-    from fairlib.core.message import CORRECTION_MARKER_KEY
-
-    rendered = History(
-        [
-            Message(role="user", content="What is 2 + 3?"),
-            Message(role="assistant", content="Thought: add"),
-            _observation_message("5"),
-            Message(
-                role="user",
-                content="Your previous response was cut off.",
-                metadata={CORRECTION_MARKER_KEY: True},
-            ),
-        ]
-    ).render()
-    assert rendered.split("\n\n") == [
-        "User Request: What is 2 + 3?",
-        "Thought: add",
-        "Observation: 5",
-        "Your previous response was cut off.",
-    ]
+    assert history[-1].provenance is Provenance.OBSERVATION
 
 
 class _WritingTool(_EchoTool):
@@ -1009,7 +1224,10 @@ def test_add_tool_registry_renders_effect_lines_and_one_rule_only_with_show_sche
     assert lines[0] == rule
     assert catalog.count(rule) == 1
     assert "    Effect: read_only; may run at the same time as adjacent calls." in lines
-    assert "    Effect: mutating; runs alone." in lines
+    assert (
+        "    Effect: mutating; runs by itself, after the calls before it in the turn,"
+        " still in that turn." in lines
+    )
     assert catalog.count("Effect:") == 2
 
 
@@ -1018,7 +1236,7 @@ def test_the_time_line_switch_refuses_anything_but_a_bool_or_none(
     builder: PromptBuilder, value: object
 ) -> None:
     with pytest.raises(ConfigurationError, match=type(value).__name__):
-        builder.temporal_context = value  # type: ignore[assignment]
+        builder.temporal_context = value  # pyright: ignore[reportAttributeAccessIssue]
     assert builder.temporal_context is None
 
 

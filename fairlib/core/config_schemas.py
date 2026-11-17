@@ -1,24 +1,41 @@
+# fairlib/core/config_schemas.py
+import ipaddress
 import os
-from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
+from collections.abc import Mapping
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    List,
+    Literal,
+    LiteralString,
+    Optional,
+    Tuple,
+)
+from urllib.parse import urlparse
 
 from pydantic import (
     AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     StrictBool,
     StrictInt,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import (
     _COUNT_CEILING,
     _SECONDS_CEILING,
     exception_text,
     optional_float,
 )
+from fairlib.core.sandbox import task_bound_refusal
 
 """Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
@@ -40,7 +57,10 @@ class ModelSettings(BaseModel):
     """One named model entry in the models map."""
 
     provider: str
-    """The provider name, such as openai, anthropic, gemini, or ollama."""
+    """The provider name, such as openai, anthropic, gemini, or ollama.
+
+    Or one given in ModelManager's providers.
+    """
 
     model_name: str
     """The provider's model identifier."""
@@ -52,11 +72,15 @@ class ModelSettings(BaseModel):
     """Maximum tokens to generate. None means the adapter default applies."""
 
     kwargs: Dict[str, Any] = Field(default_factory=dict)
-    """Additional keyword arguments passed to the selected MAL adapter."""
+    """Keyword arguments for the adapter.
+
+    Except options, capture_rendered_prompt, timeout and max_retries, which its
+    ChatModel holds.
+    """
 
 
 class GrantsSettings(BaseModel):
-    """The capability bag BasicSecurityManager.from_settings attaches: what it grants, default-deny.
+    """The capability bag SecurityManager.from_settings attaches: what it grants, default-deny.
 
     Each list holds grants as CapabilityBag.from_grants reads them. A path
     prefix is absolute after a leading ~ is expanded against the loading
@@ -121,7 +145,6 @@ class GrantsSettings(BaseModel):
     def _host_grant(cls, values: List[str]) -> List[str]:
         """Refuse a host the capability bag's own parser cannot read."""
         from fairlib.core.capability_bag import CapabilityBag
-        from fairlib.core.errors import ConfigurationError
 
         for value in values:
             try:
@@ -136,15 +159,9 @@ class GrantsSettings(BaseModel):
 
 
 class SecuritySettings(BaseModel):
-    """Security feature switches."""
+    """The network egress allowlist and the capability grants."""
 
     model_config = ConfigDict(extra="forbid")
-
-    enable_input_validation: bool = True
-    """If True, user prompts are scanned for malicious patterns."""
-
-    max_input_length: int = Field(default=10000, le=_COUNT_CEILING)
-    """Maximum allowed length for user inputs."""
 
     allowed_egress: Optional[
         List[Tuple[str, Annotated[int, Field(ge=0, le=65535)]]]
@@ -152,7 +169,7 @@ class SecuritySettings(BaseModel):
     """Allowlist of (host, port) pairs, ports 0..65535; when set, other egress is refused."""
 
     grants: Optional[GrantsSettings] = None
-    """The capability bag BasicSecurityManager.from_settings attaches; None enforces no grants."""
+    """The capability bag SecurityManager.from_settings attaches; None enforces no grants."""
 
 
 # RAG system configuration
@@ -161,11 +178,8 @@ class SecuritySettings(BaseModel):
 class RAGPathSettings(BaseModel):
     """Schema for RAG system paths."""
 
-    files_directory: str = "/app/docs"
-    """Directory for storing uploaded documents"""
-
-    vector_store_dir: str = "/app/vector_store"
-    """Directory for vector store files (e.g., FAISS)"""
+    files_directory: str = "./uploads"
+    """Folder DocumentProcessor saves uploads into and its folder readers default to."""
 
 
 class DocumentProcessingSettings(BaseModel):
@@ -188,92 +202,30 @@ class DocumentProcessingSettings(BaseModel):
     """Maximum characters per chunk when splitting documents"""
 
     enable_ocr: bool = False
-    """Enable OCR for image-based PDFs; needs the documents extra plus poppler and tesseract."""
+    """Enable OCR; needs the documents extra plus poppler and tesseract.
+
+    On, OCR reads PDF pages with no text layer and the raster images embedded
+    in DOCX and PPTX files, and raster image files (PNG, JPEG, GIF, BMP,
+    TIFF, WebP) are documents whose text OCR reads, every frame of a
+    multi-page image included; off, an image file is not a document.
+    """
 
     ocr_dpi: int = Field(default=200, ge=72, le=600)
     """DPI setting for OCR processing"""
 
 
-class EmbeddingSettings(BaseModel):
-    """Schema for embedding model configuration."""
-
-    embedding_model: str = "sentence-transformers/multi-qa-mpnet-base-dot-v1"
-    """Model for generating document embeddings"""
-
-    cross_encoder_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    """Model for re-ranking retrieved documents"""
-
-    batch_size: int = Field(default=64, ge=1, le=_COUNT_CEILING)
-    """Batch size for embedding generation"""
-
-
-class RetrievalSettings(BaseModel):
-    """Schema for retrieval configuration."""
-
-    default_top_k: int = Field(default=15, ge=1, le=_COUNT_CEILING)
-    """Default number of documents to retrieve"""
-
-    pool_multiplier: int = Field(default=3, ge=1, le=_COUNT_CEILING)
-    """Multiplier for initial retrieval pool size"""
-
-    max_initial_retrieval_docs: int = Field(default=75, ge=1, le=_COUNT_CEILING)
-    """Maximum documents in initial retrieval"""
-
-    rerank_enabled: bool = True
-    """Enable cross-encoder reranking"""
-
-
-class VectorStoreSettings(BaseModel):
-    """Schema for vector store configuration."""
-
-    backend: str = Field(default="faiss", pattern="^(faiss|chroma|qdrant|pinecone)$")
-    """Vector store backend to use"""
-
-    use_gpu: bool = True
-    """Attempt to use GPU acceleration if available"""
-
-    index_type: str = "IVF"
-    """FAISS index type (for FAISS backend)"""
-
-
 class RAGSystemSettings(BaseModel):
-    """Schema for the complete RAG system, usable by any retrieval pipeline."""
+    """The upload folder and document-processing settings DocumentProcessor reads."""
+
+    model_config = ConfigDict(extra="forbid")
 
     paths: RAGPathSettings = Field(default_factory=RAGPathSettings)
-    """File and storage paths"""
+    """The folder DocumentProcessor saves uploads into and reads by default."""
 
     document_processing: DocumentProcessingSettings = Field(
         default_factory=DocumentProcessingSettings
     )
     """Document processing settings"""
-
-    embeddings: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
-    """Embedding model configuration"""
-
-    retrieval: RetrievalSettings = Field(default_factory=RetrievalSettings)
-    """Retrieval parameters"""
-
-    vector_store: VectorStoreSettings = Field(default_factory=VectorStoreSettings)
-    """Vector store configuration"""
-
-
-# Cache configuration
-
-
-class CacheSettings(BaseModel):
-    """Schema for system-wide cache configuration."""
-
-    query_cache_enabled: bool = True
-    """Enable query result caching"""
-
-    max_cache_size: int = Field(default=1000, ge=1, le=_COUNT_CEILING)
-    """Maximum number of cached items"""
-
-    cache_ttl: int = Field(default=3600, ge=0, le=_COUNT_CEILING)
-    """Cache time-to-live in seconds (0 = no expiry)"""
-
-    redis_url: Optional[str] = None
-    """Redis URL for distributed caching (optional)"""
 
 
 # LLM configuration
@@ -282,24 +234,39 @@ class CacheSettings(BaseModel):
 class LLMSettings(BaseModel):
     """Schema for LLM-specific settings."""
 
-    max_retries: int = Field(default=3, ge=0, le=_COUNT_CEILING)
-    """Maximum retry attempts for LLM calls"""
+    model_config = ConfigDict(extra="forbid")
 
     timeout: int = Field(default=120, ge=10, le=_COUNT_CEILING)
     """Timeout in seconds for LLM calls"""
+
+    max_retries: int = Field(default=0, ge=0, le=_COUNT_CEILING)
+    """How many times one model call is resent after a retryable failure; 0 disables."""
+
+    retry_backoff_seconds: float = Field(default=0.5, gt=0)
+    """The first wait before a resend, doubling each time; a failure's retry_after beats it."""
 
 
 # MCP configuration
 
 
 class MCPServerConfig(BaseModel):
-    """One MCP server connection, over stdio (subprocess) or SSE (HTTP)."""
+    """One MCP server connection: a stdio subprocess, or an HTTP server over
+    the SSE or the Streamable HTTP transport.
+
+    The fields are held to the transport when the config is built: a stdio
+    config names a command and no HTTP field; an HTTP config names an http or
+    https URL with a host and no stdio field. A credential travels only as
+    auth_token, so an Authorization header is refused, as is a header name or
+    value holding a line break. A token is sent over plain http only to a
+    loopback host (localhost, 127.0.0.0/8, ::1).
+    """
 
     name: str
     """Unique identifier for this MCP server."""
 
-    transport: Literal["stdio", "sse"] = "stdio"
-    """Transport type: stdio for a subprocess, sse for HTTP SSE."""
+    transport: Literal["stdio", "sse", "streamable_http"] = "stdio"
+    """Transport type: stdio for a subprocess, sse for an HTTP server over the
+    SSE transport, streamable_http for one over the Streamable HTTP transport."""
 
     # stdio transport
     command: Optional[str] = None
@@ -311,16 +278,22 @@ class MCPServerConfig(BaseModel):
     env: Optional[Dict[str, str]] = None
     """Environment variables to pass to the subprocess."""
 
-    # SSE transport
+    # HTTP transports (sse, streamable_http)
     url: Optional[str] = None
-    """URL for SSE transport."""
+    """The server's endpoint URL, http or https, for the sse and streamable_http transports."""
+
+    headers: Optional[Dict[str, str]] = None
+    """Extra request headers both HTTP transports send on every request. Never
+    a credential: Authorization is refused, since a credential is auth_token."""
+
+    auth_token: Optional[SecretStr] = None
+    """A bearer token both HTTP transports send as Authorization: Bearer on
+    every request. A SecretStr: repr, str and a JSON dump of the config show
+    a mask, never the token."""
 
     # Common options
     timeout: int = Field(default=30, ge=1, le=_COUNT_CEILING)
     """Timeout in seconds for MCP operations."""
-
-    enabled: bool = True
-    """Whether this server is enabled."""
 
     max_tool_description_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of this server's tool descriptions kept in the catalog. 0 = unlimited."""
@@ -332,21 +305,166 @@ class MCPServerConfig(BaseModel):
     max_tools_per_server: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Tools registered from this server; the overflow is dropped with a warning. 0 = unlimited."""
 
+    output_media: frozenset[str] = frozenset()
+    """The media types, such as image/png, of this server's image and audio
+    results that reach the model as media; each needs a model whose
+    input_media names it. Any other non-text block reaches it as a line naming
+    its type and size. Empty, the default, declares none."""
 
-class MCPSettings(BaseModel):
-    """Model Context Protocol configuration: external tool servers and the tool prefix."""
+    @model_validator(mode="after")
+    def _fields_fit_the_transport(self) -> "MCPServerConfig":
+        """Refuse a config whose fields do not fit its transport when it is built.
 
-    enabled: bool = False
-    """Master switch for MCP support."""
+        A missing command or URL, a field of the other transport, a URL
+        without an http or https scheme or without a host, an Authorization
+        header, a header holding a line break, and a token over plain http
+        to a host that is not loopback are each refused here, so a bad
+        pairing never reaches connect. The refusal is a ConfigurationError
+        naming the server and the rule, never a header value or the token:
+        a FairlibError leaves pydantic unwrapped, with no copy of the input.
+        """
+        if self.transport == "stdio":
+            if not self.command:
+                raise self._refusal(
+                    self.name,
+                    "command_required",
+                    "the stdio transport names the command that launches the server",
+                )
+            for field in ("url", "headers", "auth_token"):
+                if getattr(self, field) is not None:
+                    raise self._refusal(
+                        self.name,
+                        "http_field_on_stdio",
+                        f"'{field}' belongs to the sse and streamable_http "
+                        "transports; a stdio config holds command, args and env",
+                    )
+            return self
+        for field in ("command", "args", "env"):
+            if getattr(self, field) is not None:
+                raise self._refusal(
+                    self.name,
+                    "stdio_field_on_http",
+                    f"'{field}' belongs to the stdio transport; the "
+                    f"{self.transport} transport holds url, headers and auth_token",
+                )
+        if not self.url:
+            raise self._refusal(
+                self.name,
+                "url_required",
+                f"the {self.transport} transport names the server's URL",
+            )
+        parsed = urlparse(self.url)
+        if parsed.scheme not in ("http", "https"):
+            raise self._refusal(
+                self.name, "url_scheme", "the url's scheme is http or https"
+            )
+        if not parsed.hostname:
+            raise self._refusal(self.name, "url_host", "the server URL names a host")
+        for header, value in (self.headers or {}).items():
+            if header.lower() == "authorization":
+                raise self._refusal(
+                    self.name,
+                    "authorization_header",
+                    "a credential is 'auth_token', which is sent as the "
+                    "Authorization header; 'headers' cannot hold one",
+                )
+            if "\r" in header or "\n" in header or "\r" in value or "\n" in value:
+                raise self._refusal(
+                    self.name,
+                    "header_line_break",
+                    "a header name or value holds a line break",
+                )
+        if (
+            self.auth_token is not None
+            and parsed.scheme == "http"
+            and not _is_loopback_host(parsed.hostname)
+        ):
+            raise self._refusal(
+                self.name,
+                "token_over_plain_http",
+                "a bearer token travels over plain http only to a loopback host "
+                "(localhost, 127.0.0.0/8, ::1)",
+            )
+        return self
 
-    servers: List[MCPServerConfig] = Field(default_factory=list)
-    """MCP servers to connect to."""
+    @model_validator(mode="before")
+    @classmethod
+    def _every_key_is_a_field(cls, data: Any) -> Any:
+        """Refuse an input holding a key the config does not declare.
 
-    tool_prefix: str = "mcp"
-    """Prefix for MCP tool names, to avoid collisions with local tools."""
+        A misspelt field is never dropped in silence, so a token under a
+        wrong name never leaves the config connecting without it. The
+        refusal names the unknown keys and no value; an input that is not a
+        mapping is refused without rendering it.
+        """
+        if not isinstance(data, Mapping):
+            raise cls._refusal(
+                None,
+                "not_a_mapping",
+                "an MCP server config is built from a mapping of field to value",
+            )
+        unknown = sorted(str(key) for key in data if key not in cls.model_fields)
+        if unknown:
+            named = ", ".join(f"'{key}'" for key in unknown)
+            raise cls._refusal(
+                data.get("name"),
+                "unknown_field",
+                f"{named}: not a field of an MCP server config; the fields are "
+                + ", ".join(cls.model_fields),
+            )
+        return data
 
-    auto_discover: bool = True
-    """Discover tools from connected servers at startup."""
+    @field_validator("auth_token", mode="before")
+    @classmethod
+    def _auth_token_is_a_str(cls, value: Any, info: ValidationInfo) -> Any:
+        """Refuse a token that is not a str or a SecretStr, naming the field
+        and no value, so a config rebuilt from another's dump keeps its token."""
+        if value is None or isinstance(value, (str, SecretStr)):
+            return value
+        raise cls._refusal(
+            info.data.get("name"),
+            "auth_token_type",
+            "'auth_token' is a str or a SecretStr",
+        )
+
+    @field_validator("headers", mode="before")
+    @classmethod
+    def _headers_map_str_to_str(cls, value: Any, info: ValidationInfo) -> Any:
+        """Refuse headers that are not a mapping of str to str, naming the
+        field and no key or value."""
+        if value is None or (
+            isinstance(value, Mapping)
+            and all(
+                isinstance(header, str) and isinstance(content, str)
+                for header, content in value.items()
+            )
+        ):
+            return value
+        raise cls._refusal(
+            info.data.get("name"),
+            "headers_type",
+            "'headers' is a mapping of header name to value, each a str",
+        )
+
+    @staticmethod
+    def _refusal(name: object, rule: str, text: str) -> ConfigurationError:
+        """The construction refusal for one rule, naming the server and the rule.
+
+        The server name is rendered only when it is a str, so the text holds
+        nothing else of the input.
+        """
+        server = f"MCP server '{name}'" if isinstance(name, str) else "MCP server"
+        return ConfigurationError(f"{server} ({rule}): {text}")
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    """True for localhost and a loopback IP address (127.0.0.0/8, ::1)."""
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
 
 
 # Main application settings
@@ -374,18 +492,27 @@ class ToolDispatchSettings(BaseModel):
 
 
 class LoopGuardSettings(BaseModel):
-    """SimpleAgent's loop guards: the trip thresholds and whether a trip stops the run."""
+    """SimpleAgent's loop guard on repeated calls: the trip threshold and whether a trip stops the run."""
 
     model_config = ConfigDict(extra="forbid")
 
-    repeat_signature_threshold: StrictInt = Field(default=3, ge=0, le=_COUNT_CEILING)
-    """Consecutive turns with the same tool-call signature before the guard trips; 0 disables."""
-
-    consecutive_error_threshold: StrictInt = Field(default=3, ge=0, le=_COUNT_CEILING)
-    """Consecutive turns with a failed or rejected call before the guard trips; 0 disables."""
+    repeated_call_threshold: StrictInt = Field(default=2, ge=0, le=_COUNT_CEILING)
+    """Times one call is made in a run, the same tool, input and result, before the guard trips, then at every later repeat; 0 disables its event and its note, otherwise at least 2, since one call is not a repeat."""
 
     stop_on_trip: StrictBool = False
-    """If True, a trip raises LoopGuardStoppedError after LoopGuardTrippedEvent; off, the guard only signals."""
+    """If True, the first trip raises LoopGuardStoppedError after its LoopGuardTrippedEvent and commits no note; off, every trip signals and commits a note to the model's context."""
+
+    @field_validator("repeated_call_threshold")
+    @classmethod
+    def _a_repeat_is_a_second_call(cls, value: int) -> int:
+        """Refuse a threshold of 1, which would trip on the first call of every tool."""
+        if value == 1:
+            raise PydanticCustomError(
+                "repeat_threshold_too_small",
+                "repeated_call_threshold must be 0 (off) or at least 2: one "
+                "call is not a repeat",
+            )
+        return value
 
 
 class AgentSettings(BaseModel):
@@ -397,7 +524,7 @@ class AgentSettings(BaseModel):
     """Planner parse attempts per step before PlannerParseError propagates, counting the first."""
 
     loop_guard: LoopGuardSettings = Field(default_factory=LoopGuardSettings)
-    """The loop guards' thresholds and stop switch."""
+    """The loop guard's threshold and stop switch."""
 
 
 class BreakerSettings(BaseModel):
@@ -419,9 +546,9 @@ class BreakerSettings(BaseModel):
 class PlannerSettings(BaseModel):
     """How the ReAct planner asks its model for the next action.
 
-    The switch is read on every planner call, so a settings change reaches
-    a planner already built; a planner keyword given at construction beats
-    the setting.
+    A planner reads the switch once, when it is built, so a settings change
+    reaches the planners built after it; a planner keyword given at
+    construction beats the setting.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -507,7 +634,7 @@ class LoggingLimits(BaseModel):
 
 
 class MemoryLimits(BaseModel):
-    """Caps on text that compaction writes back into memory. 0 = unlimited or off."""
+    """Caps on text compaction writes into the session log. 0 = unlimited or off."""
 
     max_summary_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a model-written summary reinjected after compaction."""
@@ -515,8 +642,8 @@ class MemoryLimits(BaseModel):
     observation_snip_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Head plus tail characters kept when a long observation is snipped; 0 never snips."""
 
-    max_artifact_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Characters of a re-grounded artifact body."""
+    max_file_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
+    """Characters of one file's body a FileContextProvider adds to a request."""
 
 
 class MCPLimits(BaseModel):
@@ -553,18 +680,19 @@ class FileLimits(BaseModel):
     """Caps on the built-in file tools. 0 = unlimited."""
 
     max_read_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Bytes a file read tool returns."""
+    """Bytes a file read tool returns, and of each file a grading tool reads
+    into its prompt; a grading tool refuses a larger file rather than cut it."""
 
     max_write_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Bytes a file write tool accepts."""
 
 
 class ShellLimits(BaseModel):
-    """Timeouts for the built-in shell tool, which runs in an isolated child.
+    """Timeouts for the built-in shell tool, whose commands run at the isolated level.
 
-    The timeout is enforced inside that child: at the timeout the command
-    and everything it started are ended and the partial output returns
-    marked timed out. 0 = no timeout.
+    The timeout is the command's wall: at the timeout the command and
+    everything it started are ended and the partial output returns marked
+    timed out. 0 = no timeout.
     """
 
     default_timeout_seconds: int = Field(default=0, ge=0, le=_SECONDS_CEILING)
@@ -587,12 +715,11 @@ class ShellLimits(BaseModel):
 
 
 def _task_bound(value: int) -> int:
-    """Refuse a task bound of 1: a child's leader and its watchdog thread are two."""
-    if value == 1:
+    """Refuse a task bound no child can start under."""
+    refusal = task_bound_refusal(value)
+    if refusal is not None:
         raise PydanticCustomError(
-            "task_bound_too_small",
-            "max_tasks must be 0 (unlimited) or at least 2: the child's leader "
-            "and its watchdog thread are two tasks",
+            "task_bound_too_small", "{reason}", {"reason": refusal}
         )
     return value
 
@@ -600,9 +727,11 @@ def _task_bound(value: int) -> int:
 class ComputeToolLimits(BaseModel):
     """The bounds of one tool named under limits.compute.tools.
 
-    Naming a tool here runs it in the bounded child whether or not the tool
-    declares an isolation level. Each field is that tool's own bound, held
-    beneath the global ceiling; 0 inherits the global value.
+    Naming a tool here runs it in the bounded child, unless the tool declares
+    exec_isolation and no isolation: such a tool stays in-process and the
+    entry bounds each run it starts through its workspace. Each field is that
+    tool's own bound, held beneath the global ceiling; 0 inherits the global
+    value.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -678,7 +807,8 @@ class ComputeLimits(BaseModel):
     unlimited. A user systemd scope enforces it, so a run with it set is
     refused where no user systemd session with the pids controller is
     available. A fork or a thread past it fails inside the child. The
-    child's leader and its watchdog thread are two tasks, so 1 is refused."""
+    child's leader, its watcher and the fork that starts the watcher are three
+    tasks at once, so 1 and 2 are refused."""
 
     @field_validator("max_tasks")
     @classmethod
@@ -700,9 +830,10 @@ class ComputeLimits(BaseModel):
     the 0 = unlimited rule and has no per-call override."""
 
     tools: Dict[str, ComputeToolLimits] = Field(default_factory=dict)
-    """Tools that run bounded by name, each with its own bounds beneath the
-    ceiling above. A tool that declares IsolationLevel.BOUNDED needs no
-    entry; an entry bounds a tool that declares nothing."""
+    """Per-tool bounds by name, each beneath the ceiling above. A tool that
+    declares IsolationLevel.BOUNDED needs no entry; an entry runs a tool that
+    declares nothing in the bounded child, and bounds each run a tool
+    declaring exec_isolation starts through its workspace."""
 
 
 class EventLimits(BaseModel):
@@ -743,6 +874,9 @@ class OrchestrationSettings(BaseModel):
     claim_lease_seconds: float = Field(default=300.0, gt=0)
     """Seconds a claim stays live without renew(); must be > 0."""
 
+    poll_seconds: float = Field(default=1.0, gt=0)
+    """Seconds JobRunner.run waits before it looks again when no job is pending; must be > 0."""
+
     max_attempts: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Claim generations before dead-letter; 0 means unlimited."""
 
@@ -757,9 +891,9 @@ class PersistenceLimits(BaseModel):
     """Caps on the persisted files fairlib reads back. 0 = unlimited."""
 
     max_document_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Bytes a persisted JSON file may hold when it is read: a session,
-    checkpoint, day ledger and its deferred side files, work-queue job,
-    claim marker, or FAISS mapping. A longer file is refused with
+    """Bytes a persisted JSON file may hold when it is read: a session, day
+    ledger and its deferred side files, a FileJobStore job, or a FAISS
+    mapping. A longer file is refused with
     ConfigurationError naming it, after at most one byte past the cap is
     read. 0 = unlimited."""
 
@@ -835,20 +969,14 @@ class AppSettings(BaseModel):
     rag_system: Optional[RAGSystemSettings] = Field(default_factory=RAGSystemSettings)
     """RAG system configuration."""
 
-    cache: CacheSettings = Field(default_factory=CacheSettings)
-    """System-wide cache configuration."""
-
     llm: LLMSettings = Field(default_factory=LLMSettings)
     """LLM-specific settings."""
-
-    mcp: MCPSettings = Field(default_factory=MCPSettings)
-    """MCP (Model Context Protocol) configuration for external tool servers."""
 
     tool_dispatch: ToolDispatchSettings = Field(default_factory=ToolDispatchSettings)
     """How a turn's batch of tool calls is scheduled (parallelism for read-only calls)."""
 
     agent: AgentSettings = Field(default_factory=AgentSettings)
-    """SimpleAgent's parse attempts and loop guards."""
+    """SimpleAgent's parse attempts and loop guard."""
 
     breaker: BreakerSettings = Field(default_factory=BreakerSettings)
     """Per-provider MAL circuit breaker thresholds, for calls under the resilience guard."""
@@ -873,28 +1001,48 @@ class AppSettings(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _drop_or_refuse_the_retired_sanitizer(cls, data: Any) -> Any:
-        """Drop a sanitizer section that turns nothing on; refuse one that enables it.
+    def _drop_or_refuse_the_retired_sections(cls, data: Any) -> Any:
+        """Drop a retired section that turns nothing on; refuse one that enables it.
 
-        The degenerate-output recovery the section switched on is removed. A
-        file recording sanitizer.enabled false (or no value) still loads, the
+        The sanitizer section switched on the degenerate-output recovery,
+        which is removed. The mcp section listed MCP servers to connect from
+        settings; MCP servers are configured in code. A file recording
+        enabled false (or no value) in either section still loads, the
         section dropped; one recording any other value is refused naming the
         key. A limits.planner.max_event_text_chars cap bounded only the
         removed recovery events' text and is ignored like any key the planner
         limits do not declare.
         """
-        if not isinstance(data, dict) or "sanitizer" not in data:
+        if not isinstance(data, dict):
             return data
-        section = data["sanitizer"]
-        enabled = section.get("enabled") if isinstance(section, dict) else section
-        if enabled is not None and enabled is not False:
-            raise PydanticCustomError(
+        retired: Tuple[Tuple[str, LiteralString, str], ...] = (
+            (
+                "sanitizer",
                 "sanitizer_removed",
-                "'sanitizer.enabled' turns on the degenerate-output recovery, "
-                "which fairlib does not have; remove the sanitizer section.",
-                {},
-            )
-        return {key: value for key, value in data.items() if key != "sanitizer"}
+                "turns on the degenerate-output recovery, which fairlib does not have",
+            ),
+            (
+                "mcp",
+                "mcp_removed",
+                "connects the MCP servers the section lists, which fairlib "
+                "does not read from settings; pass each MCPServerConfig to "
+                "MCPToolSource and add the source to the ToolRegistry with "
+                "add_source",
+            ),
+        )
+        for key, error_type, effect in retired:
+            if key not in data:
+                continue
+            section = data[key]
+            enabled = section.get("enabled") if isinstance(section, dict) else section
+            if enabled is not None and enabled is not False:
+                raise PydanticCustomError(
+                    error_type,
+                    "'{key}.enabled' {effect}; remove the {key} section.",
+                    {"key": key, "effect": effect},
+                )
+        retired_keys = {key for key, _, _ in retired}
+        return {key: value for key, value in data.items() if key not in retired_keys}
 
     @model_validator(mode="after")
     def _batch_count_within_the_agent_ceiling(self) -> "AppSettings":

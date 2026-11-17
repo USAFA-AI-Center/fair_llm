@@ -1,3 +1,4 @@
+# fairlib/core/generation_options.py
 """The provider-neutral generation options an agent run may carry.
 
 A run's generation options travel from SimpleAgent.arun through the planner
@@ -23,7 +24,7 @@ import heapq
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
-from typing import Any, Dict, Iterator, Mapping, Optional, Sequence
+from typing import Any, Dict, Generator, Mapping, Optional, Sequence
 
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import (
@@ -36,6 +37,7 @@ from fairlib.core.limits import (
 
 __all__ = [
     "CALL_ONLY_OPTION_NAMES",
+    "CALL_OPTION_NAMES",
     "GENERATION_OPTION_NAMES",
     "canonical_option_names",
     "checked_generation_options",
@@ -62,6 +64,10 @@ GENERATION_OPTION_NAMES: frozenset[str] = frozenset(
 # object) the reply is constrained to; a planner sets it for the call it
 # makes, and nothing else may apply it to a model's every call.
 CALL_ONLY_OPTION_NAMES: frozenset[str] = frozenset({"response_schema"})
+
+# The neutral names a model may declare and a call may carry: the run's
+# generation options and the call-only ones.
+CALL_OPTION_NAMES: frozenset[str] = GENERATION_OPTION_NAMES | CALL_ONLY_OPTION_NAMES
 
 _OPTION_LABEL_CAP = 80
 _OPTION_LIST_CAP = 5
@@ -168,7 +174,7 @@ _RUN_OPTIONS: ContextVar[Mapping[str, Any]] = ContextVar(
 def current_generation_options() -> Mapping[str, Any]:
     """The generation options of the run in progress, read-only; empty outside a run.
 
-    AbstractChatModel applies them under each call's own keyword arguments,
+    ChatModel applies them under each call's own keyword arguments,
     so every model call a run causes carries them without its caller
     reading anything.
     """
@@ -178,7 +184,7 @@ def current_generation_options() -> Mapping[str, Any]:
 @contextmanager
 def generation_options_scope(
     options: Optional[Mapping[str, Any]],
-) -> Iterator[Mapping[str, Any]]:
+) -> Generator[Mapping[str, Any], None, None]:
     """Make options the current run's generation options for the block.
 
     None keeps the enclosing scope's options, so an agent run inside another

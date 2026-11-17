@@ -1,3 +1,4 @@
+# tests/modules/security/test_confinement.py
 """Tests for the pure construction half of the child's confinement.
 
 Nothing here applies a filter or a ruleset to any process. The seccomp
@@ -18,11 +19,13 @@ import os
 import struct
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from fairlib.core import sandbox_worker
 from fairlib.modules.security import confinement
 from fairlib.modules.security.confinement import (
     AUDIT_ARCH_AARCH64,
@@ -37,12 +40,39 @@ from fairlib.modules.security.confinement import (
     RuleSet,
     SignalScope,
     assess_support,
-    build_rule_set,
     build_seccomp_program,
     landlock_masks,
     probe_support,
 )
 from tests.modules.conftest import host_loader
+from tests.test_no_inprocess_exec import _imported_roots
+
+_REFUSE = sandbox_worker.rule_refusal
+build_rule_set = partial(
+    confinement.build_rule_set, walk=sandbox_worker.link_walk, refuse=_REFUSE
+)
+library_paths = partial(confinement.library_paths, refuse=_REFUSE)
+library_roots = partial(confinement.library_roots, refuse=_REFUSE)
+loader_directories = partial(confinement.loader_directories, refuse=_REFUSE)
+interpreter_loader_refusal = partial(
+    confinement.interpreter_loader_refusal, refuse=_REFUSE
+)
+
+
+def _read_root_refusal(path: str, layout: InterpreterLayout) -> Any:
+    """The answer the loader's directory gets: the worker's check of a read root."""
+    return _REFUSE(
+        os.path.realpath(path),
+        directory=True,
+        writes=False,
+        base_prefix=os.path.realpath(layout.base_prefix),
+        package=confinement.FAIRLIB_ROOT,
+    )
+
+
+def _no_read_root_may_be(path: str, **facts: Any) -> str:
+    return f"The read root {path} is never granted."
+
 
 MODULE_PATH = Path(confinement.__file__).resolve()
 FAIRLIB_ROOT = MODULE_PATH.parents[2]
@@ -746,9 +776,9 @@ class TestSyscallTables:
 
     def test_tables_are_read_only(self) -> None:
         with pytest.raises(TypeError):
-            X86.numbers["socket"] = 1  # type: ignore[index]
+            X86.numbers["socket"] = 1  # pyright: ignore[reportIndexIssue]
         with pytest.raises(dataclasses.FrozenInstanceError):
-            X86.verified = False  # type: ignore[misc]
+            X86.verified = False  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestSeccompProgram:
@@ -917,11 +947,56 @@ class TestSeccompProgram:
         assert verdict("setrlimit", RLIMIT_CORE, pointer, program=program) == EPERM
         assert verdict("setrlimit", RLIMIT_NOFILE, pointer, program=program) == ALLOW
 
-    def test_the_child_cannot_become_dumpable_again(self) -> None:
-        assert verdict("prctl", PR_SET_DUMPABLE, 1) == EPERM
-        assert verdict("prctl", PR_SET_DUMPABLE, 0) == EPERM
-        assert verdict("prctl", PR_GET_DUMPABLE) == ALLOW
-        assert verdict("prctl", PR_GET_SECCOMP) == ALLOW
+    @pytest.mark.parametrize(
+        "program", [SCOPED, UNSCOPED], ids=["signal scope", "no signal scope"]
+    )
+    def test_the_child_can_clear_its_dumpable_flag_and_never_set_it(
+        self, program: bytes
+    ) -> None:
+        assert verdict("prctl", PR_SET_DUMPABLE, 0, program=program) == ALLOW
+        for value in (1, 2, 1 << 32, (1 << 32) | 1, 1 << 63):
+            assert verdict("prctl", PR_SET_DUMPABLE, value, program=program) == EPERM
+        assert verdict("prctl", PR_GET_DUMPABLE, program=program) == ALLOW
+        assert verdict("prctl", PR_GET_SECCOMP, program=program) == ALLOW
+
+    def test_the_option_high_word_is_ignored_as_the_kernel_ignores_it(self) -> None:
+        high = (1 << 32) | PR_SET_DUMPABLE
+        assert verdict("prctl", high, 1) == EPERM
+        assert verdict("prctl", high, 0) == ALLOW
+
+    def test_the_prctl_rule_after_the_dumpable_check_reaches_the_next_rule(
+        self,
+    ) -> None:
+        assert verdict("prctl", 38, 1) == ALLOW
+        assert verdict("socket", 2, 1, 0) == EPERM
+
+    def test_the_arm_filter_judges_the_flag_the_same_way(self) -> None:
+        def arm(*args: int) -> int:
+            return run_bpf(
+                ARM_SCOPED,
+                seccomp_data(ARM.numbers["prctl"], AUDIT_ARCH_AARCH64, *args),
+            )
+
+        assert arm(PR_SET_DUMPABLE, 0) == ALLOW
+        for value in (1, 2, 1 << 32, (1 << 32) | 1):
+            assert arm(PR_SET_DUMPABLE, value) == EPERM
+        assert arm(PR_GET_DUMPABLE) == ALLOW
+
+    @pytest.mark.parametrize("table", [X86, ARM], ids=["x86_64", "aarch64"])
+    @pytest.mark.parametrize(
+        "scope", [None, SignalScope(pid=PID, pgid=PGID)], ids=["unscoped", "scoped"]
+    )
+    def test_the_nine_instruction_block_is_in_each_tables_filter(
+        self, table, scope
+    ) -> None:
+        block = confinement._prctl_block()
+        assert len(block) == 9
+        packed = bytes(
+            (confinement._Instruction * len(block))(
+                *(confinement._Instruction(*op) for op in block)
+            )
+        )
+        assert packed in build_seccomp_program(table, scope, PID)
 
     def test_aarch64_program_scopes_process_calls_too(self) -> None:
         def arm(name: str, *args: int) -> int:
@@ -1133,7 +1208,7 @@ def _layout(prefix: str, **overrides: object) -> InterpreterLayout:
         "sys_path": (),
     }
     values.update(overrides)
-    return InterpreterLayout(**values)  # type: ignore[arg-type]
+    return InterpreterLayout(**values)  # pyright: ignore[reportArgumentType]
 
 
 def _inside(path: str, root: str) -> bool:
@@ -1327,7 +1402,7 @@ class TestRuleSet:
         rules = build_rule_set(str(tmp_path), _layout("/opt/py"))
         assert isinstance(rules, RuleSet)
         with pytest.raises(dataclasses.FrozenInstanceError):
-            rules.read_dirs = ()  # type: ignore[misc]
+            rules.read_dirs = ()  # pyright: ignore[reportAttributeAccessIssue]
         for group in (rules.read_dirs, rules.list_dirs, rules.read_files):
             assert list(group) == sorted(set(group))
 
@@ -1421,7 +1496,16 @@ support = module.probe_support()
 table = module.table_for_machine(support.arch)
 if table is not None:
     module.build_seccomp_program(table, module.SignalScope(pid=1, pgid=1), 1)
-module.build_rule_set({str(tmp_path)!r}, module.InterpreterLayout.current())
+worker_spec = importlib.util.spec_from_file_location(
+    "_worker_for_the_walk", {sandbox_worker.__file__!r}
+)
+worker = importlib.util.module_from_spec(worker_spec)
+sys.modules[worker_spec.name] = worker
+worker_spec.loader.exec_module(worker)
+module.build_rule_set(
+    {str(tmp_path)!r}, module.InterpreterLayout.current(),
+    walk=worker.link_walk, refuse=worker.rule_refusal
+)
 after = state()
 print(json.dumps({{
     "before": before,
@@ -1708,10 +1792,69 @@ class TestTheSharedPrctl:
         assert code == errno.EINVAL
 
     def test_the_child_modules_load_no_c_library_of_their_own(self) -> None:
-        security = MODULE_PATH.parent
-        for name in ("code_run.py", "sandbox_worker.py"):
-            source = (security / name).read_text(encoding="utf-8")
-            assert "CDLL" not in source, name
+        """The worker's own prctl and close_range are allowed, and nothing else.
+
+        The worker runs at every level with no confinement module to lean on,
+        so it makes those two calls itself, through one function; the launcher
+        imports no ctypes, and its prctl is the confinement module's.
+        """
+        source = (MODULE_PATH.parent / "sandbox_launcher.py").read_text(
+            encoding="utf-8"
+        )
+        roots = {root for _, root in _imported_roots(ast.parse(source))}
+        assert "ctypes" not in roots
+        assert "module.prctl(" in (
+            MODULE_PATH.parent / "sandbox_launcher.py"
+        ).read_text(encoding="utf-8")
+        tree = ast.parse(Path(sandbox_worker.__file__).read_text(encoding="utf-8"))
+        loading = [
+            function.name
+            for function in ast.walk(tree)
+            if isinstance(function, ast.FunctionDef)
+            and any(
+                isinstance(node, ast.Attribute) and node.attr == "CDLL"
+                for node in ast.walk(function)
+            )
+        ]
+        assert loading == ["_libc_call"]
+        assert (
+            sum(
+                isinstance(node, ast.Attribute) and node.attr == "CDLL"
+                for node in ast.walk(tree)
+            )
+            == 1
+        )
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_libc_call"
+        ]
+        made = [
+            (ast.literal_eval(call.args[0]), ast.unparse(call.args[1]))
+            for call in calls
+        ]
+        assert sorted(made) == [
+            ("prctl", "_PR_GET_DUMPABLE"),
+            ("prctl", "_PR_SET_DUMPABLE"),
+            ("syscall", "number"),
+        ]
+        users = {
+            function.name
+            for function in ast.walk(tree)
+            if isinstance(function, ast.FunctionDef)
+            and any(node in calls for node in ast.walk(function))
+        }
+        assert users == {"_clear_dumpable", "_close_range_from_three"}
+
+    def test_the_worker_s_close_range_number_is_the_table_s(self) -> None:
+        """Each machine the table holds, and no other, so a third architecture is caught."""
+        held = sandbox_worker._CLOSE_RANGE_SYSCALLS
+        assert dict(held) == {
+            table.machine: table.numbers["close_range"]
+            for table in confinement.SYSCALL_TABLES.values()
+        }
 
 
 _LINUX_ONLY = pytest.mark.skipif(
@@ -1831,7 +1974,7 @@ class TestALandlockRuleOnALinkIsNeverAdded:
         path = str(
             linked_tree["file_link"] if kind == "read_files" else linked_tree["link"]
         )
-        fields = {
+        fields: dict[str, tuple[str, ...]] = {
             "read_dirs": (),
             "list_dirs": (),
             "write_dirs": (),
@@ -2164,7 +2307,7 @@ def _swapping_lookup(
 
     The lookup is of looked_up, swapped itself when it is not given.
     """
-    real_lookup = confinement.lookup_entries
+    real_lookup = sandbox_worker.lookup_entries
     done: list[str] = []
     trigger = str(swapped if looked_up is None else looked_up)
 
@@ -2176,7 +2319,7 @@ def _swapping_lookup(
             done.append(path)
         return answer
 
-    monkeypatch.setattr(confinement, "lookup_entries", lookup_then_swap)
+    monkeypatch.setattr(sandbox_worker, "lookup_entries", lookup_then_swap)
     return done
 
 
@@ -2186,7 +2329,7 @@ class TestTheLinkWalk:
     def test_a_link_free_path_reaches_itself(self, tmp_path: Path) -> None:
         base = tmp_path.resolve()
         (base / "d").mkdir()
-        walk = confinement.link_walk(str(base / "d"), ())
+        walk = sandbox_worker.link_walk(str(base / "d"), ())
         assert walk.rule_path == str(base / "d")
         assert walk.link is None and walk.unfinished is None
         assert walk.reason == ""
@@ -2195,7 +2338,7 @@ class TestTheLinkWalk:
         base = tmp_path.resolve()
         (base / "d").mkdir()
         (base / "l").symlink_to(base / "d")
-        walk = confinement.link_walk(str(base / "l"), (str(base / "other"),))
+        walk = sandbox_worker.link_walk(str(base / "l"), (str(base / "other"),))
         assert walk.rule_path == str(base / "d")
 
     def test_a_link_beneath_a_root_is_named_with_the_root(self, tmp_path: Path) -> None:
@@ -2203,7 +2346,7 @@ class TestTheLinkWalk:
         (base / "w").mkdir()
         (base / "d").mkdir()
         (base / "w" / "l").symlink_to(base / "d")
-        walk = confinement.link_walk(str(base / "w" / "l" / "x"), (str(base / "w"),))
+        walk = sandbox_worker.link_walk(str(base / "w" / "l" / "x"), (str(base / "w"),))
         assert walk.rule_path is None
         assert walk.link == str(base / "w" / "l")
         assert walk.root == str(base / "w")
@@ -2214,7 +2357,7 @@ class TestTheLinkWalk:
         base = tmp_path.resolve()
         (base / "d").mkdir()
         (base / "w").symlink_to(base / "d")
-        walk = confinement.link_walk(str(base / "w"), (str(base / "w"),))
+        walk = sandbox_worker.link_walk(str(base / "w"), (str(base / "w"),))
         assert walk.rule_path == str(base / "d")
 
     def test_more_links_than_the_kernel_follows_is_unfinished(
@@ -2224,7 +2367,7 @@ class TestTheLinkWalk:
         (base / "end").mkdir()
         start = _link_chain(base, 41, base / "end")
         assert os.path.realpath(start) == str(base / "end")
-        walk = confinement.link_walk(str(start), ())
+        walk = sandbox_worker.link_walk(str(start), ())
         assert walk.rule_path is None
         assert walk.unfinished is not None
         assert "more than 40 links" in walk.reason
@@ -2243,16 +2386,16 @@ class TestTheLinkWalk:
             return real_readlink(path, *args, **kwargs)
 
         monkeypatch.setattr(confinement.os, "readlink", readlink)
-        walked = confinement.lookup_entries(str(base / "l" / "f"))
+        walked = sandbox_worker.lookup_entries(str(base / "l" / "f"))
         assert walked == (
             f"the link {base / 'l'} could not be read: {os.strerror(errno.EACCES)}"
         )
-        walk = confinement.link_walk(str(base / "l" / "f"), ())
+        walk = sandbox_worker.link_walk(str(base / "l" / "f"), ())
         assert walk.rule_path is None
         assert walk.unfinished == walked
 
     def test_a_relative_path_is_unfinished(self) -> None:
-        walk = confinement.link_walk("lib/python3", ())
+        walk = sandbox_worker.link_walk("lib/python3", ())
         assert walk.rule_path is None and walk.unfinished is not None
 
     def test_the_entry_predicate_answers_the_link_and_the_root(
@@ -2262,11 +2405,11 @@ class TestTheLinkWalk:
         (base / "w").mkdir()
         (base / "w" / "l").symlink_to(base)
         entries = (str(base / "w"), str(base / "w" / "l"))
-        assert confinement.link_beneath(entries, (str(base / "w") + "/",)) == (
+        assert sandbox_worker.link_beneath(entries, (str(base / "w") + "/",)) == (
             str(base / "w" / "l"),
             str(base / "w") + "/",
         )
-        assert confinement.link_beneath(entries, (str(base / "x"),)) is None
+        assert sandbox_worker.link_beneath(entries, (str(base / "x"),)) is None
 
 
 class TestARulePathIsTheEndOfTheWalkThatCheckedIt:
@@ -2295,7 +2438,7 @@ class TestARulePathIsTheEndOfTheWalkThatCheckedIt:
         paths = beside_package
         entry = paths["base"] / "src"
         entry.mkdir()
-        real_lookup = confinement.lookup_entries
+        real_lookup = sandbox_worker.lookup_entries
         asked: list[str] = []
 
         def unfinished_for_the_entry(path: str) -> object:
@@ -2304,7 +2447,7 @@ class TestARulePathIsTheEndOfTheWalkThatCheckedIt:
                 return f"{path} passes through more than 40 links"
             return real_lookup(path)
 
-        monkeypatch.setattr(confinement, "lookup_entries", unfinished_for_the_entry)
+        monkeypatch.setattr(sandbox_worker, "lookup_entries", unfinished_for_the_entry)
         rules = build_rule_set(
             str(paths["work"]), _layout("/opt/py", sys_path=(str(entry),))
         )
@@ -2417,7 +2560,7 @@ class TestARulePathIsTheEndOfTheWalkThatCheckedIt:
         paths = beside_package
         link = paths["w"] / "src"
         link.symlink_to(paths["secret"])
-        real_lookup = confinement.lookup_entries
+        real_lookup = sandbox_worker.lookup_entries
 
         def lookup_then_replace(path: str) -> object:
             answer = real_lookup(path)
@@ -2426,8 +2569,8 @@ class TestARulePathIsTheEndOfTheWalkThatCheckedIt:
                 link.mkdir()
             return answer
 
-        monkeypatch.setattr(confinement, "lookup_entries", lookup_then_replace)
-        walk = confinement.link_walk(str(link), (str(paths["w"]),))
+        monkeypatch.setattr(sandbox_worker, "lookup_entries", lookup_then_replace)
+        walk = sandbox_worker.link_walk(str(link), (str(paths["w"]),))
         assert walk.rule_path is None
         assert walk.link == str(link)
 
@@ -2436,7 +2579,7 @@ class TestARulePathIsTheEndOfTheWalkThatCheckedIt:
     ) -> None:
         paths = beside_package
         (paths["w"] / "src").symlink_to(paths["secret"])
-        walked = confinement.lookup_entries(str(paths["w"] / "src" / "key"))
+        walked = sandbox_worker.lookup_entries(str(paths["w"] / "src" / "key"))
         assert not isinstance(walked, str)
         entries, reached, links = walked
         assert links == (str(paths["w"] / "src"),)
@@ -2585,7 +2728,7 @@ class TestTheDirectoryGrantRefusalIsTheRuleSetsOwn:
         self, tmp_path: Path
     ) -> None:
         layout = _layout("/opt/py")
-        refusal = confinement.directory_grant_refusal(str(FAIRLIB_ROOT), layout)
+        refusal = _read_root_refusal(str(FAIRLIB_ROOT), layout)
         assert refusal is not None
         assert str(CONFIG_DIR) in refusal
         assert refusal == build_rule_set(
@@ -2597,7 +2740,7 @@ class TestTheDirectoryGrantRefusalIsTheRuleSetsOwn:
     ) -> None:
         layout = _layout("/opt/py")
         holder = str(FAIRLIB_ROOT.parent)
-        assert confinement.directory_grant_refusal(holder, layout) is None
+        assert _read_root_refusal(holder, layout) is None
         rules = build_rule_set(str(tmp_path), layout, read_dirs=(holder,))
         assert isinstance(rules, RuleSet), rules
         assert holder in rules.list_dirs
@@ -2606,7 +2749,7 @@ class TestTheDirectoryGrantRefusalIsTheRuleSetsOwn:
         self, tmp_path: Path
     ) -> None:
         layout = _layout("/opt/py")
-        refusal = confinement.directory_grant_refusal("/dev", layout)
+        refusal = _read_root_refusal("/dev", layout)
         assert refusal is not None
         assert "/dev/shm" in refusal
         assert refusal == build_rule_set(str(tmp_path), layout, read_dirs=("/dev",))
@@ -2658,7 +2801,7 @@ class TestALoaderDirectoryOnAHostWhoseUsrIsNotMerged:
     @pytest.mark.parametrize("side", ["usr/lib", "lib"])
     def test_both_directories_are_granted(self, split_usr: Path, side: str) -> None:
         loader = split_usr / side / "x86_64-linux-gnu" / "ld-linux.so.2"
-        found = confinement.loader_directories(str(loader), _layout("/opt/py"))
+        found = loader_directories(str(loader), _layout("/opt/py"))
         both = {
             str(split_usr / "usr" / "lib" / "x86_64-linux-gnu"),
             str(split_usr / "lib" / "x86_64-linux-gnu"),
@@ -2672,26 +2815,26 @@ class TestALoaderDirectoryOnAHostWhoseUsrIsNotMerged:
     ) -> None:
         twin = split_usr / "lib" / "x86_64-linux-gnu"
         monkeypatch.setattr(
-            confinement,
+            sandbox_worker,
             "_NEVER_GRANTED_TREES",
-            (*confinement._NEVER_GRANTED_TREES, str(split_usr / "lib")),
+            (*sandbox_worker._NEVER_GRANTED_TREES, str(split_usr / "lib")),
         )
         loader = split_usr / "usr" / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2"
-        found = confinement.loader_directories(str(loader), _layout("/opt/py"))
+        found = loader_directories(str(loader), _layout("/opt/py"))
         assert isinstance(found, str)
         assert str(twin) in found
         assert "never granted" in found
 
     def test_a_loader_that_names_a_directory_is_refused(self, split_usr: Path) -> None:
         loader = split_usr / "lib" / "x86_64-linux-gnu"
-        found = confinement.loader_directories(str(loader), _layout("/opt/py"))
+        found = loader_directories(str(loader), _layout("/opt/py"))
         assert isinstance(found, str)
         assert str(loader) in found
         assert "not a file" in found
 
     def test_a_loader_that_names_nothing_is_refused(self, split_usr: Path) -> None:
         loader = split_usr / "lib" / "x86_64-linux-gnu" / "missing" / "ld.so"
-        found = confinement.loader_directories(str(loader), _layout("/opt/py"))
+        found = loader_directories(str(loader), _layout("/opt/py"))
         assert isinstance(found, str)
         assert str(loader) in found
         assert "not a file" in found
@@ -2700,7 +2843,7 @@ class TestALoaderDirectoryOnAHostWhoseUsrIsNotMerged:
         self, split_usr: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.chdir(split_usr / "lib" / "x86_64-linux-gnu")
-        found = confinement.loader_directories("ld-linux.so.2", _layout("/opt/py"))
+        found = loader_directories("ld-linux.so.2", _layout("/opt/py"))
         assert isinstance(found, str)
         assert "'ld-linux.so.2'" in found
         assert "not an absolute path" in found
@@ -2709,7 +2852,7 @@ class TestALoaderDirectoryOnAHostWhoseUsrIsNotMerged:
         self, split_usr: Path
     ) -> None:
         loader = split_usr / "lib" / "x86_64-linux-gnu"
-        found = confinement.loader_directories(
+        found = loader_directories(
             str(loader), _layout("/opt/py"), held=(str(split_usr / "lib"),)
         )
         assert isinstance(found, str)
@@ -2717,7 +2860,7 @@ class TestALoaderDirectoryOnAHostWhoseUsrIsNotMerged:
 
     def test_a_loader_the_roots_hold_needs_no_directory(self, split_usr: Path) -> None:
         loader = split_usr / "lib" / "x86_64-linux-gnu" / "ld-linux.so.2"
-        found = confinement.loader_directories(
+        found = loader_directories(
             str(loader), _layout("/opt/py"), held=(str(split_usr / "lib"),)
         )
         assert found == ()
@@ -2742,7 +2885,7 @@ class TestTheInterpretersOwnLoaderDirectory:
     ) -> None:
         directory = _host_loader_directory()
         layout = _layout(STANDALONE, loader=host_loader())
-        assert directory in confinement.library_roots(layout)
+        assert directory in library_roots(layout)
         rules = build_rule_set(str(tmp_path), layout)
         assert isinstance(rules, RuleSet), rules
         assert directory in rules.read_dirs
@@ -2754,7 +2897,7 @@ class TestTheInterpretersOwnLoaderDirectory:
         self, split_usr: Path, side: str
     ) -> None:
         loader = split_usr / side / "x86_64-linux-gnu" / "ld-linux.so.2"
-        roots = confinement.library_roots(_layout(STANDALONE, loader=str(loader)))
+        roots = library_roots(_layout(STANDALONE, loader=str(loader)))
         assert str(split_usr / "usr" / "lib" / "x86_64-linux-gnu") in roots
         assert str(split_usr / "lib" / "x86_64-linux-gnu") in roots
 
@@ -2765,43 +2908,30 @@ class TestTheInterpretersOwnLoaderDirectory:
         loader.parent.mkdir()
         loader.write_bytes(b"")
         layout = _layout(STANDALONE, loader=str(loader))
-        assert confinement.library_paths(layout) == confinement.library_paths(
-            _layout(STANDALONE)
-        )
+        assert library_paths(layout) == library_paths(_layout(STANDALONE))
 
     @pytest.mark.parametrize("loader", ["/ld-linux.so.2", "/usr/ld-linux.so.2"])
     def test_a_whole_system_root_is_never_the_loaders_grant(self, loader: str) -> None:
         layout = _layout(STANDALONE, loader=loader)
-        assert confinement.library_paths(layout) == confinement.library_paths(
-            _layout(STANDALONE)
-        )
+        assert library_paths(layout) == library_paths(_layout(STANDALONE))
 
     def test_a_loader_that_is_not_a_file_adds_nothing(self) -> None:
         directory = _host_loader_directory()
         for loader in (directory, os.path.join(directory, "fairlib-no-such-ld.so")):
             layout = _layout(STANDALONE, loader=loader)
-            assert confinement.library_paths(layout) == confinement.library_paths(
-                _layout(STANDALONE)
-            )
+            assert library_paths(layout) == library_paths(_layout(STANDALONE))
 
     def test_a_loader_the_library_roots_hold_adds_nothing(self) -> None:
         directory = _host_loader_directory()
         layout = _layout(STANDALONE, libdir=directory, loader=host_loader())
-        assert confinement.library_paths(layout) == confinement.library_paths(
+        assert library_paths(layout) == library_paths(
             _layout(STANDALONE, libdir=directory)
         )
 
-    def test_a_loader_directory_no_read_root_may_be_is_not_granted(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_loader_directory_no_read_root_may_be_is_not_granted(self) -> None:
         _host_loader_directory()
-        monkeypatch.setattr(
-            confinement,
-            "directory_grant_refusal",
-            lambda path, layout: f"The read root {path} is never granted.",
-        )
         layout = _layout(STANDALONE, loader=host_loader())
-        assert confinement.library_paths(layout) == confinement.library_paths(
+        assert library_paths(layout, refuse=_no_read_root_may_be) == library_paths(
             _layout(STANDALONE)
         )
 
@@ -2812,20 +2942,20 @@ class TestWhyTheInterpretersLoaderDirectoryIsNotGranted:
     def test_no_reason_when_the_library_roots_hold_the_loader(self) -> None:
         directory = _host_loader_directory()
         layout = _layout(STANDALONE, libdir=directory, loader=host_loader())
-        assert confinement.interpreter_loader_refusal(layout) is None
+        assert interpreter_loader_refusal(layout) is None
 
     def test_no_reason_when_the_loaders_directory_is_granted(self) -> None:
         directory = _host_loader_directory()
         layout = _layout(STANDALONE, loader=host_loader())
-        assert directory in confinement.library_paths(layout)
-        assert confinement.interpreter_loader_refusal(layout) is None
+        assert directory in library_paths(layout)
+        assert interpreter_loader_refusal(layout) is None
 
     def test_no_reason_for_an_interpreter_that_names_no_loader(self) -> None:
-        assert confinement.interpreter_loader_refusal(_layout(STANDALONE)) is None
+        assert interpreter_loader_refusal(_layout(STANDALONE)) is None
 
     def test_no_reason_for_the_running_interpreter(self) -> None:
         layout = InterpreterLayout.current()
-        assert confinement.interpreter_loader_refusal(layout) is None
+        assert interpreter_loader_refusal(layout) is None
 
     def test_a_loader_outside_the_system_library_trees_is_named(
         self, tmp_path: Path
@@ -2834,49 +2964,40 @@ class TestWhyTheInterpretersLoaderDirectoryIsNotGranted:
         loader.parent.mkdir()
         loader.write_bytes(b"")
         layout = _layout(STANDALONE, loader=str(loader))
-        reason = confinement.interpreter_loader_refusal(layout)
+        reason = interpreter_loader_refusal(layout)
         assert reason is not None
         assert str(loader) in reason
         assert "outside the system library directories" in reason
-        assert confinement.library_paths(layout) == confinement.library_paths(
-            _layout(STANDALONE)
-        )
+        assert library_paths(layout) == library_paths(_layout(STANDALONE))
 
     def test_a_loader_that_is_not_a_file_is_named(self) -> None:
         directory = _host_loader_directory()
         layout = _layout(STANDALONE, loader=directory)
-        reason = confinement.interpreter_loader_refusal(layout)
+        reason = interpreter_loader_refusal(layout)
         assert reason is not None and "not a file" in reason
 
-    def test_a_directory_the_read_roots_refuse_is_named(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_directory_the_read_roots_refuse_is_named(self) -> None:
         directory = _host_loader_directory()
-        monkeypatch.setattr(
-            confinement,
-            "directory_grant_refusal",
-            lambda path, layout: f"The read root {path} is never granted.",
-        )
         layout = _layout(STANDALONE, loader=host_loader())
-        reason = confinement.interpreter_loader_refusal(layout)
+        reason = interpreter_loader_refusal(layout, refuse=_no_read_root_may_be)
         assert reason is not None
         assert directory in reason and "is never granted" in reason
-        assert directory not in confinement.library_paths(layout)
+        assert directory not in library_paths(layout, refuse=_no_read_root_may_be)
 
     def test_the_grant_and_the_reason_come_from_one_answer(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         refusals: list[str] = []
 
-        def refusing(loader: str, layout: object, held: object = ()) -> str:
+        def refusing(
+            loader: str, layout: object, held: object = (), *, refuse: object
+        ) -> str:
             refusals.append(f"it is loaded by {loader}, refusal {len(refusals)}")
             return refusals[-1]
 
         monkeypatch.setattr(confinement, "loader_directories", refusing)
         layout = _layout(STANDALONE, loader=host_loader())
-        assert confinement.library_paths(layout) == confinement.library_paths(
-            _layout(STANDALONE)
-        )
-        reason = confinement.interpreter_loader_refusal(layout)
+        assert library_paths(layout) == library_paths(_layout(STANDALONE))
+        reason = interpreter_loader_refusal(layout)
         assert reason is not None and reason == refusals[-1]
         assert reason.startswith(f"it is loaded by {host_loader()}, refusal")

@@ -113,17 +113,18 @@ The framework already provides several pieces you would reuse directly:
 \item
   \texttt{SimpleAgent} as the main reasoning loop for both manager and workers.
 \item
-  \texttt{ManagerPlanner} and \texttt{HierarchicalAgentRunner} as the natural
+  \texttt{WorkerAgentTool} and \texttt{build\_worker\_manager} as the natural
   starting point for a coordinated specialist team.
 \item
   \texttt{CodeExecutionTool}, which runs code against pytest tests in an
-  isolated child, and \texttt{ShellTool}, which runs shell commands in one,
-  for testing or reproduction workflows.
+  isolated child, \texttt{RunPythonTool}, which runs a script in one, and
+  \texttt{ShellTool}, which runs shell commands in one, for testing or
+  reproduction workflows.
 \item
   PromptBuilder customization for tightly scoped worker identities and output
   contracts.
 \item
-  Structured-output patterns from \texttt{demo\_structured\_output.py} for
+  Structured-output patterns from \texttt{demo\_arun\_validator.py} for
   machine-readable hypotheses, findings, or diagnosis summaries.
 \end{itemize}
 
@@ -186,7 +187,7 @@ of a broader workflow.
 Any chapter about diagnosis and code execution has to say this plainly: a
 self-diagnosing system becomes much more realistic once it can execute or test
 code, and much more dangerous if that execution is not sandboxed. FAIR's
-\texttt{CodeExecutionTool} and \texttt{ShellTool} run code in a child the
+\texttt{CodeExecutionTool}, \texttt{RunPythonTool} and \texttt{ShellTool} run code in a child the
 kernel confines with Landlock and seccomp on Linux, and refuse to run anywhere
 that confinement is unavailable. That is one kernel's boundary, not the last
 word in safe execution: the grade the code runner reports is not tamper-proof,

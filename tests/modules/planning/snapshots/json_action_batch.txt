@@ -1,22 +1,22 @@
 === system ===
 # --- Available Tools ---
-Calls run in the order you list them; adjacent calls to tools whose effect is read_only or external_read run at the same time, and every other call runs alone.
+Calls run in the order you list them; adjacent calls to tools whose effect is read_only or external_read run at the same time, and every other call runs by itself, after the calls before it, still in that turn.
 - pair_tool: Joins two strings (a structured, two-field tool).
     a (string, required): First string.
     b (string, required): Second string.
     Example call: {"tool_name": "pair_tool", "tool_input": {"a": "[a]", "b": "[b]"}}
     Effect: read_only; may run at the same time as adjacent calls.
 - echo_tool: Echoes the input string.
-    input (string, required): no description
+    input (string, required)
     Example call: {"tool_name": "echo_tool", "tool_input": {"input": "[input]"}}
-    Effect: mutating; runs alone.
+    Effect: mutating; runs by itself, after the calls before it in the turn, still in that turn.
 - clock_tool: Returns the current time (a closed tool with no fields).
     Input: none; send the empty object {} as its tool_input.
     Example call: {"tool_name": "clock_tool", "tool_input": {}}
     Effect: read_only; may run at the same time as adjacent calls.
 - note_tool: Records a note (an open tool with no fields).
     Input: the tool did not define fields.
-    Effect: mutating; runs alone.
+    Effect: mutating; runs by itself, after the calls before it in the turn, still in that turn.
 - final_answer: Use this as the only action to provide the final answer when the task is complete.
     text (string, required): The complete answer for the user.
     Example call: {"tool_name": "final_answer", "tool_input": {"text": "[text]"}}
@@ -30,7 +30,7 @@ This JSON object MUST have exactly two top-level keys: 'thought' and 'actions'.
     -   'tool_name': The string name of the tool to use, exactly as the tool list names it; 'final_answer' ends the task.
     -   'tool_input': the tool_input of that tool's Example call in the tool list, with your values; a tool listed with no Example call takes one JSON object of the keys you send it.
 
-A turn holds at most 16 actions. An input can use only results you have already seen in an Observation.
+A turn holds at most 16 actions. An input can use only results you have already seen in an observation. Calls that do not need each other's results go in the same turn. For example, two such calls in one turn: {"thought": "[your reasoning]", "actions": [{"tool_name": "[a tool]", "tool_input": [its input]}, {"tool_name": "[another tool]", "tool_input": [its input]}]}
 - ALWAYS use double quotes for all keys and string values.
 - 'final_answer' must be the only action in the array when you use it.
 === user ===
@@ -38,6 +38,8 @@ What is the capital of France?
 === assistant ===
 Thought: I should look this up.
 === user ===
-Observation: [echo_tool] Paris
+<observation tool="echo_tool">
+Paris
+</observation>
 
 Now compare it with the capital of Spain.

@@ -1,3 +1,4 @@
+# tests/core/test_tool_input_normalize.py
 """The one validation of a tool input: validate_tool_input, the executor and the input language.
 
 validate_tool_input reads a tool input as its wire dump in the input
@@ -14,6 +15,7 @@ from __future__ import annotations
 import array
 import asyncio
 import collections
+import collections.abc
 import dataclasses
 import datetime
 import decimal
@@ -35,6 +37,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    TypeVar,
     Union,
 )
 
@@ -61,17 +64,20 @@ from pydantic.dataclasses import dataclass as pydantic_dataclass
 from typing_extensions import TypedDict
 
 from fairlib.core.errors import ToolInputValidationError
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.prompts.schema_render import input_errors_message
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import (
     ITERABLE_SCALARS,
     input_json_schema,
     input_wire_dump,
     validate_tool_input,
 )
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.dispatching import dispatch_one
 
 # The calls a value's own methods made while a row ran.
 _CALLS: list[str] = []
@@ -89,12 +95,17 @@ class _Recorder(AbstractTool):
         self.input_schema = schema
         self.received: list[BaseModel] = []
 
-    async def acall(self, tool_input: BaseModel) -> TextResult:
+    async def acall(
+        self, tool_input: BaseModel, context: ToolCallContext
+    ) -> TextResult:
         self.received.append(tool_input)
         return TextResult(result="ok")
 
 
-def _validated(schema: type[BaseModel], value: object) -> BaseModel:
+_Model = TypeVar("_Model", bound=BaseModel)
+
+
+def _validated(schema: type[_Model], value: object) -> _Model:
     return validate_tool_input(schema, value, tool_name="probe")
 
 
@@ -299,14 +310,13 @@ def test_no_input_value_and_at_most_a_few_errors_are_written():
         token: SecretStr
         counts: List[int]
 
-    try:
+    with pytest.raises(ValidationError) as caught:
         _Secretive.model_validate(
             {"token": 7, "counts": [f"hunter{index}" for index in range(30)]}
         )
-    except ValidationError as exc:
-        message = input_errors_message(
-            "probe", _Secretive, exc.errors(include_input=False, include_url=False)
-        )
+    message = input_errors_message(
+        "probe", _Secretive, caught.value.errors(include_input=False, include_url=False)
+    )
     assert "hunter" not in message
     assert "and 23 more" in message
 
@@ -515,7 +525,7 @@ class _Counted(BaseModel):
 )
 def test_a_lone_surrogate_is_refused_at_input_with_and_without_a_manager(value):
     assert "not valid UTF-8 text" in str(_refused(_Job, value))
-    for manager in (None, BasicSecurityManager()):
+    for manager in (None, SecurityManager(LocalWorkspace())):
         received, text = _executor_verdict(_Job, value, manager)
         assert received is None
         assert "not valid UTF-8 text" in text
@@ -525,11 +535,13 @@ def test_a_value_the_security_scan_cannot_serialize_is_an_input_refusal():
     class _Raw(BaseModel):
         data: bytes
 
-    executor = ToolExecutor(ToolRegistry(), security_manager=BasicSecurityManager())
+    executor = ToolExecutor(
+        ToolRegistry(), security_manager=SecurityManager(LocalWorkspace())
+    )
     tool = _Recorder(_Raw)
     executor.tool_registry.register_tool(tool)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(executor.aexecute("probe", {"data": b"\xff\xfe"}))
+        asyncio.run(dispatch_one(executor, "probe", {"data": b"\xff\xfe"}))
     assert "security scan cannot read as JSON text" in str(caught.value)
     assert caught.value.schema_hint
     assert tool.received == []
@@ -546,10 +558,16 @@ class _Sub(BaseModel):
     x: int
 
 
-def _field(annotation: Any, default: Any = None) -> type[BaseModel]:
+class _FieldModel(BaseModel):
+    """The base of every one-field probe model: its field is f."""
+
+    f: Any = None
+
+
+def _field(annotation: Any, default: Any = None) -> type[_FieldModel]:
     return type(
         "_Field",
-        (BaseModel,),
+        (_FieldModel,),
         {"__annotations__": {"f": annotation}, "f": default},
     )
 
@@ -989,7 +1007,7 @@ _KINDS: list[tuple[str, type[BaseModel], Any, Any]] = [
     (
         "str_enum_own_class_instance",
         _WithMode,
-        lambda: _WithMode(m="fast"),
+        lambda: _WithMode(m="fast"),  # pyright: ignore[reportArgumentType]
         lambda m: m.m is _Mode.FAST,
     ),
     (
@@ -1305,14 +1323,14 @@ def _bad() -> _Sub:
 def test_a_container_mixin_member_holding_an_unvalidated_instance_is_refused(
     mixin, held, annotation
 ):
-    member = enum.Enum("_Mixed", {"A": held()}, type=mixin).A  # type: ignore[call-overload]
+    member = enum.Enum("_Mixed", {"A": held()}, type=mixin).A
     assert "Input should be a valid integer" in str(
         _refused(_field(annotation), {"f": member})
     )
 
 
 def test_a_container_mixin_member_in_an_any_field_arrives_as_its_json_shape():
-    member = enum.Enum("_Mixed", {"A": (_bad(),)}, type=tuple).A  # type: ignore[call-overload]
+    member = enum.Enum("_Mixed", {"A": (_bad(),)}, type=tuple).A
     assert _validated(_field(Any), {"f": member}).f == [{"x": "bad"}]
 
 
@@ -1330,7 +1348,7 @@ class _IndexMixin:
 
 @pytest.mark.parametrize("mixin", [_IterMixin, _IndexMixin], ids=["iter", "getitem"])
 def test_an_iteration_mixin_member_is_refused_by_its_type(mixin):
-    member = enum.Enum("_Iterating", {"A": ()}, type=mixin).A  # type: ignore[call-overload]
+    member = enum.Enum("_Iterating", {"A": ()}, type=mixin).A
     _CALLS.clear()
     assert "is not a JSON container" in str(_refused(_field(Any), {"f": member}))
     assert _CALLS == []
@@ -1399,10 +1417,10 @@ def _frozen_bad() -> _FrozenSub:
 @pytest.mark.parametrize(
     ("make", "named"),
     [
-        (lambda: {_frozen_bad(): 1}, "a _FrozenSub dict key is not a JSON key"),
+        (lambda: {_frozen_bad(): 1}, "a _FrozenSub dict key is not a JSON key"),  # pyright: ignore[reportUnhashable]
         (lambda: {(_frozen_bad(),): 1}, "a tuple dict key is not a JSON key"),
         (
-            lambda: {enum.Enum("_Keyed", {"A": (1,)}, type=tuple).A: 1},  # type: ignore[call-overload]
+            lambda: {enum.Enum("_Keyed", {"A": (1,)}, type=tuple).A: 1},
             "dict key is not a JSON key",
         ),
     ],
@@ -1427,13 +1445,13 @@ def test_a_str_subclass_key_is_read_as_its_text():
 
 
 def test_a_key_that_is_not_a_json_scalar_is_refused_before_an_isolated_child():
-    from fairlib.core.interfaces.security import _tool_input_wire
+    from fairlib.core.bounded_request import tool_input_wire
 
     model = _validated(_field(Dict[str, int]), {"f": {"k": 1}})
-    assert json.loads(json.dumps(_tool_input_wire(model, "probe"))) == {"f": {"k": 1}}
-    holder = _field(Any).model_construct(f={_frozen_bad(): 1})
+    assert json.loads(json.dumps(tool_input_wire(model, "probe"))) == {"f": {"k": 1}}
+    holder = _field(Any).model_construct(f={_frozen_bad(): 1})  # pyright: ignore[reportUnhashable]
     with pytest.raises(ToolInputValidationError) as caught:
-        _tool_input_wire(holder, "probe")
+        tool_input_wire(holder, "probe")
     assert "dict key is not a JSON key" in str(caught.value)
 
 
@@ -1472,7 +1490,7 @@ def test_a_plain_enum_member_whose_value_is_not_a_scalar_is_read_as_that_value(
         if isinstance(held, list)
         else {key: factory() for key, factory in held.items()}
     )
-    member = enum.Enum("_Plain", {"A": value}).A  # type: ignore[call-overload]
+    member = enum.Enum("_Plain", {"A": value}).A
     error = _refused(_field(annotation), {"f": member})
     assert "Input should be" in str(error)
 

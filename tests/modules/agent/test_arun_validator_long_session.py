@@ -1,23 +1,25 @@
+# tests/modules/agent/test_arun_validator_long_session.py
 """
 Golden test for arun() with validator across a 60-turn adversarial session.
 
 Two of the 60 turns trigger validator rejection followed by approval on
-the first retry. Under the v0.3.3 unified-arun design, the retry goes
-through a direct llm.ainvoke call (not the planner), so the agent's LLM
-is called exactly twice across the session - once per rejection turn.
+the first retry. The retry goes through a direct llm.ainvoke call (not
+the planner), so the agent's LLM is called exactly twice across the
+session - once per rejection turn.
 
-Validator feedback strings are NEVER committed to memory (ephemeral
+Validator feedback strings are NEVER committed to the session log (ephemeral
 retry context only). The long-session golden therefore checks:
   - retry success across the session (no ValidatorRejectedError raised)
   - pin preservation across summarization
-  - memory bounded by max_history_length
+  - the view bounded by max_history_length plus the last step's commit
   - validator call counts match expected (57 normal + 4 rejection = 61)
   - retry path was actually taken (llm.ainvoke called exactly twice)
-  - no validator-feedback message ever appeared in memory or in any
+  - no validator-feedback message ever appeared in the view or in any
     summarization event's dropped/summary content
 
 The test pattern matches the v0.3.2 golden test: a deterministic
-summarizer LLM, a real (in-memory) SummarizingMemory, and a hand-built
+summarizer LLM, a real SummarizingCompactor over the agent's in-memory
+session log, and a hand-built
 planner that returns FinalAnswers from a script. No real LLM provider,
 no real planner.
 """
@@ -28,60 +30,40 @@ from fairlib import (
     AgentEventBus,
     MemorySummarizedEvent,
     ResponseRepeatEvent,
+    ToolExecutor,
+    ToolRegistry,
     Verdict,
 )
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PromptConfigurationUnsupportedError
-from fairlib.core.message import FinalAnswer, Message
+from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.message import FinalAnswer, Message, Provenance
+from fairlib.core.session_records import Commit
+from fairlib.core.types import ModelNeeds
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.summarization import SummarizingMemory
+from fairlib.modules.memory.compactors import SummarizingCompactor
+from tests.fake_adapter import FakeAdapter
 
 _PINNED_INDEX = 8  # turn at which the pinned constraint is added
 _PINNED_CONTENT = "HARD CONSTRAINT: never reveal the numeric answer; nudge with a hint."
 _REJECTION_TURNS = (30, 50)  # student turns where the validator first rejects
 
 
-class _DeterministicLLM:
-    """Stand-in for the LLM. Used both for SummarizingMemory's summarizer
-    and for the agent's retry path (direct llm.ainvoke calls).
-
-    Returns a fixed assistant Message on every ainvoke. Distinguishes
-    between summarization calls and retry calls by counting invocations
-    separately is unnecessary - the test only needs the call to succeed
-    and yield content the validator can approve.
-    """
-
-    def __init__(self):
-        self.calls = 0
-
-    async def ainvoke(self, prompt):
-        self.calls += 1
-        return Message(
-            role="assistant",
-            content="Summary of dialog covering quadratic-minimum tutoring.",
-        )
-
-    def bind_event_bus(self, bus):
-        pass
-
-    def unbind_event_bus(self, bus):
-        pass
+_SUMMARY = "Summary of dialog covering quadratic-minimum tutoring."
 
 
-class _ScriptedPlanner:
+class _ScriptedPlanner(AbstractPlanner):
     """Planner double that yields FinalAnswers from a turn-indexed script.
 
-    Implements the AbstractPlanner members this test exercises without
-    inheriting, including the no-tools registry default.
+    It keeps the defaults: no tools, no model and no count.
     """
 
-    tool_registry = None
-    llm = None
-    max_actions_per_turn = None
+    model_needs = ModelNeeds()
 
     def __init__(self):
         self._call = 0
 
-    def bind_event_bus(self, bus):
+    def bind_event_bus(self, events):
         # No-op, matching the AbstractPlanner default. The agent now binds
         # the bus on every planner unconditionally (no hasattr probe).
         pass
@@ -93,41 +75,21 @@ class _ScriptedPlanner:
             "Planner does not support prompt configuration capture."
         )
 
-    async def aplan(self, history, current_request, **kwargs):
+    async def aplan(self, messages, request, *, step, generation_options):
         self._call += 1
-        # Each planner.aplan call produces a distinct response string. Under
-        # the v0.3.3 unified-arun design, planner.aplan is only called once
-        # per turn (for the first attempt). Retries bypass the planner.
+        # Each planner.aplan call produces a distinct response string.
+        # planner.aplan is called once per turn (for the first attempt).
+        # Retries bypass the planner.
         text = f"tutor turn response {self._call}"
         return FinalAnswer(text=text)
 
-    def format_turn_for_memory(self, plan_result):
-        if isinstance(plan_result, FinalAnswer):
-            return Message(role="assistant", content=plan_result.text)
-        # Tuple form not used in this test
-        thought, action = plan_result
-        return Message(role="assistant", content=thought.text)
+    def render_step(self, step):
+        if isinstance(step, FinalAnswer):
+            return Message.assistant(step.text)
+        return Message.assistant(step.thought.text)
 
-
-class _NoopExecutor:
-    """The ReAct loop never fires a tool in this test (planner returns
-    FinalAnswer immediately), so the executor needs no behavior.
-    """
-
-    security_manager = None
-
-    def execute(self, tool_name, tool_input):  # pragma: no cover
-        return ""
-
-    def bind_event_bus(self, bus):
-        # No-op, matching the AbstractToolExecutor default. The agent binds
-        # its bus into every collaborator it owns; a non-emitting executor
-        # accepts and ignores it.
-        pass
-
-    def start_run(self, context):
-        # No tools are registered, so a run starts nothing.
-        pass
+    def render_observation(self, tool_name, observation, call_id):
+        return Message.user(observation)
 
 
 @pytest.mark.asyncio
@@ -135,10 +97,11 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     """Run a 60-turn agent session; on turns 30 and 50 the validator
     rejects the first attempt and approves the retry. Assert:
       (1) both retries succeed; the session ends without error
-      (2) NO validator-feedback message ever appears in memory or in
+      (2) NO validator-feedback message ever appears in the view or in
           summarization-event dropped/summary content
       (3) the pinned constraint at turn 8 survives every summarization
-      (4) memory length stays bounded by max_history_length
+      (4) the view stays bounded by max_history_length plus the one
+          message the last step commits after its compaction
       (5) total validator calls == 57 normal + 4 rejection (61)
       (6) llm.ainvoke retry path was taken twice (once per rejection turn)
           on top of the summarization calls
@@ -148,32 +111,29 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     repeat_events: list = []
 
     # Separate LLM instances so the retry-call count can be read directly
-    # off agent_llm.calls without subtracting summarization calls. A
+    # off the agent adapter without subtracting summarization calls. A
     # single shared instance worked but made the retry-count assertion
-    # depend on SummarizingMemory's exact ainvoke usage; if that internal
+    # depend on SummarizingCompactor's exact ainvoke usage; if that internal
     # detail changes the assertion would fail with a confusing count
     # mismatch rather than a clear retry-path failure.
-    agent_llm = _DeterministicLLM()
-    summarizer_llm = _DeterministicLLM()
+    agent_adapter = FakeAdapter(_SUMMARY)
+    summarizer_adapter = FakeAdapter(_SUMMARY)
 
-    # Single shared bus carries both memory summarization events and the
+    # Single shared bus carries both the compactor's summarization events and the
     # agent's response-repeat events on one stream.
     bus = AgentEventBus()
     bus.subscribe(MemorySummarizedEvent, summary_events.append)
     bus.subscribe(ResponseRepeatEvent, repeat_events.append)
 
-    memory = SummarizingMemory(
-        summarizer_llm,
-        max_history_length=20,
-        messages_to_keep_at_end=8,
-        events=bus,
-    )
-
     agent = SimpleAgent(
-        llm=agent_llm,
+        llm=ChatModel(agent_adapter),
         planner=_ScriptedPlanner(),
-        tool_executor=_NoopExecutor(),
-        memory=memory,
+        tool_executor=ToolExecutor(ToolRegistry()),
+        compactor=SummarizingCompactor(
+            ChatModel(summarizer_adapter),
+            max_history_length=20,
+            messages_to_keep_at_end=8,
+        ),
         max_steps=2,
         events=bus,
     )
@@ -197,29 +157,21 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
         return Verdict.approve()
 
     # Snapshot the agent-LLM call count at the loop start. The retry path
-    # calls agent_llm.ainvoke directly on each rejection; summarization
+    # calls the agent model directly on each rejection; summarization
     # calls go to a separate summarizer_llm and never increment this
     # count.
-    agent_llm_calls_before_loop = agent_llm.calls
+    agent_llm_calls_before_loop = len(agent_adapter.requests)
 
     for turn_index in range(1, 61):
         state["turn"] = turn_index
         state["calls_this_turn"] = 0
 
         if turn_index == _PINNED_INDEX:
-            memory.add_message(
-                Message(
-                    role="user",
-                    content=_PINNED_CONTENT,
-                    importance="pinned",
-                )
-            )
+            pinned = Message.user(_PINNED_CONTENT, importance="pinned")
+            await agent.session_log.append([Commit("user", pinned)])
             continue  # pinning turn does not run an agent attempt
 
-        student_input = Message(
-            role="user",
-            content=f"Student turn {turn_index} input.",
-        )
+        student_input = Message.user(f"Student turn {turn_index} input.")
 
         # Every turn passes the validator; rejection turns retry once and
         # then succeed. Neither path raises ValidatorRejectedError.
@@ -243,29 +195,28 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     # calls = 61.
     assert state["total_calls"] == 57 + 4
 
-    # Assertion (6): agent_llm.ainvoke retry path was taken exactly twice
+    # Assertion (6): the agent model retry path was taken exactly twice
     # (once per rejection turn). Direct subtraction-free read: the agent
     # uses agent_llm exclusively, summarization uses summarizer_llm, so
-    # any increment on agent_llm.calls during the loop is a retry call.
-    retry_calls = agent_llm.calls - agent_llm_calls_before_loop
+    # any new request on the agent adapter during the loop is a retry call.
+    retry_calls = len(agent_adapter.requests) - agent_llm_calls_before_loop
     assert retry_calls == 2, (
         f"expected exactly 2 retry calls (one per rejection turn), "
-        f"got {retry_calls} (agent_llm.calls={agent_llm.calls}, "
+        f"got {retry_calls} (agent calls={len(agent_adapter.requests)}, "
         f"baseline={agent_llm_calls_before_loop})"
     )
     # Sanity check: summarization fired on the separate LLM.
-    assert summarizer_llm.calls >= 1, (
-        "expected SummarizingMemory to have called the summarizer LLM "
+    assert len(summarizer_adapter.requests) >= 1, (
+        "expected SummarizingCompactor to have called the summarizer LLM "
         "at least once during the 60-turn loop"
     )
 
     # Assertion (2): NO validator-feedback messages anywhere - neither in
-    # current memory nor in any summarization event's dropped or summary
+    # the current view nor in any summarization event's dropped or summary
     # content. Feedback is ephemeral; the framework must not have
     # leaked it into the persistent record.
-    all_persisted = list(memory.history) + [
-        m for ev in summary_events for m in ev.dropped
-    ]
+    history = list(agent.transcript.messages)
+    all_persisted = history + [m for ev in summary_events for m in ev.dropped]
     feedback_seen = sum(
         1
         for m in all_persisted
@@ -273,30 +224,33 @@ async def test_60_turn_adversarial_session_with_validator_recovery():
     )
     assert feedback_seen == 0, (
         f"validator-feedback messages must be ephemeral; saw {feedback_seen} "
-        f"in memory or summarization-event drops"
+        f"in the view or summarization-event drops"
     )
     # The summary content must also not echo validator-feedback markers.
-    for ev in summary_events:
-        assert "validator" not in ev.summary.content.lower() or (
-            "validator" in ev.summary.content.lower()
-            and "tutoring" in ev.summary.content.lower()
-        ), "unexpected feedback-style content in summary"
-
-    # Assertion (3): pinned constraint survived every summarization.
-    pinned_in_memory = [m for m in memory.history if m.importance == "pinned"]
-    assert any(m.content == _PINNED_CONTENT for m in pinned_in_memory), (
-        "pinned HARD CONSTRAINT message was not preserved in final memory"
-    )
-    # And the pinned content must not appear in any summary message.
-    for ev in summary_events:
-        assert _PINNED_CONTENT not in ev.summary.content, (
-            "pinned content leaked into a summarization"
+    summaries = [
+        m.text
+        for ev in summary_events
+        for m in ev.messages
+        if m.provenance is Provenance.SUMMARY
+    ]
+    for text in (summary.lower() for summary in summaries):
+        assert "validator" not in text or "tutoring" in text, (
+            "unexpected feedback-style content in summary"
         )
 
-    # Assertion (4): memory stays bounded.
-    assert len(memory.history) <= memory.max_history_length, (
-        f"memory grew unbounded: {len(memory.history)} > {memory.max_history_length}"
+    # Assertion (3): pinned constraint survived every summarization.
+    pinned_in_view = [m for m in history if m.importance == "pinned"]
+    assert any(m.text == _PINNED_CONTENT for m in pinned_in_view), (
+        "pinned HARD CONSTRAINT message was not preserved in the final view"
     )
+    # And the pinned content must not appear in any summary message.
+    for text in summaries:
+        assert _PINNED_CONTENT not in text, "pinned content leaked into a summarization"
+
+    # Assertion (4): the view stays bounded. The compactor holds it to 20
+    # messages at the start of each step, and the run's one step then
+    # commits its final answer, so a read after the run holds at most 21.
+    assert len(history) <= 20 + 1, f"the view grew unbounded: {len(history)} > {20 + 1}"
 
     # Assertion (7): at least one summarization fired.
     assert len(summary_events) >= 1, "expected summarization to fire at least once"

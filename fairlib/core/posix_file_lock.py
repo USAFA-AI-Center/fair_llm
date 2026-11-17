@@ -1,4 +1,5 @@
-"""POSIX flock helper shared by CostBudget day ledger and FileWorkQueue."""
+# fairlib/core/posix_file_lock.py
+"""An exclusive POSIX flock on a lock file, waited for under a bound."""
 
 from __future__ import annotations
 
@@ -27,10 +28,8 @@ class PosixFileLock:
     """Exclusive flock on a lock file; fail closed when fcntl is unavailable.
 
     Uses LOCK_NB with a bounded retry so a stuck peer cannot freeze the caller
-    for an unbounded wait. timeout_s and retry_s are constructor knobs; the
-    day ledger and the work queue each size the wait for a stuck peer. After
-    each failed try the wait asks _stop_waiting whether to give up early;
-    it never does here, and a subclass whose caller can be cancelled says so.
+    for an unbounded wait. timeout_s and retry_s are constructor knobs, so each
+    caller sizes the wait for a stuck peer.
     The lock file is opened without following a symbolic link and created
     with mode 0600, so a link planted at its path never makes the lock open
     or create the file it names.
@@ -73,7 +72,7 @@ class PosixFileLock:
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     return self
                 except BlockingIOError:
-                    if time.monotonic() >= deadline or self._stop_waiting():
+                    if time.monotonic() >= deadline:
                         message = self._busy_message or (
                             f"could not lock {self._lock_path} "
                             f"within {self._timeout_s:.2f}s"
@@ -86,7 +85,7 @@ class PosixFileLock:
                     ) from exc
         except BaseException:
             # Nothing is held yet: the descriptor closes whatever ended the
-            # wait, an interrupt or a subclass's _stop_waiting included.
+            # wait, an interrupt included.
             self._close()
             raise
 
@@ -94,10 +93,6 @@ class PosixFileLock:
         handle, self._handle = self._handle, None
         if handle is not None:
             os.close(handle)
-
-    def _stop_waiting(self) -> bool:
-        """Whether the wait gives up before its timeout; False unless a subclass decides."""
-        return False
 
     def __exit__(self, *args: object) -> None:
         if self._handle is not None:

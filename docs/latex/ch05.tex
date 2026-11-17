@@ -13,7 +13,7 @@ landmarks.
 \item \texttt{core/message.py} for the core data objects,
 \item \texttt{modules/agent/simple\_agent.py} for the main loop,
 \item \texttt{modules/planning/react\_planner.py} for the planning logic, and
-\item \texttt{modules/action/executor.py} plus the tool registry classes for
+\item \texttt{core/tool\_executor.py} plus the tool registry classes for
   execution flow.
 \end{itemize}
 
@@ -62,14 +62,14 @@ achieving the framework's core principles:
   abstract interfaces, not the concrete implementations, you can
   "unplug" one component and "plug in" another without rewriting the
   agent's logic. For example, you can swap a simple
-  WorkingMemory for the more advanced SummarizingMemory because both
-  honor the AbstractMemory contract.
+  WindowCompactor for the more advanced SummarizingCompactor because both
+  honor the Compactor contract.
 \item
-  \textbf{Agnosticism}: This is most evident with the AbstractChatModel.
+  \textbf{Agnosticism}: This is most evident with the ChatModel.
   The ReActPlanner doesn't know or care if
   it's talking to OpenAI or a local Hugging Face model;
-  it only knows it's talking to something that fulfills
-  the AbstractChatModel contract. This prevents vendor lock-in and
+  it only knows it's talking to a ChatModel, which drives an adapter that fulfills
+  the AbstractModelAdapter contract. This prevents vendor lock-in and
   allows you to choose the best tool for the job.
 \item
   \textbf{Extensibility}: If you want to create a new tool or connect to
@@ -151,74 +151,65 @@ underlying language model.
     reply may hold (1 by default).
   \end{itemize}
 \item
-  \texttt{core/prompts.py}: The complete prompt engineering system lives in a single
-  module in the core layer. \texttt{PromptBuilder} (and its subclass
-  \texttt{ManagerPromptBuilder}) are defined alongside all prompt item types:
-  \texttt{RoleDefinition}, \texttt{FormatInstruction}, \texttt{StrictFormatInstruction},
-  \texttt{ToolInstruction}, \texttt{WorkerInstruction}, \texttt{EnhancedWorkerInstruction},
-  \texttt{Example}, \texttt{DelegationExample}, \texttt{History}, and
-  \texttt{AgentCapability}. The prompt builder
+  \texttt{core/prompts/}: The prompt engineering package in the core layer.
+  \texttt{PromptBuilder} is defined alongside the prompt item types:
+  \texttt{RoleDefinition}, \texttt{FormatInstruction}, \texttt{ToolInstruction}
+  and \texttt{Example}. The prompt builder
   assembles reusable components into a system prompt, while the planner
   decides how that prompt is combined with history and the current user
   turn.
 \item
   \textbf{modules/agent/simple\_agent.py}: The SimpleAgent is the
   conductor of the cognitive orchestra. Its arun method contains the
-  main ReAct loop. It retrieves history from \textbf{Memory}, passes it
-  to the \textbf{Planner} to get a decision, hands the resulting Action
-  to the \textbf{ToolExecutor}, and then formats the
-  tool's output as an "Observation" to be stored back in
-  \textbf{Memory} for the next loop. This class is the glue that binds
+  main ReAct loop. It reads its \textbf{session log}'s transcript, passes it
+  to the \textbf{Planner} to get a decision, hands the resulting actions
+  to the \textbf{ToolExecutor}, and then appends the
+  tool's output, rendered as an observation, to the
+  \textbf{session log} for the next loop. This class is the glue that binds
   the agent's "anatomy" together.
 \item
-  \textbf{modules/agent/multi\_agent\_runner.py}: This module showcases
-  a more advanced cognitive architecture. The HierarchicalAgentRunner
-  acts as a meta-conductor for a team of agents. It uses a
-  ManagerPlanner, a specialized planner whose prompt is engineered
-  \emph{not} to use tools directly, but to delegate tasks to worker
-  agents. This demonstrates the power of the framework's
-  modularity: by simply swapping the planner and providing a list of
-  workers, you can elevate a SimpleAgent to a ManagerAgent.
+  \textbf{modules/agent/worker\_tool.py} and
+  \textbf{worker\_manager.py}: multi-agent teams as tools.
+  WorkerAgentTool wraps a worker agent as a tool, and
+  build\_worker\_manager builds a SimpleAgent whose tools are those
+  workers, so one manager turn can delegate to several workers at once.
+  The manager is an ordinary SimpleAgent: a delegation is a tool call.
 \end{itemize}
 
-\section{The Agent's Body: Perception, Action, and Memory}\label{the-agents-body-perception-action-and-memory}
+\section{The Agent's Body: Action and Memory}\label{the-agents-body-action-and-memory}
 
-These modules represent how the agent perceives, acts upon, and
-remembers its environment.
+These modules represent how the agent acts upon and remembers its
+environment.
 
 \begin{itemize}
 \item
-  \textbf{The Senses (modules/perception/)}: This is the
-  agent's first point of contact with the world.
-  Components like TextParser implement the AbstractPerception interface
-  to clean, normalize, and prepare raw data before it's
-  passed to the brain.
-\item
-  \textbf{The Hands (modules/action/)}: This is how the agent gets
+  \textbf{The Hands (core/ and modules/action/)}: This is how the agent gets
   things done.
 
   \begin{itemize}
   \item
-    The ToolExecutor is the component that runs the tools. It takes an
-    Action object from the agent, finds the correct tool in the
-    ToolRegistry, and calls its use() method.
+    The ToolExecutor (core/tool\_executor.py) runs the tools. It takes
+    the agent's Action objects, finds each tool in the
+    ToolRegistry, validates its input, and awaits its acall() method.
   \item
-    The ToolRegistry is a simple but vital dictionary that holds all the
-    tools an agent is equipped with.
+    The ToolRegistry (core/tool\_registry.py) holds all the tools an
+    agent is equipped with, registered one by one or read from a
+    ToolSource such as an MCP server.
   \item
-    The tools themselves (SafeCalculatorTool, WeatherTool,
-    RAGQueryTool, etc.) are the individual "appendages." Each
+    The tools themselves (SimpleCalculatorTool, RAGQueryTool,
+    etc.) are the individual "appendages." Each
     is a self-contained class that inherits from AbstractTool and
     performs one specific function.
   \end{itemize}
 \item
-  \textbf{The Memory (modules/memory/)}: An agent's
+  \textbf{The Memory (core/ and modules/memory/)}: An agent's
   power is tied to its memory.
 
   \begin{itemize}
   \item
-    WorkingMemory provides short-term context, holding the list of
-    Message objects for the current conversation.
+    The agent's SessionLog provides short-term context, holding the
+    records of the current conversation; its transcript is the list of
+    Message objects the model reads.
   \item
     The RAG pipeline provides long-term, searchable knowledge. In the
     current codebase the main collaboration chain is:
@@ -240,7 +231,7 @@ remembers its environment.
       capability to the agent.
     \end{enumerate}
   \item
-    SummarizingMemory is an advanced component that uses an LLM to
+    SummarizingCompactor is an advanced component that uses an LLM to
     automatically compress long conversation histories, elegantly
     solving the problem of a limited context window.
   \end{itemize}
@@ -249,13 +240,26 @@ remembers its environment.
 \section{The Gateway to the World: The Model Abstraction Layer (modules/mal/)}\label{the-gateway-to-the-world-the-model-abstraction-layer-modulesmal}
 
 The MAL is the key to the framework's ``Agnostic''
-principle. Each adapter is a concrete implementation of the
-\texttt{AbstractChatModel} interface. Its job is to act as a translator,
+principle. Each adapter's job is to act as a translator,
 converting the framework's internal, standardized \texttt{Message} objects
 into the specific API format required by each LLM provider, and then
 translating the provider's response back into a \texttt{Message} object. The
 benefit is immense: your agent's logic remains completely decoupled from
-the specific LLM it is using.
+the specific LLM it is using. Every adapter implements
+\texttt{AbstractModelAdapter}, and \texttt{ChatModel} drives one, as in
+\texttt{llm = ChatModel(OpenAIAdapter(model\_name="gpt-4o"))}. Agents, planners, memory,
+grading tools, worker managers, loaders and load runs take that \texttt{ChatModel}, and
+refuse a bare adapter with a \texttt{ConfigurationError} that says to wrap it, at the line
+that passes it.
+
+An adapter holds no deadline, breaker or resend, because \texttt{ChatModel} owns all
+three. \texttt{ChatModel(adapter, timeout=30, max\_retries=2)} sets a call's deadline and
+how many times a retryable failure is resent, and the \texttt{breaker} settings turn on
+its circuit breaker. \texttt{ModelManager} hands a row's \texttt{timeout} and
+\texttt{max\_retries}, or else \texttt{llm.timeout} and \texttt{llm.max\_retries}, to the
+\texttt{ChatModel} it builds. \texttt{ModelManager(providers=\{"mine": MyAdapter\})} lets a
+row name a custom adapter, with \texttt{provider: mine}. A resend publishes \texttt{ModelRetryEvent} and a breaker's
+change of state publishes \texttt{BreakerStateChangeEvent}.
 
 The current adapters are:
 
@@ -263,18 +267,21 @@ The current adapters are:
 \item \textbf{\texttt{OpenAIAdapter}} --- connects to OpenAI's chat completion API (e.g., GPT-4o).
 \item \textbf{\texttt{AnthropicAdapter}} --- connects to Anthropic's Claude models.
 \item \textbf{\texttt{HuggingFaceAdapter}} --- runs models locally via the Transformers library.
-  Supports both v4 and v5 code paths, including SDPA attention and async streaming on v5.
+  It needs Transformers v5, and uses SDPA attention and async streaming. The constructor
+  takes the decoding mode (\texttt{do\_sample}); generation defaults are \texttt{ChatModel}'s
+  \texttt{options}.
 \item \textbf{\texttt{OllamaAdapter}} --- connects to a locally running Ollama server for
-  locally hosted open models.
+  locally hosted open models. On its first call it reads what the served model declares from
+  the server. Generation defaults are \texttt{ChatModel}'s \texttt{options}.
 \item \textbf{\texttt{LoadBalancerAdapter}} --- connects to a \texttt{vllm\_load\_manager} service
   that distributes inference requests across one or more GPU nodes. This adapter is designed
   for shared lab or classroom infrastructure where multiple agents or users need to share a
   centralized inference backend. It validates the model against the manager's supported-models
-  endpoint at initialization and retries once on transient failures.
+  endpoint on the first call and makes one request per attempt. Generation defaults are
+  \texttt{ChatModel}'s \texttt{options}.
 \end{itemize}
 
-All adapters expose the same \texttt{invoke} / \texttt{ainvoke} / \texttt{stream} /
-\texttt{astream} interface, so swapping one for another requires no changes to the planner,
+Every model exposes the same \texttt{ainvoke} / \texttt{astream} interface, so swapping one for another requires no changes to the planner,
 agent, or tool code above it.
 
 \section{The MCP Integration Layer (modules/mcp/)}\label{the-mcp-integration-layer-modulesmcp}
@@ -282,46 +289,37 @@ agent, or tool code above it.
 The \texttt{modules/mcp/} package gives FAIR agents first-class access to tools
 provided by external Model Context Protocol (MCP) servers. This is more than a
 demo convenience: the entire MCP client and server infrastructure lives inside the
-\texttt{fairlib} package and is importable directly from \texttt{fairlib}.
+\texttt{fairlib} package, and its registry and server are importable directly
+from \texttt{fairlib}.
 
 \begin{itemize}
 \item
-  \textbf{\texttt{modules/mcp/client/mcp\_client.py} --- \texttt{MCPClient}:} The
-  low-level async client that manages the lifecycle of a connection to an MCP
-  server (either \texttt{stdio} subprocess or \texttt{SSE} HTTP transport). It
-  handles session initialization, capability negotiation, and tool invocation.
-\item
-  \textbf{\texttt{modules/mcp/client/mcp\_tool\_adapter.py} --- \texttt{MCPToolAdapter}:}
-  Wraps an individual MCP tool so it satisfies the \texttt{AbstractTool} interface.
-  This is the bridge that allows an MCP-provided tool to be registered in a
-  standard \texttt{ToolRegistry} or a \texttt{CompositeToolRegistry}.
-\item
-  \textbf{\texttt{modules/mcp/client/mcp\_tool\_registry.py} --- \texttt{MCPToolRegistry}:}
-  A full \texttt{AbstractToolRegistry} implementation that discovers and wraps all
-  tools exposed by one or more MCP servers. Supports an optional \texttt{tool\_prefix}
-  to avoid name collisions when combining local and MCP tools.
+  \textbf{\texttt{modules/mcp/client/mcp\_tool\_source.py} --- \texttt{MCPToolSource}:}
+  A \texttt{ToolSource} that connects to one or more
+  MCP servers (a \texttt{stdio} subprocess, or an HTTP server over the \texttt{SSE}
+  or the \texttt{Streamable HTTP} transport, with a bearer token when it needs one),
+  discovers the tools each one exposes, and wraps each tool so it satisfies the
+  \texttt{AbstractTool} interface. Supports an optional \texttt{tool\_prefix}
+  to avoid name collisions when combining local and MCP tools. The connection
+  client and the per-tool wrapper it builds (\texttt{mcp\_client.py} and
+  \texttt{mcp\_tool\_adapter.py}) are internal to the package.
 \item
   \textbf{\texttt{modules/mcp/server/mcp\_server.py} --- \texttt{MCPServer}:}
-  Allows a FAIR agent or tool to be exposed as an MCP server, making it callable
-  by other MCP clients such as Claude Desktop.
-\item
-  \textbf{\texttt{CompositeToolRegistry}} (in \texttt{modules/action/tools/composite\_registry.py}):
-  Merges multiple \texttt{AbstractToolRegistry} instances into a single interface
-  for the \texttt{ToolExecutor}. This is the standard way to combine a local
-  \texttt{ToolRegistry} with an \texttt{MCPToolRegistry} so the planner can
-  address both transparently.
-\item
-  \textbf{\texttt{create\_mcp\_enhanced\_registry}} (in \texttt{modules/mcp/\_\_init\_\_.py}):
-  A convenience helper that takes a list of \texttt{MCPServerConfig} objects and
-  a local registry, connects to the specified servers, and returns a ready-to-use
-  \texttt{CompositeToolRegistry}.
+  Exposes the tools of an executor as an MCP server, making them callable by
+  other MCP clients such as Claude Desktop. Every call goes through that
+  executor, so its security manager applies.
 \end{itemize}
 
 MCP connections are configured with \texttt{MCPServerConfig} Pydantic objects
 (importable from \texttt{fairlib}). Each config specifies the transport
-(\texttt{stdio} or \texttt{sse}), the command or URL, and any environment
-variables the server needs. A global \texttt{MCPSettings} section in
-\texttt{settings.yml} can hold a list of server configs to connect at startup.
+(\texttt{stdio}, \texttt{sse} or \texttt{streamable\_http}), the command or URL,
+any environment variables a stdio server needs, and, for an HTTP server, extra
+request headers and a bearer token (\texttt{auth\_token}, a secret that no
+error, log or trace renders). A config whose fields do not fit its transport is
+refused when it is built. The configs are passed to \texttt{MCPToolSource},
+and \texttt{ToolRegistry.add\_source} feeds its tools to a registry, beside any
+tools registered there. A run connects to each server and raises a typed
+\texttt{MCPError} when one cannot be reached.
 
 \section{The Developer's Toolkit: the \texttt{fairlib}
 Import Surface and the

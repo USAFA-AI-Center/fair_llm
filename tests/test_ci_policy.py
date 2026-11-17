@@ -1,9 +1,11 @@
+# tests/test_ci_policy.py
 """CI and security policy: the workflows, the Makefile gates, the pip-audit
 baseline, the Semgrep rules and the Action pins hold the shape they are
 reviewed in."""
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import shutil
@@ -82,7 +84,7 @@ def test_ci_installs_from_the_lock_not_requirements_txt() -> None:
     assert "if [" not in integrity
     assert "set -e;" in integrity
     assert "diff -u -I '^#' requirements.txt" in integrity
-    assert "diff -u build-constraints.txt" in integrity
+    assert 'diff -u build-constraints.txt "$$tmpdir/build-constraints.txt"' in integrity
 
 
 _DRIFT_STUB = """\
@@ -198,19 +200,19 @@ def test_codeowners_covers_control_plane() -> None:
     assert ".gitleaks.toml" in text
 
 
-def test_semgrep_avoid_eval_does_not_exclude_safe_calculator() -> None:
+def test_semgrep_avoid_eval_does_not_exclude_simple_calculator() -> None:
     """Dead exclude would blind avoid-eval on the AST-walker calculator."""
     data = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
     by_id = {r["id"]: r for r in data["rules"]}
     rule = by_id["fairlib.avoid-eval"]
     excludes = (rule.get("paths") or {}).get("exclude") or []
     assert (
-        "fairlib/modules/action/tools/builtin_tools/safe_calculator.py" not in excludes
+        "fairlib/modules/action/tools/builtin_tools/simple_calculator.py"
+        not in excludes
     )
     # Load-bearing excludes remain on sister rules.
     exec_ex = by_id["fairlib.avoid-exec"]["paths"]["exclude"]
-    assert "fairlib/modules/security/code_run.py" in exec_ex
-    assert "fairlib/modules/security/basic_security_manager.py" not in exec_ex
+    assert [path for path in exec_ex if path.startswith("fairlib/")] == []
     assert "tests/modules/security/test_secure_configuration.py" in exec_ex
 
 
@@ -339,6 +341,56 @@ def test_package_smoke_checks_the_evaluation_data_ships() -> None:
     assert '"fairlib.evaluation" = ["fixtures/**/*"]' in pyproject
 
 
+def _escape_suite_imports() -> set[str]:
+    """Each file under tests/ that importing the escape suite runs, read with ast."""
+    closure: set[str] = set()
+    waiting = ["tests/modules/security/test_isolation_escape.py"]
+    while waiting:
+        relative = waiting.pop()
+        if relative in closure:
+            continue
+        closure.add(relative)
+        package = relative.split("/")[:-1]
+        tree = ast.parse((ROOT / relative).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                named = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                anchor = package[: len(package) - node.level + 1] if node.level else []
+                base = ".".join(anchor + ([node.module] if node.module else []))
+                named = [base, *(f"{base}.{alias.name}" for alias in node.names)]
+            else:
+                continue
+            for name in named:
+                parts = name.split(".")
+                if parts[0] != "tests":
+                    continue
+                for depth in range(1, len(parts) + 1):
+                    stem = "/".join(parts[:depth])
+                    for candidate in (f"{stem}/__init__.py", f"{stem}.py"):
+                        if (ROOT / candidate).is_file():
+                            waiting.append(candidate)
+    return closure
+
+
+def _escape_suite_copies(makefile: str) -> set[str]:
+    """The files the package-smoke recipe copies beside the installed wheel."""
+    block = _makefile_recipe(makefile, "package-smoke")
+    loop = re.search(r"for copied in (.*?); do", block, flags=re.DOTALL)
+    assert loop is not None, "package-smoke names no list of files to copy"
+    return set(re.findall(r"tests/[\w/]+\.py", loop.group(1)))
+
+
+def test_package_smoke_copies_what_the_escape_suite_imports() -> None:
+    """A helper the recipe leaves behind fails collection on a runner alone, so the
+    suite's import closure is held against the copied list here."""
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert _escape_suite_copies(makefile) == _escape_suite_imports()
+    block = _makefile_recipe(makefile, "package-smoke")
+    assert "not from the wheel" in block
+    assert "sed " not in block
+
+
 def test_pip_audit_ignore_expiry_must_be_one_well_formed_date() -> None:
     """A malformed expires= is refused as invalid, and a second one is refused."""
     from datetime import date
@@ -432,7 +484,10 @@ def test_the_standalone_security_row_is_a_make_target() -> None:
     assert (
         "$(UV) export --locked --extra openai --extra test --no-emit-project" in block
     )
-    assert "-m pytest tests/modules/security -q -p no:cacheprovider" in block
+    assert "-m pytest tests/modules/security " in block
+    assert "tests/core/test_sandbox_worker.py" in block
+    assert "tests/core/test_sandbox_protocol.py" in block
+    assert "-q -p no:cacheprovider" in block
     assert "trap" in block
     deep = _makefile_recipe(makefile, "qa-deep")
     assert "qa-standalone" in deep
@@ -512,3 +567,21 @@ def test_every_action_is_pinned_by_commit_sha() -> None:
             assert re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", target), where
             assert re.fullmatch(r"\s+# v\d+(\.\d+){0,2}", rest), where
     assert seen
+
+
+def test_every_python_file_names_its_own_path_on_its_first_line() -> None:
+    """A moved file whose path comment was not updated fails here."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "*.py"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split()
+    wrong = []
+    for name in tracked:
+        lines = (ROOT / name).read_text(encoding="utf-8").splitlines()
+        at = 1 if lines[0].startswith("#!") else 0
+        if lines[at : at + 1] != [f"# {name}"]:
+            wrong.append(name)
+    assert wrong == []

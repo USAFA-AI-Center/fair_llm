@@ -1,3 +1,4 @@
+# tests/modules/mcp/test_mcp_schema_fallback.py
 """An MCP tool whose input schema cannot be synthesized is an open bag the executor passes on."""
 
 from __future__ import annotations
@@ -14,16 +15,19 @@ from fairlib.core.prompts.schema_render import (
     NO_FIELDS_CLOSED_LINE,
     NO_FIELDS_UNLISTED_LINE,
 )
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import UnlistedKeysInput, input_json_schema
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import MediaResult
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
+from tests.dispatching import dispatch_one
+from tests.tool_context import call_context
 
 
 def _adapter(schema: dict) -> tuple[MCPToolAdapter, MagicMock]:
     client = MagicMock()
     client.name = "server"
-    client.call_tool = AsyncMock(return_value="ok")
+    client.call_tool = AsyncMock(return_value=MediaResult(result="ok"))
     adapter = MCPToolAdapter(
         client, {"name": "odd", "description": "An odd tool.", "inputSchema": schema}
     )
@@ -49,12 +53,12 @@ def test_a_schema_synthesis_cannot_build_falls_back_to_an_open_bag(monkeypatch):
     registry = ToolRegistry()
     registry.register_tool(adapter)
     executor = ToolExecutor(registry)
-    asyncio.run(executor.aexecute("odd", {"__init__": "x"}))
+    asyncio.run(dispatch_one(executor, "odd", {"__init__": "x"}))
     assert client.call_tool.await_count == 1
     # The executor passes an undeclared key on to the open bag; the adapter
     # itself refuses a key the server's schema does not declare.
     with pytest.raises(ToolInputValidationError, match="'other'"):
-        asyncio.run(executor.aexecute("odd", {"__init__": "x", "other": 1}))
+        asyncio.run(dispatch_one(executor, "odd", {"__init__": "x", "other": 1}))
     assert client.call_tool.await_count == 1
 
 
@@ -119,7 +123,7 @@ def test_a_fallback_display_name_never_takes_another_propertys_wire_key(hygiene_
     assert keys == ["field_0_0", "field_0"]
     registry = ToolRegistry()
     registry.register_tool(adapter)
-    asyncio.run(ToolExecutor(registry).aexecute("odd", {"field_0": "X"}))
+    asyncio.run(dispatch_one(ToolExecutor(registry), "odd", {"field_0": "X"}))
     client.call_tool.assert_awaited_once_with("odd", {"field_0": "X"})
 
 
@@ -129,7 +133,7 @@ def test_a_schema_property_and_a_field_0_property_each_reach_their_own_key():
     )
     registry = ToolRegistry()
     registry.register_tool(adapter)
-    asyncio.run(ToolExecutor(registry).aexecute("odd", {"field_0": "X"}))
+    asyncio.run(dispatch_one(ToolExecutor(registry), "odd", {"field_0": "X"}))
     client.call_tool.assert_awaited_once_with("odd", {"field_0": "X"})
 
 
@@ -143,7 +147,7 @@ def test_a_no_property_tool_refusal_quotes_a_long_key_bounded_with_the_hint():
     registry = ToolRegistry()
     registry.register_tool(adapter)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(ToolExecutor(registry).aexecute("odd", {long_key: 1}))
+        asyncio.run(dispatch_one(ToolExecutor(registry), "odd", {long_key: 1}))
     message = str(caught.value)
     assert "k" * (MAX_QUOTED_KEY_CHARS + 1) not in message
     assert "k" * (MAX_QUOTED_KEY_CHARS // 2) in message
@@ -161,7 +165,7 @@ def test_two_raw_names_that_clean_alike_each_reach_their_own_key(hygiene_on):
     assert keys == ["x y_0", "x y"]
     registry = ToolRegistry()
     registry.register_tool(adapter)
-    asyncio.run(ToolExecutor(registry).aexecute("odd", {"x y_0": "A", "x y": "B"}))
+    asyncio.run(dispatch_one(ToolExecutor(registry), "odd", {"x y_0": "A", "x y": "B"}))
     client.call_tool.assert_awaited_once_with("odd", {"x\ny": "A", "x y": "B"})
 
 
@@ -181,8 +185,9 @@ def test_an_open_bag_refusal_hint_lists_the_keys_the_server_declares(monkeypatch
     assert adapter.input_schema.model_fields == {}
     tool_input = adapter.input_schema.model_validate({"path": "x", "colour": "red"})
     with pytest.raises(ToolInputValidationError, match="'colour'") as caught:
-        asyncio.run(adapter.acall(tool_input))
+        asyncio.run(adapter.acall(tool_input, call_context(adapter)))
     hint = caught.value.schema_hint
+    assert hint is not None
     assert NO_FIELDS_CLOSED_LINE not in hint
     for key in ("path", "mode", "depth"):
         assert f"    {key} (declared by the server)" in hint
@@ -221,12 +226,12 @@ def test_the_executor_refuses_a_key_to_a_no_property_tool_and_sends_the_empty_ob
     registry.register_tool(adapter)
     executor = ToolExecutor(registry)
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(executor.aexecute("odd", {"query": "x"}))
+        asyncio.run(dispatch_one(executor, "odd", {"query": "x"}))
     assert (
         caught.value.schema_hint == f"{NO_FIELDS_CLOSED_LINE}\n    Example input: {{}}"
     )
     assert client.call_tool.await_count == 0
-    asyncio.run(executor.aexecute("odd", {}))
+    asyncio.run(dispatch_one(executor, "odd", {}))
     client.call_tool.assert_awaited_once_with("odd", {})
 
 
@@ -282,8 +287,9 @@ def test_a_permissive_tool_says_declared_in_its_catalog_and_its_refusal(
     assert entry.render() == f"- odd: An odd tool.\n{NO_FIELDS_UNLISTED_LINE}"
     tool_input = adapter.input_schema.model_validate({"path": "x", "colour": "red"})
     with pytest.raises(ToolInputValidationError, match="'colour'") as caught:
-        asyncio.run(adapter.acall(tool_input))
+        asyncio.run(adapter.acall(tool_input, call_context(adapter)))
     hint = caught.value.schema_hint
+    assert hint is not None
     for key in ("path", "mode", "depth"):
         assert f"    {key} (declared by the server)" in hint
     assert client.call_tool.await_count == 0
@@ -296,10 +302,11 @@ def test_a_permissive_tool_refusal_quotes_a_long_key_bounded(monkeypatch):
     long_key = "k" * 500
     tool_input = adapter.input_schema.model_validate({long_key: 1})
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(adapter.acall(tool_input))
+        asyncio.run(adapter.acall(tool_input, call_context(adapter)))
     message = str(caught.value)
     assert "k" * (MAX_QUOTED_KEY_CHARS + 1) not in message
     assert "k" * (MAX_QUOTED_KEY_CHARS // 2) in message
+    assert caught.value.schema_hint is not None
     assert "    path (declared by the server)" in caught.value.schema_hint
     assert client.call_tool.await_count == 0
 

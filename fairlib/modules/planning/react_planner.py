@@ -1,4 +1,4 @@
-# fairlib.modules.planning/react_planner.py
+# fairlib/modules/planning/react_planner.py
 """The ReAct planner: one class whose reply format and per-turn count are settings.
 
 ReActPlanner drives the ReAct loop for every configuration: it merges the
@@ -22,21 +22,8 @@ when the planner is built, choose what a reply looks like:
 by reading text completions under a format contract. A native
 tool-calling planner has no contract to merge and no text to read.
 
-fairlib ships no prompt content. The planner contributes the mandatory
-format instructions (in code, not overridable) and the live tool catalog
-rendered from the registry. Role, workflow guidance, and worked examples are
-application content supplied through the prompt_builder parameter or
-property.
-
-Every example in the builder must parse through the planner's own reader.
-The check runs when the prompt is prepared and raises ConfigurationError
-naming the example, so an example that teaches a shape the reader rejects
-fails once, loudly, and does not cost a retry on every call.
-
-The prepared builder is cached per (source builder, catalog snapshot) so a
-long run does not re-render every tool schema per step. Re-assigning
-prompt_builder or tool_registry, or a catalog entry change, invalidates it;
-in-place edits are not detected and need invalidate_prompt_cache().
+Every call prepares its prompt from the live builder and registry, so an
+edit to either, in place or by assignment, reaches the next call.
 
 Each call takes one of two paths, decided per call. On the constrained path
 the model declares response_schema and can express the planner's action
@@ -48,7 +35,7 @@ takes the text path, the fallback for a route with no constraint: the reply
 is read in the configured reply format, every JSON value with
 read_json_strict, nothing repaired, and a tool_input that is not one JSON
 object refused. The switch (planner.constrained_decoding, or the planner's
-keyword) is read on every call; stream is read when the planner is built.
+keyword) and stream are read when the planner is built.
 
 A stored turn is written in the shape the reader of its path accepts, so
 history reinforces the format the model is expected to emit. JSON turns
@@ -56,10 +43,10 @@ are serialized on one line (json.dumps with its default separators), so a
 deep tool input costs its own size in memory.
 """
 
-import asyncio
 import copy
 import dataclasses
 import json
+from enum import Enum
 from typing import (
     Any,
     Callable,
@@ -68,21 +55,26 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
-    Tuple,
     Union,
+    cast,
 )
 
-from fairlib.core.errors import ConfigurationError, FairlibError, PlannerParseError
+from fairlib.core.chat_model import ChatModel, checked_chat_model
+from fairlib.core.errors import (
+    ConfigurationError,
+    FairlibError,
+    PlannerParseError,
+)
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ConstrainedDecodingDeclinedEvent, StreamSource
 from fairlib.core.generation_options import (
     checked_generation_options,
     current_generation_options,
 )
-from fairlib.core.interfaces.event_bus import AbstractEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel, declares_response_schema
-from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
-from fairlib.core.interfaces.tools import AbstractToolRegistry, tool_name_refusal
+from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.streaming import AbstractStreamFilter
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS, read_json_strict
 from fairlib.core.limits import (
     bounded,
@@ -96,32 +88,43 @@ from fairlib.core.limits import (
 from fairlib.core.log import get_logger
 from fairlib.core.message import (
     FINAL_ANSWER_TOOL,
-    OBSERVATION_MARKER_KEY,
-    OBSERVATION_PREFIX,
+    OBSERVATION_OPEN,
     Action,
     FinalAnswer,
     Message,
+    Observation,
+    Provenance,
     Thought,
     ToolCallBatch,
     Usage,
+    current_request_index,
+    observation_text,
 )
 from fairlib.core.model_invocation import reply_usage, resolve_model_identity
-from fairlib.core.persistence import strict_json_data
-from fairlib.core.prompts import FormatInstruction, PromptBuilder, ToolInstruction
+from fairlib.core.persistence import plain_containers, strict_json_data
+from fairlib.core.prompts import (
+    Example,
+    FormatInstruction,
+    PromptBuilder,
+    ToolInstruction,
+)
 from fairlib.core.prompts.items import ToolCatalogEntry, entry_name
 from fairlib.core.prompts.models import PromptCapture, PromptContent
 from fairlib.core.prompts.schema_render import render_schema_hint
+from fairlib.core.session_log import rendered_step
 from fairlib.core.streaming import consume_model_stream
-from fairlib.core.tool_input_schema import FinalAnswerInput, action_json_schema
-from fairlib.modules.planning.example_turns import (
-    json_example_turns,
-    strip_assistant_labels,
+from fairlib.core.tool_declarations import tool_name_refusal
+from fairlib.core.tool_input_schema import (
+    FinalAnswerInput,
+    action_json_schema,
 )
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import ModelNeeds
 from fairlib.modules.planning.key_value_reply import (
     KEY_VALUE_REPLY_SHAPE,
-    key_value_blocks,
     key_value_example_call,
     key_value_format_instructions,
+    key_value_name_refusal,
     key_value_shape_error_text,
     key_value_thought_carries,
     key_value_turn_text,
@@ -129,20 +132,49 @@ from fairlib.modules.planning.key_value_reply import (
     missing_key_value_labels,
 )
 from fairlib.modules.planning.parse_helpers import names_final_answer
+from fairlib.modules.planning.streaming import (
+    JsonFinalAnswerStreamFilter,
+    KVFinalAnswerStreamFilter,
+)
 
 logger = get_logger(__name__)
 
-# Catalog snapshot: (entry name, entry object) pairs sorted by name. The
-# cache holds the entry objects strongly and compares them by identity, so a
-# replaced tool whose address is recycled cannot produce a false hit.
-_CatalogSnapshot = Tuple[Tuple[str, object], ...]
-# Prompt-cache entry: (source builder, catalog snapshot, prepared builder).
-_PreparedCache = Tuple[PromptBuilder, _CatalogSnapshot, PromptBuilder]
-# Action-schema cache entry: (catalog snapshot, action schema).
-_SchemaCache = Tuple[_CatalogSnapshot, Dict[str, Any]]
-
 # Bound on a model's decline reason carried by ConstrainedDecodingDeclinedEvent.
 _DECLINE_REASON_CHARS = 500
+
+
+class ReplyFormat(Enum):
+    """The wire format a ReActPlanner text-path call asks the model to write.
+
+    KEY_VALUE: the Thought / Action / tool_name / tool_input lines.
+    JSON_ACTION: one JSON object holding a thought and the action, or the
+    actions, the planner parses.
+    """
+
+    KEY_VALUE = "key_value"
+    JSON_ACTION = "json_action"
+
+
+def _reply_format(value: object) -> ReplyFormat:
+    """value as a ReplyFormat: a member, or the exact str value of one.
+
+    An agent document records the format by its value, so a planner a
+    document rebuilds receives the value.
+
+    Raises:
+        ConfigurationError: When value is neither a member nor a member's value.
+    """
+    if exact_isinstance(value, ReplyFormat):
+        return value
+    if type(value) is str:
+        for member in ReplyFormat:
+            if value == member.value:
+                return member
+    shown = f" {bounded(value, 40)!r}" if type(value) is str else ""
+    raise ConfigurationError(
+        "ReActPlanner reply_format must be a ReplyFormat member or its value "
+        f"('key_value' or 'json_action'); got {type_name(value)}{shown}."
+    )
 
 
 class _CallPath(NamedTuple):
@@ -243,7 +275,11 @@ def json_format_instructions(max_actions_per_turn: int = 1) -> List[FormatInstru
         count = (
             f"\n\nA turn holds at most {max_actions_per_turn} actions. "
             "An input can use only results you have already seen in an "
-            "Observation."
+            "observation. Calls that do not need each other's results go in the "
+            "same turn. For example, two such calls in one turn: "
+            '{"thought": "[your reasoning]", "actions": [{"tool_name": "[a tool]", '
+            '"tool_input": [its input]}, {"tool_name": "[another tool]", '
+            '"tool_input": [its input]}]}'
         )
         alone = (
             "\n- 'final_answer' must be the only action in the array when you use it."
@@ -284,22 +320,17 @@ _BATCH_FINAL_ANSWER_SUMMARY = (
 
 
 # The stop sequence a text planner's own call adds when the model declares
-# stop: the label that starts a tool's observation, so a reply ends before a
+# stop: a line that opens an observation block, so a reply ends before a
 # model writes an observation of its own.
-_ACTION_BOUNDARY_STOP = "\nObservation:"
+_ACTION_BOUNDARY_STOP = "\n" + OBSERVATION_OPEN
 
 # The user turn a continuation step sends; see ReActPlanner._continuation_prompt.
 _CONTINUATION_PROMPT = (
-    "Review the original user request and the observations in the history. If "
-    "an observation reports an error or a failed check, that step did not "
-    "work: correct the call or try another way, and never describe it as a "
-    "success or make up its output. Use the 'final_answer' tool only when the "
-    "observations show everything the original request asks for, and report "
-    "it as the observations show it; a confirmation that a change was made "
-    "answers only the request to make it, and anything the request asks you "
-    "to report must appear in an observation first. Otherwise perform the "
-    "very next remaining step of the original request; do not add checks the "
-    "user did not ask for."
+    "Compare the user's original request with the observations so far. If an "
+    "observation shows something is still wrong, fix it with another tool "
+    "call. If nothing is still wrong and the user's original request is done "
+    "or cannot be completed, call the 'final_answer' tool and report what the "
+    "observations show."
 )
 
 
@@ -307,20 +338,27 @@ class ReActPlanner(AbstractPlanner):
     """The ReAct planner; its reply format and per-turn action count are settings.
 
     Owns construction, the builder and registry properties, the mandatory-
-    instruction merge, catalog attachment, plan/aplan, the reply readers of
-    both formats, the stored-turn serializer and the prompt cache. A custom
+    instruction merge, catalog attachment, aplan, the reply readers of
+    both formats and the stored-turn serializer. A custom
     prompt_builder has the mandatory format instructions merged
     automatically, so role_definition and examples can be customized
     without breaking parsing.
     """
 
+    # The planner needs nothing of the native tool path: it offers its tools
+    # in the system prompt, reads each step from the reply text, and keeps
+    # observations as user turns. The schema it constrains a reply with and
+    # the stop sequence it ends a reply on are each added only when the model
+    # declares the option, so neither is a need.
+    model_needs = ModelNeeds()
+
     def __init__(
         self,
-        llm: AbstractChatModel,
-        tool_registry: AbstractToolRegistry,
+        llm: ChatModel,
+        tool_registry: Optional[ToolRegistry] = None,
         prompt_builder: Optional[PromptBuilder] = None,
         *,
-        reply_format: ReplyFormat = ReplyFormat.JSON_ACTION,
+        reply_format: Union[ReplyFormat, str] = ReplyFormat.JSON_ACTION,
         max_actions_per_turn: int = 1,
         stream: Optional[bool] = None,
         constrained_decoding: Optional[bool] = None,
@@ -329,9 +367,14 @@ class ReActPlanner(AbstractPlanner):
 
         reply_format is the format a text-path call asks for (a
         constrained call asks for the JSON action object whatever it is),
+        a ReplyFormat member or its value, the form an agent document
+        records it in,
         and max_actions_per_turn the most tool calls one reply holds. Both
-        are fixed for the planner's lifetime, because the prepared prompt
-        is cached per path.
+        are fixed for the planner's lifetime.
+
+        tool_registry holds the tools the catalog offers; None gives the
+        planner a fresh empty ToolRegistry, so it offers only final_answer
+        until a tool is registered on planner.tool_registry.
 
         stream controls whether aplan consumes the model via astream and
         emits ModelStream events on the bound bus; None falls back to the
@@ -340,26 +383,21 @@ class ReActPlanner(AbstractPlanner):
         plan result is identical either way.
 
         constrained_decoding beats the setting planner.constrained_decoding
-        when given; None follows the setting. It is read on every call,
-        while stream is read here, once.
+        when given; None follows the setting. The setting is read here, once,
+        as stream is, so the memory renderer reads no setting.
 
         Raises:
-            ConfigurationError: When reply_format is not a ReplyFormat
-                member, max_actions_per_turn is not an int of at least 1,
-                KEY_VALUE is asked for with more than one action per turn,
-                tool_registry is None, or constrained_decoding is not None
-                or a bool.
+            ConfigurationError: When llm is not a ChatModel, reply_format is not a
+                ReplyFormat member or its value, max_actions_per_turn is not an
+                int of at least 1, KEY_VALUE is asked for with more than one
+                action per turn, or constrained_decoding is not None or a bool.
         """
         # Resolve the streaming flag from the centralized config;
         # required=True turns a missing value into a typed ConfigurationError.
         from fairlib.core.config import resolve_setting
 
-        if not exact_isinstance(reply_format, ReplyFormat):
-            raise ConfigurationError(
-                "ReActPlanner reply_format must be a ReplyFormat member "
-                "(ReplyFormat.JSON_ACTION or ReplyFormat.KEY_VALUE); got "
-                f"{type_name(reply_format)}."
-            )
+        llm = checked_chat_model(llm, "ReActPlanner")
+        reply_format = _reply_format(reply_format)
         count = exact_int(
             max_actions_per_turn, "ReActPlanner max_actions_per_turn", minimum=1
         )
@@ -374,17 +412,17 @@ class ReActPlanner(AbstractPlanner):
         self._reply_format = reply_format
         self._max_actions_per_turn = count
         self._constrained_decoding = constrained_decoding
+        self._constrained_setting = (
+            resolve_setting(None, "planner", "constrained_decoding", required=True)
+            is True
+        )
         self._llm = llm
-        # The cache slots exist before tool_registry is assigned because the
-        # setter clears them.
-        self._prepared_cache: Optional[Dict[bool, _PreparedCache]] = None
-        self._schema_cache: Optional[_SchemaCache] = None
         self.tool_registry = tool_registry
         self._user_prompt_builder = prompt_builder
         self._stream = bool(
             resolve_setting(stream, "streaming", "enabled", required=True)
         )
-        self._event_bus: Optional[AbstractEventBus] = None
+        self._event_bus: Optional[AgentEventBus] = None
         # The default builder is empty: fairlib ships no prompt content.
         self._default_builder = PromptBuilder()
 
@@ -404,17 +442,17 @@ class ReActPlanner(AbstractPlanner):
         return self._max_actions_per_turn > 1
 
     @property
-    def llm(self) -> AbstractChatModel:
+    def llm(self) -> ChatModel:
         """The chat model this planner invokes for plan steps."""
         return self._llm
 
     @llm.setter
-    def llm(self, value: AbstractChatModel) -> None:
-        self._llm = value
+    def llm(self, value: ChatModel) -> None:
+        self._llm = checked_chat_model(value, "ReActPlanner.llm")
 
-    def bind_event_bus(self, bus: AbstractEventBus) -> None:
-        """Bind the bus that receives the planner's recovery and stream events."""
-        self._event_bus = bus
+    def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
+        """Send the planner's recovery and stream events to events; None detaches them."""
+        self._event_bus = events
 
     # The format rules and the reply reader of the configured format.
 
@@ -425,8 +463,7 @@ class ReActPlanner(AbstractPlanner):
         the other breaks every turn, and they are merged ahead of any
         builder content, so the contract cannot be customized away. Each is
         named, so no application entry can take one of those names. They
-        are constant for the planner's lifetime: the prepared prompt is
-        cached and these rules are not part of the cache key.
+        are constant for the planner's lifetime.
         """
         if self.reply_format is ReplyFormat.KEY_VALUE:
             return key_value_format_instructions()
@@ -445,36 +482,6 @@ class ReActPlanner(AbstractPlanner):
         if self.reply_format is ReplyFormat.KEY_VALUE:
             return self._parse_key_value(response_text)
         return self._parse_json_action(response_text)
-
-    def _example_turns(self, text: str) -> List[str]:
-        """The response turns a worked example demonstrates, in the configured format.
-
-        The JSON objects that start a line are turns in every format; an
-        object later on a line, such as an observation's payload, is not a
-        turn. A key-value planner also takes its key-value blocks, a
-        transcript's assistant labels dropped first, so an example written
-        as "assistant: Thought: ..." splits like a bare response.
-        """
-        if self.reply_format is ReplyFormat.KEY_VALUE:
-            return key_value_blocks(strip_assistant_labels(text)) + json_example_turns(
-                text
-            )
-        return json_example_turns(text)
-
-    def validate_examples(self) -> None:
-        """Check that every example in the prompt parses through this planner.
-
-        Each example is split into the response turns it demonstrates, and
-        every turn goes through the text-path parser (_parse_response).
-        Planning runs this check itself when it prepares the prompt; call
-        it directly to check a builder before any model call.
-
-        Raises:
-            ConfigurationError: When an example demonstrates no response
-                turn in this planner's format, or one of its turns does not
-                parse.
-        """
-        self._check_examples(self.prompt_builder)
 
     def _constrained_instructions(self) -> List[FormatInstruction]:
         """The format rules a constrained call's prompt carries.
@@ -499,44 +506,54 @@ class ReActPlanner(AbstractPlanner):
             if instruction.name is not None
         )
 
-    def _check_examples(self, builder: PromptBuilder) -> None:
-        """Parse every turn of every example in builder, or refuse the builder.
+    def _check_examples(self, builder: PromptBuilder, path: _CallPath) -> None:
+        """Refuse an example whose turns the reader of path would not read back.
 
-        Each turn is read by the text path (_parse_response), whichever path
-        a call then takes: an example is application content, and on a
-        constrained call the schema decides the reply's shape.
+        Each step's turn, rendered as history renders it, must read back
+        through the reader of path as the same thought, tool names and
+        inputs, or the same final answer. The builder refuses a call or a
+        result its tool catalog would not take when it renders the example.
         """
-        # The parse runs on a copy with no bus bound, so checking an example
-        # emits no event a live response would.
-        probe = copy.copy(self)
-        probe._event_bus = None
         planner_name = type(self).__name__
         for index, example in enumerate(builder.examples, start=1):
+            if not exact_isinstance(example, Example):
+                raise ConfigurationError(
+                    f"{planner_name}: example {index} is {type_name(example)}, "
+                    "not an Example."
+                )
             label = f"example {index}"
             name = entry_name(example)
             if name is not None:
                 label += f" ({name!r})"
-            if not exact_isinstance(example.text, str):
-                raise ConfigurationError(
-                    f"{planner_name}: {label} is not text; an example is the "
-                    "transcript string the prompt shows the model."
-                )
-            # Read as plain text, so a str subclass's own methods never run.
-            turns = self._example_turns(exact_str(example.text))
-            if not turns:
-                raise ConfigurationError(
-                    f"{planner_name}: {label} demonstrates no response turn in "
-                    "this planner's format, so it teaches the model a shape the "
-                    "parser does not accept."
-                )
-            for number, turn in enumerate(turns, start=1):
+            for number, step in enumerate(example.steps, start=1):
+                if exact_isinstance(step, Observation):
+                    continue
                 try:
-                    probe._parse_response(turn)
-                except PlannerParseError as exc:
+                    self._check_example_step(
+                        cast(Union[ToolCallBatch, FinalAnswer], step), path
+                    )
+                except FairlibError as exc:
                     raise ConfigurationError(
-                        f"{planner_name}: turn {number} of {label} does not "
-                        f"parse: {exception_text(exc)}"
+                        f"{planner_name}: step {number} of {label}: "
+                        f"{exception_text(exc)}"
                     ) from exc
+
+    def _check_example_step(
+        self, step: Union[ToolCallBatch, FinalAnswer], path: _CallPath
+    ) -> None:
+        """Refuse one example step, as _check_examples states."""
+        try:
+            read = self._parse_reply(rendered_step(self, step).text, path)
+        except PlannerParseError as exc:
+            raise ConfigurationError(
+                f"its turn does not read back through this planner's reader: "
+                f"{exception_text(exc)}"
+            ) from exc
+        if _step_shape(read) != _step_shape(step):
+            raise ConfigurationError(
+                "its turn reads back as another step, so the example would "
+                "teach a turn the planner reads differently."
+            )
 
     @staticmethod
     def _example_call(fmt: ReplyFormat) -> Callable[[str, str], str]:
@@ -579,20 +596,6 @@ class ReActPlanner(AbstractPlanner):
         )
         builder.tool_instructions.append(self._final_answer_instruction(fmt))
 
-    def _catalog_snapshot(self) -> _CatalogSnapshot:
-        """The attachable catalog as (name, entry object) pairs, name-sorted.
-
-        Registering, removing, or replacing a tool under the same name
-        changes the snapshot and invalidates the prompt cache. Mutating a
-        tool in place is not detected; call invalidate_prompt_cache().
-        """
-        return tuple(
-            sorted(
-                self.tool_registry.get_all_tools().items(),
-                key=lambda pair: pair[0],
-            )
-        )
-
     def _with_boundary_stop(self, options: Dict[str, Any]) -> Dict[str, Any]:
         """The call's options with the action boundary added as a stop sequence.
 
@@ -616,12 +619,9 @@ class ReActPlanner(AbstractPlanner):
                 hold as many sequences as the model takes, so the boundary
                 cannot be added.
         """
-        llm = self.llm
-        if llm is None:
-            return options
-        capabilities = llm.get_model_capabilities()
+        capabilities = self.llm.get_model_capabilities()
         declared = capabilities.generation_options
-        if type(declared) is not frozenset or "stop" not in declared:
+        if "stop" not in declared:
             return options
         stops: List[str] = []
         # Each entry is checked as an exact str before it is kept, so a set
@@ -645,10 +645,8 @@ class ReActPlanner(AbstractPlanner):
                     stops.append(entry)
         if _ACTION_BOUNDARY_STOP in stops:
             return options
-        # Read by exact type, like the declaration above; a forged limit
-        # reads as none and the model's own option check still applies.
         limit = capabilities.max_stop_sequences
-        if type(limit) is int and len(stops) + 1 > limit:
+        if limit is not None and len(stops) + 1 > limit:
             noun = "sequence" if limit == 1 else "sequences"
             raise ConfigurationError(
                 f"{type(self).__name__} cannot add its action boundary stop: the "
@@ -661,34 +659,17 @@ class ReActPlanner(AbstractPlanner):
     def _continuation_prompt(self) -> str:
         """The user turn a continuation step sends after the observations.
 
-        It states no outcome of its own: each call's outcome is already in
-        its observation (a failed call's observation is the typed error's
-        rendering), and a call that ran can still report a failed check in
-        its output. It names an error first and gates the final answer on
-        what the observations show, because a small model reads a write
-        confirmation or an error as the answer when told first to finish;
-        it still asks for no checks the user did not ask for. A subclass
-        overrides it to reword.
+        It states no outcome of its own: each observation states its own (a
+        rejection, a tool error and a veto each say what they mean), so the
+        prompt only steers the next move. It asks the model to compare the
+        request with the observations, fix with another tool call what an
+        observation shows is still wrong, and call final_answer only when
+        nothing is still wrong and the request is done or cannot be
+        completed. A subclass overrides it to reword.
         """
         return _CONTINUATION_PROMPT
 
-    def _resolve_user_input(
-        self, history: List[Message], user_input: Optional[str]
-    ) -> Optional[str]:
-        """Resolve the input the prompt is built with.
-
-        Mid-session, SimpleAgent drives follow-up steps with user_input None
-        as the continuation signal; with a non-empty history the prompt then
-        ends on _continuation_prompt(), a user turn, because a request that
-        ends on an observation gives a model no turn to answer. An explicit
-        string, the empty one included, is a real user message and passes
-        through untouched.
-        """
-        if user_input is None and history:
-            return self._continuation_prompt()
-        return user_input
-
-    # Builder machinery and the prompt cache.
+    # Builder machinery.
 
     @property
     def prompt_builder(self) -> PromptBuilder:
@@ -696,10 +677,9 @@ class ReActPlanner(AbstractPlanner):
 
         Read it to inspect the current content, export it through
         AgentFactory.save or save_agent_config as an editing scaffold, or
-        mutate it for programmatic tweaks. Mandatory format instructions are
-        merged at build time whatever the builder carries. After an in-place
-        mutation, re-assign this property or call invalidate_prompt_cache();
-        the prepared-prompt cache cannot see in-place edits.
+        mutate it for programmatic tweaks; the next call reads the edit.
+        Mandatory format instructions are merged at build time whatever the
+        builder carries.
         """
         if self._user_prompt_builder is not None:
             return self._user_prompt_builder
@@ -712,71 +692,42 @@ class ReActPlanner(AbstractPlanner):
         The supported surface for every load-new-prompts flow: a builder
         from an agent config file, an optimized configuration coming back
         from fair_prompt_optimizer (load_prompts_into_agent drives this), an
-        A/B variant mid-experiment, or a per-model overlay. Assignment
-        invalidates the prepared-prompt cache, so the next plan call rebuilds
-        from the new content with the mandatory rules merged.
-        demos/demo_agent_config_export_load.py shows the save, edit, and
+        A/B variant mid-experiment, or a per-model overlay. The next plan
+        call builds from the new content with the mandatory rules merged.
+        demos/planner/demo_named_prompt_instructions.py shows the save, edit, and
         hot-swap loop.
         """
         self._user_prompt_builder = value
-        self._prepared_cache = None
-        self._schema_cache = None
 
     @property
-    def tool_registry(self) -> AbstractToolRegistry:
-        """The attached tool registry.
+    def tool_registry(self) -> ToolRegistry:
+        """The attached tool registry, read whole on every call.
 
-        Assignment invalidates the prepared-prompt cache so a swapped
-        registry never serves a stale catalog. None is refused: a planner
-        without tools is a miswiring.
+        Assigning None installs a fresh empty ToolRegistry: the planner
+        offers only final_answer, and tools registered on that registry
+        later join the catalog.
         """
         return self._tool_registry
 
     @tool_registry.setter
-    def tool_registry(self, value: AbstractToolRegistry):
-        if value is None:
-            raise ConfigurationError(
-                f"{type(self).__name__} requires a tool registry; without one "
-                "it would silently prompt the model with an empty catalog."
-            )
-        self._tool_registry = value
-        self._prepared_cache = None
-        self._schema_cache = None
-
-    def invalidate_prompt_cache(self) -> None:
-        """Force the next plan call to rebuild the prepared prompt.
-
-        Needed after an in-place edit to the prompt builder or to a tool,
-        which the cache cannot see. A ToolCatalogEntry renders its text at
-        construction, so editing one in place needs a replacement entry,
-        not invalidation.
-        """
-        self._prepared_cache = None
-        self._schema_cache = None
-
-    @staticmethod
-    def _same_snapshot(cached: _CatalogSnapshot, snapshot: _CatalogSnapshot) -> bool:
-        """Whether two catalog snapshots hold the same names and entry objects.
-
-        Names compare by value; every catalog entry compares by identity,
-        never __eq__.
-        """
-        if len(cached) != len(snapshot):
-            return False
-        return all(
-            cached_name == name and cached_entry is entry
-            for (cached_name, cached_entry), (name, entry) in zip(cached, snapshot)
-        )
+    def tool_registry(self, value: Optional[ToolRegistry]):
+        self._tool_registry = ToolRegistry() if value is None else value
 
     def _prepared_builder(self, path: Optional[_CallPath] = None) -> PromptBuilder:
-        """The merged, catalog-attached builder for a call path, prepared once and cached.
+        """The merged, catalog-attached builder for a call path, prepared from the live state.
 
         Preparation clones the source builder, merges the path's mandatory
-        instructions, checks the examples, and renders every catalog entry's
-        schema to text, so it runs once per (builder, catalog, path) rather
-        than on every plan call. The prepared builder is only read after
-        preparation, so reuse across calls is safe. path None is the path a
-        call would take.
+        instructions, checks the examples (_check_examples), renders every
+        catalog entry's schema to text and sets this planner as the
+        examples' renderer, on every call, so an edit to the builder or a
+        tool is never served stale. path None is the path a call would take;
+        render_step reads the same path, since both are read from the same
+        live state.
+
+        Raises:
+            ConfigurationError: When the builder carries hand-written
+                tool_instructions, a key-value text path would offer a tool
+                whose name its reply cannot write, or an example is refused.
         """
         if path is None:
             path = self._call_path()
@@ -786,21 +737,10 @@ class ReActPlanner(AbstractPlanner):
                 "Hand-written tool_instructions on the prompt builder are not "
                 "supported; tool descriptions are generated from the registry."
             )
-        snapshot = self._catalog_snapshot()
-        key = path.constrained
-        # Bind once and read from the local so a concurrent invalidation
-        # between the freshness check and the read cannot hit a None cache.
-        cache = getattr(self, "_prepared_cache", None)
-        cached = None if cache is None else cache.get(key)
-        if (
-            cached is not None
-            and cached[0] is source
-            and self._same_snapshot(cached[1], snapshot)
-        ):
-            return cached[2]
-
+        if self._wire_format(path) is ReplyFormat.KEY_VALUE:
+            self._check_key_value_names()
+        self._check_examples(source, path)
         source.check_names(reserved=self._mandatory_names())
-        self._check_examples(source)
         local_builder = source.clone()
         instructions = (
             self._constrained_instructions()
@@ -811,29 +751,56 @@ class ReActPlanner(AbstractPlanner):
             instructions + local_builder.format_instructions
         )
         self._attach_catalog(local_builder, path)
-        # A cache built for another source or catalog is dropped whole, so
-        # the two paths never hold builders of different catalogs.
-        fresh = {
-            cached_key: entry
-            for cached_key, entry in (cache or {}).items()
-            if entry[0] is source and self._same_snapshot(entry[1], snapshot)
-        }
-        fresh[key] = (source, snapshot, local_builder)
-        self._prepared_cache = fresh
+        local_builder.set_example_renderer(self)
         return local_builder
+
+    def _check_key_value_names(self) -> None:
+        """Refuse a catalog tool whose name a key-value reply cannot write.
+
+        The reader would take a label inside the name for that label's
+        line, so the model could not call the tool; the catalog is refused
+        whole rather than offering one tool in another format.
+
+        Raises:
+            ConfigurationError: Naming the first such tool, why, and the
+                JSON action format, which writes every name.
+        """
+        for name in sorted(self.tool_registry.get_all_tools()):
+            reason = key_value_name_refusal(name)
+            if reason is not None:
+                raise ConfigurationError(
+                    f"{type(self).__name__}: the tool {_quoted_name(name)} cannot "
+                    f"be offered in the key-value reply format: {reason}. Rename "
+                    "the tool, or build the planner with "
+                    "reply_format=ReplyFormat.JSON_ACTION."
+                )
 
     def _prepare_and_build_messages(
         self,
-        history: List[Message],
-        user_input: Optional[str],
+        history: Sequence[Message],
+        request: Optional[Message],
         path: Optional[_CallPath] = None,
     ) -> List[Message]:
         """Build the LLM message list, always including the path's mandatory rules.
 
-        path None is the path a call would take.
+        path None is the path a call would take. A step that answers the
+        request finds it as the last user turn of history, so nothing is
+        added. A continuation step (request None) whose history holds an
+        observation after the last request ends on _continuation_prompt(),
+        a user turn, because a request that ends on an observation gives a
+        model no turn to answer. A continuation step with no observation
+        since the request (a correction of a reply that called no tool, or
+        a resumed request) adds nothing: its last user turn is the one to
+        answer.
         """
-        resolved_input = self._resolve_user_input(history, user_input)
-        return self._prepared_builder(path).build_message_list(history, resolved_input)
+        continuation = (
+            self._continuation_prompt()
+            if request is None and _observed_since_request(history)
+            else None
+        )
+        return self._prepared_builder(path).build_message_list(
+            list(history), continuation
+        )
 
     def render_system_prompt(self) -> str:
         """The complete system prompt this planner sends the model.
@@ -841,12 +808,12 @@ class ReActPlanner(AbstractPlanner):
         Renders the prepared builder with the mandatory format instructions
         of the path a call would take merged and the tool catalog
         attached: everything the model sees except the conversation appended
-        at plan time. Read-only; shares the prepared-prompt cache with plan.
+        at plan time. Read-only.
         """
         return self._prepared_builder().build_system_prompt_string()
 
     def apply_prompt_configuration(self, content: PromptContent) -> None:
-        """Apply loadable prompt content and invalidate the prepared-prompt cache.
+        """Apply loadable prompt content; the next call prepares from it.
 
         The builder takes the prompt fields (PromptContent.apply_to); this
         planner takes content's constrained_decoding as its keyword when the
@@ -862,7 +829,6 @@ class ReActPlanner(AbstractPlanner):
         content.apply_to(self.prompt_builder)
         if content.constrained_decoding is not None:
             self._constrained_decoding = content.constrained_decoding
-        self.invalidate_prompt_cache()
 
     def capture_prompt_configuration(self) -> PromptCapture:
         """Capture the structured prompt surface this planner would send the model.
@@ -872,9 +838,10 @@ class ReActPlanner(AbstractPlanner):
         and temporal_context_time the configured pin, never a clock reading.
         content carries the planner's constrained_decoding keyword (None
         follows the setting); constrained_decoding records the value it
-        resolves to. reply_format records the configured reply format,
-        whatever path the capture is taken on, while the instructions and
-        the system prompt follow the path a call would take.
+        resolves to. planner_keywords records the configured reply format
+        by its value, whatever path the capture is taken on, while the
+        instructions and the system prompt follow the path a call would
+        take.
         """
         from fairlib.core.config import resolve_setting
 
@@ -897,7 +864,7 @@ class ReActPlanner(AbstractPlanner):
             mandatory_instructions=[instruction.text for instruction in instructions],
             tool_instructions=prepared.render_tool_catalog(),
             system_prompt=stable_system_prompt,
-            reply_format=self.reply_format,
+            planner_keywords={"reply_format": self.reply_format.value},
             stream_enabled=self._stream,
             temporal_context=resolve_setting(
                 prepared.temporal_context, "prompts", "temporal_context"
@@ -909,48 +876,36 @@ class ReActPlanner(AbstractPlanner):
 
     # Plan entry points.
 
-    def plan(
-        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
-    ) -> Union[ToolCallBatch, FinalAnswer]:
-        """Synchronous wrapper around aplan.
-
-        messages is the full conversation history, named to match the
-        AbstractPlanner contract. Inside a running event loop the wrapper
-        cannot block, so it raises ConfigurationError directing the caller
-        to aplan.
-        """
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(self.aplan(messages, user_input, **kwargs))
-        raise ConfigurationError(
-            "plan() cannot be called from inside a running event loop; "
-            "await aplan() instead."
-        )
-
     async def aplan(
-        self, messages: List[Message], user_input: Optional[str] = None, **kwargs
+        self,
+        messages: Sequence[Message],
+        request: Optional[Message],
+        *,
+        step: int,
+        generation_options: Mapping[str, Any],
     ) -> Union[ToolCallBatch, FinalAnswer]:
         """Build the prompt, invoke the LLM, and parse the response.
 
-        messages is the full conversation history. Two kwargs are read:
-        step, the agent loop step, which is stamped onto stream events
-        when streaming is enabled, and generation_options, the call's
-        provider-neutral generation options (max_tokens, temperature, ...)
-        forwarded to the model as keyword arguments. The call's path is
+        messages is the conversation the model reads. request None is a
+        continuation step: the prompt then ends on the continuation turn
+        (_continuation_prompt). step, the agent loop step, is stamped onto
+        stream events when streaming is enabled, and generation_options,
+        the call's provider-neutral generation options (max_tokens,
+        temperature, ...), are forwarded to the model as keyword arguments.
+        The call's path is
         decided first (_call_path): a constrained call also carries the
         action schema as response_schema and no boundary stop, a text call
-        adds the boundary stop (_with_boundary_stop); a streamed call states
-        its reply_format on the start event. A parse failure carries the
+        adds the boundary stop (_with_boundary_stop); a streamed call runs
+        the filter for its path (_filter_for), so its answer text is
+        published as ModelStreamAnswerEvent. A parse failure carries the
         usage of the call that produced the text, so a caller can tell a
         truncated turn from a malformed one. A step the parser reads is
         returned carrying that usage, so the agent can judge a tool call
         whose model call reports done_reason LENGTH.
         """
-        step_number = kwargs.get("step")
-        path = self._call_path(step=step_number, announce=True)
-        prepared = self._prepare_and_build_messages(messages, user_input, path)
-        run_options = checked_generation_options(kwargs.get("generation_options"))
+        path = self._call_path(step=step, announce=True)
+        prepared = self._prepare_and_build_messages(messages, request, path)
+        run_options = checked_generation_options(generation_options)
         options: Dict[str, Any]
         if path.constrained:
             # The boundary stop is a text-path device: on a constrained call
@@ -967,52 +922,54 @@ class ReActPlanner(AbstractPlanner):
                 prepared,
                 events=self._event_bus,
                 source=StreamSource.PLANNER,
-                step=step_number,
+                step=step,
                 generation_options=options,
-                reply_format=self._wire_format(path),
+                stream_filter=self._filter_for(path),
             )
-            content: object = streamed.text
+            content = streamed.text
             usage = streamed.usage
         else:
             response_message = await self.llm.ainvoke(prepared, **options)
-            content = response_message.content
+            content = response_message.text
             usage = reply_usage(response_message)
-        # A missing or non-string completion is refused before any reader
-        # runs, whatever the reply format and the count.
-        if not isinstance(content, str):
-            raise PlannerParseError(
-                f"{type(self).__name__}: the model returned no usable text "
-                "content to parse.",
-                raw_output=repr(content),
-                usage=usage,
-            )
         try:
-            step = self._parse_reply(content, path)
+            planned = self._parse_reply(content, path)
         except PlannerParseError as exc:
             if exc.usage is None:
                 exc.usage = usage
             raise
         # The step carries the usage of the call that produced it, so the
-        # turn stored in memory (format_turn_for_memory) keeps the record and
+        # stored step keeps the record when render_step renders it, and
         # the agent judges a step the output budget cut off; and the reply
         # text, so a refusal of the step quotes what the model wrote.
         if usage is None:
-            return dataclasses.replace(step, raw_text=content)
-        return dataclasses.replace(step, usage=usage, raw_text=content)
+            return dataclasses.replace(planned, raw_text=content)
+        return dataclasses.replace(planned, usage=usage, raw_text=content)
+
+    def stream_filter(self) -> AbstractStreamFilter:
+        """A fresh filter for the path a call would take now (_filter_for).
+
+        The path is read with announce off, so asking fires no
+        ConstrainedDecodingDeclinedEvent.
+
+        Raises:
+            ConfigurationError: As _call_path.
+        """
+        return self._filter_for(self._call_path())
+
+    def _filter_for(self, path: _CallPath) -> AbstractStreamFilter:
+        """A fresh filter for a call on path: key-value on a key-value text path, JSON otherwise."""
+        if self._wire_format(path) is ReplyFormat.KEY_VALUE:
+            return KVFinalAnswerStreamFilter()
+        return JsonFinalAnswerStreamFilter()
 
     # The call path: constrained or text.
 
     def _constrained_decoding_on(self) -> bool:
-        """Whether a call may be constrained: the keyword, else planner.constrained_decoding."""
-        explicit = getattr(self, "_constrained_decoding", None)
-        if explicit is not None:
-            return explicit
-        from fairlib.core.config import resolve_setting
-
-        return (
-            resolve_setting(None, "planner", "constrained_decoding", required=True)
-            is True
-        )
+        """Whether a call may be constrained: the keyword, else the setting read at construction."""
+        if self._constrained_decoding is not None:
+            return self._constrained_decoding
+        return self._constrained_setting
 
     def _call_path(
         self, *, step: Optional[int] = None, announce: bool = False
@@ -1032,10 +989,10 @@ class ReActPlanner(AbstractPlanner):
                 something that is not a fairlib error, or the action schema
                 cannot be built from the catalog (action_json_schema).
         """
-        llm = getattr(self, "_llm", None)
-        if llm is None or not self._constrained_decoding_on():
+        llm = self.llm
+        if not self._constrained_decoding_on():
             return _CallPath(False, None)
-        if not declares_response_schema(llm):
+        if "response_schema" not in llm.get_model_capabilities().generation_options:
             return _CallPath(False, None)
         schema = self._action_schema()
         reason = self._schema_refusal(llm, schema)
@@ -1046,7 +1003,7 @@ class ReActPlanner(AbstractPlanner):
         return _CallPath(False, None)
 
     def _action_schema(self) -> Dict[str, Any]:
-        """The action schema over the attached catalog (action_json_schema), cached per catalog.
+        """The action schema over the attached catalog (action_json_schema).
 
         A batch planner (more than one action per turn) gets the batch
         form, bounded by its count.
@@ -1054,10 +1011,6 @@ class ReActPlanner(AbstractPlanner):
         Raises:
             ConfigurationError: As action_json_schema.
         """
-        snapshot = self._catalog_snapshot()
-        cached = getattr(self, "_schema_cache", None)
-        if cached is not None and self._same_snapshot(cached[0], snapshot):
-            return cached[1]
         tools = {
             name: tool.input_schema
             for name, tool in self.tool_registry.get_all_tools().items()
@@ -1065,16 +1018,13 @@ class ReActPlanner(AbstractPlanner):
         schema = action_json_schema(
             tools, max_actions=self._max_actions_per_turn if self._batch else None
         )
-        self._schema_cache = (snapshot, schema)
         return schema
 
     @staticmethod
-    def _schema_refusal(
-        llm: AbstractChatModel, schema: Dict[str, Any]
-    ) -> Optional[str]:
+    def _schema_refusal(llm: ChatModel, schema: Dict[str, Any]) -> Optional[str]:
         """The model's reason it cannot carry schema (response_schema_refusal), bounded, or None.
 
-        The model reads a copy, so the cached schema is never changed. A
+        The model reads a copy, so the call's schema is never changed. A
         reason that is not a str is reported by its type.
 
         Raises:
@@ -1097,7 +1047,7 @@ class ReActPlanner(AbstractPlanner):
         return bounded(exact_str(reason), _DECLINE_REASON_CHARS)
 
     def _announce_decline(
-        self, llm: AbstractChatModel, reason: str, step: Optional[int]
+        self, llm: ChatModel, reason: str, step: Optional[int]
     ) -> None:
         """Fire ConstrainedDecodingDeclinedEvent for a call the model cannot constrain."""
         bus = getattr(self, "_event_bus", None)
@@ -1117,7 +1067,7 @@ class ReActPlanner(AbstractPlanner):
         )
 
     def _wire_format(self, path: _CallPath) -> ReplyFormat:
-        """The wire format a call on path asks for, stated on its stream start event.
+        """The wire format a call on path asks for.
 
         A constrained call asks for the JSON action object; a text-path call
         for the configured reply format.
@@ -1193,12 +1143,7 @@ class ReActPlanner(AbstractPlanner):
         Raises:
             PlannerParseError: On any deviation, stating the expected shape.
         """
-        if not exact_isinstance(response_text, str):
-            raise PlannerParseError(
-                f"{type(self).__name__}: the completion was not text.",
-                raw_output=repr(response_text),
-            )
-        text = exact_str(response_text)
+        text = response_text
         try:
             data = read_json_strict(text)
         except PlannerParseError as exc:
@@ -1228,7 +1173,7 @@ class ReActPlanner(AbstractPlanner):
             read = self._json_action(data[key], text, ReplyFormat.JSON_ACTION)
             # The reads are this planner's own values, so isinstance narrows them.
             if isinstance(read, str):
-                return FinalAnswer(text=read)
+                return FinalAnswer(text=read, thought=Thought(text=thought))
             return ToolCallBatch(thought=Thought(text=thought), actions=(read,))
         elements = data[key]
         ceiling = self._max_actions_per_turn
@@ -1248,7 +1193,7 @@ class ReActPlanner(AbstractPlanner):
                     "cannot be batched with tool calls.",
                     text,
                 )
-            return FinalAnswer(text=answers[0])
+            return FinalAnswer(text=answers[0], thought=Thought(text=thought))
         actions = tuple(read for read in reads if isinstance(read, Action))
         return ToolCallBatch(thought=Thought(text=thought), actions=actions)
 
@@ -1344,11 +1289,6 @@ class ReActPlanner(AbstractPlanner):
                 tool_input is not one JSON object.
         """
         planner_name = type(self).__name__
-        if not isinstance(response_text, str):
-            raise PlannerParseError(
-                f"{planner_name}: the completion was not text.",
-                raw_output=repr(response_text),
-            )
         if response_text.lstrip().startswith("{"):
             return self._parse_json_action(response_text)
         match = match_key_value_reply(response_text)
@@ -1359,7 +1299,6 @@ class ReActPlanner(AbstractPlanner):
                     planner_name, missing, self._reply_shape(ReplyFormat.KEY_VALUE)
                 ),
                 raw_output=response_text,
-                missing_labels=missing,
             )
         tool_name = match.tool_name.strip()
         if not tool_name:
@@ -1385,10 +1324,10 @@ class ReActPlanner(AbstractPlanner):
             response_text,
             ReplyFormat.KEY_VALUE,
         )
-        if isinstance(read, str):
-            return FinalAnswer(text=read)
         thought = match.thought.strip()
         self._refuse_unencodable(thought, "the Thought", response_text)
+        if isinstance(read, str):
+            return FinalAnswer(text=read, thought=Thought(text=thought))
         return ToolCallBatch(thought=Thought(text=thought), actions=(read,))
 
     @staticmethod
@@ -1460,11 +1399,9 @@ class ReActPlanner(AbstractPlanner):
             return None
         return tool.input_schema
 
-    # The stored turn and the observation.
+    # The stored turn.
 
-    def format_turn_for_memory(
-        self, step: Union[ToolCallBatch, FinalAnswer]
-    ) -> Message:
+    def render_step(self, step: Union[ToolCallBatch, FinalAnswer]) -> Message:
         """Serialize a plan step in the shape the reader of its path accepts.
 
         Stored history then reinforces the format the model is expected to
@@ -1475,26 +1412,26 @@ class ReActPlanner(AbstractPlanner):
         teaches the model to drop the format; a turn the block cannot carry
         (a tool input that is not one object, a thought that is not equal
         to its strip or holds a line the reader takes for a format label, a
-        tool name that tool_name_refusal refuses, or a thought or name
-        holding a lone surrogate) is stored in the JSON form, and so is every turn when a call would
-        be constrained, the shape that call's schema forces. The thought is
-        stored as given.
+        tool name that tool_name_refusal or key_value_name_refusal refuses,
+        or a thought or name holding a lone surrogate) is stored in the JSON
+        form, and so is every turn when a call would be constrained, the
+        shape that call's schema forces. The thought is stored as given.
 
-        A final answer is stored as its {"text": "..."} input
-        (final_answer_tool_input) written by json.dumps, so it reparses to
-        the same text; a text holding a lone surrogate is stored as its
-        escape, which the reader refuses, and the run that approved it
-        still returns it. A tool batch's tool_input is checked as JSON data
-        (strict_json_data) before it is written, and no value is converted
-        to text.
+        A final answer is stored under its thought, an empty one when it has
+        none, with its {"text": "..."} input (final_answer_tool_input)
+        written by json.dumps, so it reparses to the same text; a text
+        holding a lone surrogate is stored as its escape, which the reader
+        refuses, and the run that approved it still returns it. A tool
+        batch's tool_input is checked as JSON data (strict_json_data) before
+        it is written, and no value is converted to text.
 
         Raises:
-            ConfigurationError: When a FinalAnswer's text is not a str, a
-                tool batch holds more actions than max_actions_per_turn, or
-                a tool batch's thought text is not a str or its tool_input
-                is not JSON data (a value JSON cannot write, a non-finite
-                float, a key that is not a str, a lone surrogate), naming
-                the tool and the key path.
+            ConfigurationError: When a FinalAnswer's text or thought text is
+                not a str, a tool batch holds more actions than
+                max_actions_per_turn, or a tool batch's thought text is not
+                a str or its tool_input is not JSON data (a value JSON cannot
+                write, a non-finite float, a key that is not a str, a lone
+                surrogate), naming the tool and the key path.
         """
         planner_name = type(self).__name__
         key_value = (
@@ -1502,54 +1439,47 @@ class ReActPlanner(AbstractPlanner):
             and not self._call_path().constrained
         )
         if isinstance(step, FinalAnswer):
-            text = step.text
-            if not isinstance(text, str):
+            thought = "" if step.thought is None else step.thought.text
+            for what, value in (("text", step.text), ("thought", thought)):
+                if not isinstance(value, str):
+                    raise ConfigurationError(
+                        f"{planner_name}: the final_answer step's {what} is "
+                        f"{type_name(value)}, not a str, so the turn cannot be "
+                        "stored."
+                    )
+            final_input = final_answer_tool_input(exact_str(step.text))
+            stored: List[Dict[str, Any]] = [
+                {"tool_name": FINAL_ANSWER_TOOL, "tool_input": final_input}
+            ]
+        else:
+            count = self._max_actions_per_turn
+            if len(step.actions) > count:
                 raise ConfigurationError(
-                    f"{planner_name}: the final_answer step's text is "
-                    f"{type_name(text)}, not a str, so the turn cannot be stored."
+                    f"{planner_name}: the turn holds {len(step.actions)} tool "
+                    f"calls and this planner's max_actions_per_turn is {count}, "
+                    "so the turn cannot be stored."
                 )
-            final_input = final_answer_tool_input(exact_str(text))
-            if key_value:
-                return Message(
-                    role="assistant",
-                    usage=step.usage,
-                    content=key_value_turn_text(
-                        "(final answer)", FINAL_ANSWER_TOOL, json.dumps(final_input)
-                    ),
+            names = ", ".join(_quoted_name(action.tool_name) for action in step.actions)
+            thought = step.thought.text
+            if not isinstance(thought, str):
+                raise ConfigurationError(
+                    f"{planner_name}: the thought of the turn calling {names} is "
+                    f"{type_name(thought)}, not a str, so the turn cannot be stored."
                 )
-            return self._dump_turn(
-                "(final answer)",
-                [{"tool_name": FINAL_ANSWER_TOOL, "tool_input": final_input}],
-                step.usage,
-            )
-        count = self._max_actions_per_turn
-        if len(step.actions) > count:
-            raise ConfigurationError(
-                f"{planner_name}: the turn holds {len(step.actions)} tool calls "
-                f"and this planner's max_actions_per_turn is {count}, so the "
-                "turn cannot be stored."
-            )
-        actions = step.actions
-        names = ", ".join(_quoted_name(action.tool_name) for action in actions)
-        thought = step.thought.text
-        if not isinstance(thought, str):
-            raise ConfigurationError(
-                f"{planner_name}: the thought of the turn calling {names} is "
-                f"{type_name(thought)}, not a str, so the turn cannot be stored."
-            )
+            stored = []
+            for action in step.actions:
+                try:
+                    tool_input = strict_json_data(
+                        action.tool_input,
+                        what=f"the tool_input of {_quoted_name(action.tool_name)}",
+                    )
+                except ConfigurationError as exc:
+                    raise ConfigurationError(
+                        f"{planner_name}: the turn cannot be stored: "
+                        f"{exception_text(exc)}"
+                    ) from exc
+                stored.append({"tool_name": action.tool_name, "tool_input": tool_input})
         thought = exact_str(thought)
-        stored = []
-        for action in actions:
-            try:
-                tool_input = strict_json_data(
-                    action.tool_input,
-                    what=f"the tool_input of {_quoted_name(action.tool_name)}",
-                )
-            except ConfigurationError as exc:
-                raise ConfigurationError(
-                    f"{planner_name}: the turn cannot be stored: {exception_text(exc)}"
-                ) from exc
-            stored.append({"tool_name": action.tool_name, "tool_input": tool_input})
         first = stored[0]
         if (
             key_value
@@ -1557,15 +1487,24 @@ class ReActPlanner(AbstractPlanner):
             and key_value_thought_carries(thought)
             and _utf8_encodable(thought)
             and tool_name_refusal(first["tool_name"]) is None
+            and key_value_name_refusal(first["tool_name"]) is None
         ):
-            return Message(
-                role="assistant",
-                usage=step.usage,
-                content=key_value_turn_text(
+            return Message.assistant(
+                key_value_turn_text(
                     thought, first["tool_name"], json.dumps(first["tool_input"])
                 ),
+                usage=step.usage,
             )
         return self._dump_turn(thought, stored, step.usage)
+
+    def render_observation(
+        self, tool_name: str, observation: str, call_id: str
+    ) -> Message:
+        """One tool result as a role "user" turn holding fairlib's observation block.
+
+        call_id is not used: a role "user" turn carries no tool_call_id.
+        """
+        return Message.user(observation_text(tool_name, observation))
 
     def _dump_turn(
         self, thought: str, actions: List[Dict[str, Any]], usage: Optional[Usage]
@@ -1582,32 +1521,33 @@ class ReActPlanner(AbstractPlanner):
             payload["actions"] = actions
         else:
             payload["action"] = actions[0]
-        return Message(role="assistant", content=json.dumps(payload), usage=usage)
+        return Message.assistant(json.dumps(payload), usage=usage)
 
-    def format_observation_for_memory(
-        self, tool_name: str, observation: str, call_id: Optional[str] = None
-    ) -> Message:
-        """Render one tool result; above one action per turn it is tagged with its tool.
 
-        At one action per turn the result takes the interface's shape. A
-        batch tags each observation with its tool after the "Observation: "
-        label, so N results pair to N calls; the metadata marker rides along
-        because memory recognizes observations by it, and the turn is a user
-        turn in position, like the interface's.
-        """
-        if not self._batch:
-            return super().format_observation_for_memory(
-                tool_name, observation, call_id
-            )
-        # tool_call_id belongs only on role="tool" messages, so it is not
-        # carried here. The tag is bounded because a name the registry did
-        # not resolve is model text; a registered name is never that long.
-        tag = bounded(tool_name, MAX_QUOTED_KEY_CHARS)
-        return Message(
-            role="user",
-            content=f"{OBSERVATION_PREFIX}[{tag}] {observation}",
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
+def _observed_since_request(history: Sequence[Message]) -> bool:
+    """Whether a turn the agent stamped Provenance.OBSERVATION follows the request.
+
+    The request is the one current_request_index finds; a history with no
+    request is read whole.
+    """
+    at = current_request_index(history)
+    start = 0 if at is None else at + 1
+    return any(
+        message.provenance is Provenance.OBSERVATION for message in history[start:]
+    )
+
+
+def _step_shape(step: Union[ToolCallBatch, FinalAnswer]) -> Any:
+    """What a step's turn must read back as: its thought text, and its calls or answer text."""
+    if exact_isinstance(step, FinalAnswer):
+        thought = "" if step.thought is None else step.thought.text
+        return thought, step.text
+    batch = cast(ToolCallBatch, step)
+    calls = [
+        (action.tool_name, plain_containers(action.tool_input, what="An example input"))
+        for action in batch.actions
+    ]
+    return batch.thought.text, calls
 
 
 def _quoted_name(name: str) -> str:
@@ -1624,16 +1564,12 @@ def _quoted_keys(data: Mapping[str, Any]) -> str:
 
 
 def _json_example_call(tool_name: str, input_text: str) -> str:
-    """A catalog entry's Example call in the JSON action format.
+    """The text of a catalog entry's Example call in the JSON action format.
 
     The name is written by json.dumps, so a name holding a quote, a
     backslash or a non-ASCII character reads back exactly; input_text is
     the entry's tool_input text as given, never rendered again here.
     """
     return (
-        'Example call: {"tool_name": '
-        + json.dumps(tool_name)
-        + ', "tool_input": '
-        + input_text
-        + "}"
+        '{"tool_name": ' + json.dumps(tool_name) + ', "tool_input": ' + input_text + "}"
     )

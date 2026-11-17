@@ -1,36 +1,36 @@
+# tests/modules/security/secure_configuration_helpers.py
 """Test-tree copy of the documented default-deny agent builder.
 
 Demos keep their own teaching copy; tests and doc pins use this module so
 tests never import demos (chassis test.demo_dependency). The demo copy is
-pinned by reading demos/demo_secure_configuration.py as text (not importing
+pinned by reading demos/security/demo_secure_configuration.py as text (not importing
 it) and comparing its build_secure_agent body to this helper.
 """
 
 from fairlib import (
-    AbstractChatModel,
-    AbstractToolRegistry,
-    BasicSecurityManager,
     CapabilityBag,
+    ChatModel,
+    LocalWorkspace,
     ReActPlanner,
+    SecurityManager,
     SimpleAgent,
     ToolExecutor,
-    WorkingMemory,
+    ToolRegistry,
 )
 
 
 def build_secure_agent(
-    llm: AbstractChatModel,
-    registry: AbstractToolRegistry,
+    llm: ChatModel,
+    registry: ToolRegistry,
     *,
     grants: CapabilityBag = CapabilityBag(),
 ) -> SimpleAgent:
     """Enable capability enforcement with no grants unless explicitly supplied."""
-    security = BasicSecurityManager(capability_bag=grants)
+    security = SecurityManager(LocalWorkspace(), capability_bag=grants)
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
         tool_executor=ToolExecutor(registry, security_manager=security),
-        memory=WorkingMemory(),
         max_steps=3,
     )
 

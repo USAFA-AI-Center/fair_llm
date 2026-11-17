@@ -22,7 +22,7 @@ families: decomposition, grounding, structure, and guardrails.
 The best demos to pair with this chapter are
 \texttt{demo\_worker\_fanout.py}, \texttt{demo\_rag\_from\_documents.py},
 \texttt{demo\_faiss\_rag\_from\_readme.py}, and
-\texttt{demo\_structured\_output.py}.
+\texttt{demo\_arun\_validator.py}.
 
 
 Once you understand the single-agent loop, FAIR starts to open up in exciting
@@ -72,143 +72,96 @@ that are more robust, easier to debug, and more reliable.
 
 \subsection{Technical Implementation:}\label{technical-implementation}
 
-This pattern is primarily implemented by three key components, which you
-can see in action in demo\_worker\_fanout.py and the more complex
-autograder scripts.
+The pattern is workers as tools, which you can see in action in
+demos/multi\_agent/demo\_worker\_fanout.py. Two pieces build it:
 
 \begin{itemize}
 \item
-  \textbf{The Orchestrator (HierarchicalAgentRunner):} Found in
-  modules/agent/multi\_agent\_runner.py, this class is the master
-  conductor. It does not have its own reasoning logic; instead, it
-  facilitates the conversation between a Manager and its Workers. The
-  arun() method manages the entire workflow. Its core responsibility is
-  to:
-
-  \begin{enumerate}
-  \def\labelenumi{\arabic{enumi}.}
-  \item
-    Pass the initial user request to the Manager agent.
-  \item
-    Receive a "delegate" action from the Manager.
-  \item
-    Find the specified Worker agent from its dictionary of workers.
-  \item
-    Invoke the Worker agent with the delegated task.
-  \item
-    Wait for the Worker to complete its internal ReAct loop and return a
-    final answer.
-  \item
-    Package the Worker's answer into a standardized
-    "Observation" message and pass it back to the Manager for its next
-    planning step
-  \end{enumerate}
+  \textbf{The Workers (WorkerAgentTool):} Found in
+  modules/agent/worker\_tool.py, this adapter wraps any agent as a typed
+  tool. The workers are ordinary SimpleAgent instances, each with a
+  narrow role\_description and a limited set of specialized tools. The
+  manager's model calls a worker with \texttt{\{"subtask": "..."\}}; the
+  worker runs its own ReAct loop on a fresh session log, and only its
+  final answer comes back to the manager, as a WorkerSummaryResult. A
+  worker that fails becomes a failure observation for the manager.
 \item
-  \textbf{The "Brain" of the Manager (ManagerPlanner):} This specialized
-  planner, found in modules/agent/multi\_agent\_runner.py, is what makes
-  the hierarchical system work. Its prompt, built by
-  \_create\_default\_manager\_prompt\_builder(), is fundamentally
-  different from a standard ReActPlanner prompt:
-
-  \begin{itemize}
-  \item
-    \textbf{It has no direct tools:} Its prompt does not instruct it to
-    use tools like calculators or web searchers. The list of available
-    tools is intentionally omitted.
-  \item
-    \textbf{Its only action is delegation:} The examples and format
-    instructions are engineered to make the LLM output one of two
-    actions: delegate (to a worker) or final\_answer. The delegate
-    action is not a real "tool" in a registry; it's a
-    special command interpreted directly by the HierarchicalAgentRunner.
-  \item
-    \textbf{It thinks about team strategy:} The prompt forces the
-    manager to reason about \emph{who} on its team is best suited for a
-    sub-task. It does this by receiving the list of workers and their
-    role\_description attributes, which are injected directly into the
-    prompt, giving it a manifest of its team's
-    capabilities.
-  \end{itemize}
-\item
-  \textbf{The Workers (SimpleAgent):} The workers in this pattern are
-  typically "stateless" SimpleAgent instances. They are configured with
-  a very narrow RoleDefinition and a limited set of specialized tools,
-  allowing them to excel at their specific function without being
-  distracted by irrelevant capabilities.
+  \textbf{The Manager (build\_worker\_manager):} Found in
+  modules/agent/worker\_manager.py, this function builds the manager as a
+  plain SimpleAgent whose ReActPlanner lists the worker tools in its tool
+  catalog, each with its description. There is no special delegate
+  action and no second runner: a delegation is an ordinary tool call, so
+  the executor dispatches it with the usual events, observations and
+  guards. The manager may delegate several subtasks in one turn (up to
+  max\_actions\_per\_turn), and workers declared READ\_ONLY then run
+  concurrently.
 \end{itemize}
 
+\begin{lstlisting}[language=Python]
+def create_worker(llm, tools, role):
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register_tool(tool)
+    return SimpleAgent(llm, ReActPlanner(llm, registry),
+                       tool_executor=ToolExecutor(registry),
+                       role_description=role)
 
-Let's trace a manager-worker workflow
+analyst = create_worker(llm, [SimpleCalculatorTool()],
+                        "Analyst: works out one math question with a calculator.")
+manager = build_worker_manager(llm, [
+    WorkerAgentTool(analyst, name="analyst",
+                    description=analyst.role_description,
+                    side_effect=SideEffect.READ_ONLY),
+])
+answer = await manager.arun("How many Bitcoins does $5,000 buy at $65,000 each?")
+\end{lstlisting}
+
+Let's trace a manager with two such workers, a researcher and an analyst,
 where the user asks: ``My budget is \$5,000. Please find the current
 price of Bitcoin and then calculate exactly how many Bitcoins I can
 afford to buy.''
 
-
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  \textbf{Manager's First Turn:} The
-  HierarchicalAgentRunner passes the query to the ManagerAgent. Its
-  ManagerPlanner sees the two-part request.
+  \textbf{Manager's First Turn:} The manager's planner sees the
+  two-part request and the two worker tools.
 
   \begin{itemize}
   \item
-    \textbf{Thought:} "I need to find the price of Bitcoin first. The
-    ' Researcher'agent is described as
-    a specialist for finding real-time information. I will delegate this
-    task to it."
+    \textbf{Thought:} "I need the price of Bitcoin first. The researcher
+    is described as a specialist for finding real-time information."
   \item
-    \textbf{Action:} \texttt{\{"tool\_name": "delegate", "tool\_input":
-    \{"worker\_name": "Researcher", "task": "Find the current price of
-    one Bitcoin."\}\}}
+    \textbf{Action:} \texttt{\{"tool\_name": "researcher", "tool\_input":
+    \{"subtask": "Find the current price of one Bitcoin."\}\}}
   \end{itemize}
 \item
-  \textbf{Researcher's Turn:} The
-  HierarchicalAgentRunner invokes the Researcher agent. The Researcher,
-  equipped only with a web search tool served by an MCP server, runs its own internal ReAct
-  loop and returns the answer: "According to top search results, the
-  current price of Bitcoin is \$65,000 USD."
+  \textbf{Researcher's Turn:} The executor calls the researcher tool.
+  The Researcher, equipped only with a web search tool served by an MCP
+  server, runs its own ReAct loop and returns the answer: "The current
+  price of Bitcoin is \$65,000 USD."
 \item
-  \textbf{Manager's Second Turn:} The runner packages
-  the researcher's output into an observation for the
-  manager.
+  \textbf{Manager's Second Turn:} The manager's session log now holds a
+  user turn with the observation block \texttt{<observation
+  tool="researcher">} The current price of Bitcoin is \$65,000 USD.
+  \texttt{</observation>}
 
   \begin{itemize}
   \item
-    \textbf{History now contains:} system: Observation: Result from
-    Researcher: According to top search results, the current price of
-    Bitcoin is \$65,000 USD.
+    \textbf{Thought:} "I have the price. The analyst is described as a
+    specialist for calculations."
   \item
-    \textbf{Thought:} "I have the price. Now I need to perform the
-    calculation. The ' Analyst'agent is
-    described as a specialist for mathematical calculations. I will
-    delegate the calculation to it."
-  \item
-    \textbf{Action:} \texttt{\{"tool\_name": "delegate", "tool\_input":
-    \{"worker\_name": "Analyst", "task": "Calculate 5000 / 65000."\}\}}
+    \textbf{Action:} \texttt{\{"tool\_name": "analyst", "tool\_input":
+    \{"subtask": "Calculate 5000 / 65000."\}\}}
   \end{itemize}
 \item
-  \textbf{Analyst's Turn:} The Analyst agent is invoked.
-  It uses its SafeCalculatorTool and returns the result: "The result of
-  '5000 / 65000' is 0.0769..."
+  \textbf{Analyst's Turn:} The Analyst uses its SimpleCalculatorTool and
+  returns: "The result of '5000 / 65000' is 0.0769..."
 \item
-  \textbf{Manager's Final Turn:} The manager receives
-  the final piece of information.
-
-  \begin{itemize}
-  \item
-    \textbf{History now contains:} system: Observation: Result from
-    Analyst: The result of '5000 /
-    65000' is 0.0769...
-  \item
-    \textbf{Thought:} "I now have all the information required to answer
-    the user's original request. I will synthesize the
-    findings into a final answer."
-  \item
-    \textbf{Action:} \{"tool\_name": "final\_answer", "tool\_input":
-    "Based on a budget of \$5,000 and a Bitcoin price of \$65,000, you
-    can afford approximately 0.0769 Bitcoins."\}
-  \end{itemize}
+  \textbf{Manager's Final Turn:} With that observation in its log, the
+  manager answers: \{"tool\_name": "final\_answer",
+  "tool\_input": \{"text": "With \$5,000 at \$65,000 per Bitcoin, you
+  can afford approximately 0.0769 Bitcoins."\}\}
 \end{enumerate}
 
 This structured delegation ensures that the right agent performs the
@@ -246,9 +199,8 @@ This is the offline process of preparing your knowledge for the agent.
   Markdown-like inputs, and it can optionally OCR images and image-based
   pages.
 \item
-  2. Chunking (\texttt{split\_text\_semantic}): Instead of a separate
-  \texttt{DocumentLoader}, the \texttt{DocumentProcessor} now owns the default
-  chunking path. It splits extracted text into \texttt{Document} objects with
+  2. Chunking (\texttt{split\_text}): The \texttt{DocumentProcessor} owns the
+  chunking path: it splits extracted text into \texttt{Document} objects with
   source-aware metadata.
 \item
   3. Embedding (\texttt{SentenceTransformerEmbedder}): Each chunk is converted
@@ -285,7 +237,7 @@ agent.
   observation string and returns it to the agent loop.
 \item
   6. Generation: The planner runs again with grounded context now
-  present in memory, allowing the LLM to synthesize a better final
+  present in its session log, allowing the LLM to synthesize a better final
   answer.
 \end{enumerate}
 
@@ -298,83 +250,61 @@ in the right format. You must compel it. This is essential for any task
 involving data extraction, API calls, or interactions that require a
 predictable, machine-readable output.
 
-\subsection{Technical Implementation (demo\_structured\_output.py):}\label{technical-implementation-demo_structured_output.py}
+\subsection{Technical Implementation (demo\_arun\_validator.py):}\label{technical-implementation-demo_arun_validator.py}
 
-The framework demonstrates a powerful and robust pattern for achieving
-this, centered on Pydantic and a self-correction loop.
+The framework demonstrates a robust pattern for achieving this, centered on
+Pydantic and the validator SimpleAgent.arun accepts.
 
 \begin{itemize}
 \item
   \textbf{Step 1: Define the Schema with Pydantic:} You first define
   your target data structure as a Pydantic BaseModel. This class, like
-  UserProfile in the demo, acts as the canonical schema, defining the
-  exact fields, data types, and descriptions for the data you want to
-  extract.
+  HelpDeskAnswer in the demo, acts as the canonical schema, defining the
+  exact fields, data types, and descriptions of the answer you want.
 \end{itemize}
 
 
 \begin{lstlisting}[language=Python]
-class UserProfile(BaseModel):
-    name: str = Field(..., description="The full name of the user.")
-    age: int = Field(..., description="The age of the user.")
-    interests: List[str] = Field(..., description="A list of the user's hobbies.")
+class HelpDeskAnswer(BaseModel):
+    expression: str = Field(..., description="The arithmetic that was evaluated.")
+    result: float = Field(..., description="The value of the expression.")
 \end{lstlisting}
 
 \begin{itemize}
 \item
-  \textbf{Step 2: Engineer a Hyper-Specific Prompt:} A generic prompt
-  will not work. You must create a prompt that acts as a strict contract
-  with the LLM. The EXTRACTION\_PROMPT\_TEMPLATE in the demo is a
-  masterclass in this, containing several key instructions:
-
-  \begin{itemize}
-  \item
-    \textbf{Role Definition:} "You are a highly efficient information
-    extraction assistant."
-  \item
-    \textbf{Negative Constraints:} "Do NOT include any commentary,
-    explanation, or extra text."
-  \item
-    \textbf{Format Rules:} "Only return the raw JSON object---no
-    Markdown, no preamble."
-  \item
-    \textbf{Schema Injection:} The prompt dynamically includes the JSON
-    schema generated from your Pydantic model, telling the LLM the exact
-    structure it must produce.
-  \end{itemize}
+  \textbf{Step 2: State the Shape in the Role:} The role definition tells
+  the model that its final answer is only a JSON object of that shape.
 \item
-  \textbf{Step 3: The Self-Correction Loop:} This is the most critical
-  part of the pattern. The ExtractionAgent in the demo
-  doesn't just call the LLM once; it tries, validates,
-  and retries on failure.
+  \textbf{Step 3: Validate on arun:} A validator is an async callable that
+  takes the final answer and returns a Verdict. It parses the answer with
+  the schema and approves it, or rejects it with the schema's error as
+  feedback. SimpleAgent.arun owns the retries: a rejected answer is
+  rewritten with that feedback, the tool work already done is kept, and
+  ValidatorRejectedError is raised when no attempt passes within
+  max\_retries.
 \end{itemize}
 
 
 \begin{lstlisting}[language=Python]
-# Inside the agent's extraction method...
-for attempt in range(max_retries):
+async def answer_schema_policy(response: str) -> Verdict:
     try:
-        # Call the LLM with the engineered prompt
-        response_text = self.llm.chat(...)
-        # Attempt to validate the response against the Pydantic model
-        validated_output = UserProfile.model_validate_json(response_text)
-        # If successful, return the validated data
-        return validated_output
-    except ValidationError as e:
-        # If validation fails, the Pydantic error is a perfect
-        # piece of feedback for the LLM.
-        print(f"Validation Failed: {e}")
-        # Append the error to the prompt and retry
-        prompt += f"\n\nERROR MESSAGE:\n{e}\nPlease correct the output and try again."
+        HelpDeskAnswer.model_validate_json(response.strip())
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        return Verdict.reject(f"Validation error: {error['msg']}.")
+    return Verdict.approve()
+
+response = await agent.arun(
+    question, validator=answer_schema_policy, max_retries=2
+)
 \end{lstlisting}
 
 When validation fails, the ValidationError from Pydantic provides a
 detailed, machine-readable explanation of what went wrong (e.g., "Field
-' age'is not a valid integer"). By
-feeding this precise error message back to the LLM in the next attempt,
-the agent asks the model to correct its own mistake, dramatically
-increasing the probability of getting valid JSON on the second or third
-try.
+required"). Because the rejection feedback reaches the model verbatim,
+the rewrite is asked to correct exactly that mistake, which makes valid
+JSON on the second or third try far more likely. The retry loop belongs
+to the framework, so application code never writes its own.
 
 \section{Practical Security Considerations}\label{practical-security-considerations}
 
@@ -390,12 +320,14 @@ component of the agent's design.
 \begin{itemize}
 \item
   \textbf{Input Validation (The First Line of Defense):} The
-  BasicSecurityManager in modules/security/basic\_security\_manager.py
-  provides a first line of defense. It inspects text inputs against a
-  list of regular expression patterns designed to catch basic prompt
-  injection attacks (e.g., "ignore previous instructions"). While not
-  foolproof against sophisticated attacks, it serves as an essential,
-  easy-to-implement safeguard.
+  SecurityManager in core/security\_manager.py
+  provides a first line of defense. Before a tool runs, it judges the
+  tool call's input with an input screen: the one passed as
+  input\_screen, or default\_input\_screen, which matches regular
+  expression patterns for basic prompt injection (e.g., "ignore previous
+  instructions"). A screen passed in also judges each user turn and each
+  tool result; with none passed, those are not screened. While not
+  foolproof against sophisticated attacks, it is an essential safeguard.
 \item
   \textbf{Secure Execution and Sandboxing (Non-Negotiable):} A tool
   declares where it runs, and the security manager the executor holds
@@ -418,16 +350,17 @@ component of the agent's design.
   process but itself. Its settings come from a key-free file the parent
   writes, so no API key reaches it.
 \item
-  \textbf{Model-written code:} The security manager's
-  sandbox\_code\_execution (and its asynchronous twin
-  asandbox\_code\_execution) runs code a model wrote only in an isolated
-  child, and the child proves from the kernel that it is confined before
-  the code runs. Data reaches the code as JSON bindings, never by
-  formatting it into the source; the value the code leaves in a global
-  named result, and the files it writes, come back to the agent. The
-  CodeExecutionTool runs student code against its pytest
-  tests the same way, in an isolated child, and returns a
-  \texttt{CodeTestReport} (exit code, passed, output, timed out).
+  \textbf{Model-written code:} Code a model wrote runs only in an
+  isolated child, through a code tool, and the child proves from the
+  kernel that it is confined before the code runs. The
+  CodeExecutionTool runs a pytest test file in an isolated
+  child, against the code beside it, which the test imports by its module
+  name, and returns a \texttt{CodeTestReport} (exit code, passed, output,
+  timed out); RunPythonTool runs a script and returns its exit code and
+  output. The model names the file to run as a path relative to the tool's
+  root; both tools read every file of the root in the agent's process and
+  send their contents to the child, which is never granted the root, so the
+  run cannot change them.
 \item
   \textbf{Shell commands:} The ShellTool declares the isolated level and
   runs every command as \texttt{sh -c} in its isolated child, refusing
@@ -466,9 +399,9 @@ What is still the adopter's responsibility:
   later run unconfined on the host.
 \item
   The CodeExecutionTool's grade is what the confined run reports, not a
-  tamper-proof one, because the student code shares the interpreter with
-  pytest. Set its \texttt{wall\_seconds}: with no wall clock at all, a
-  grade that hangs never returns.
+  tamper-proof one, because the code under test shares the interpreter with
+  pytest. Each code tool requires a \texttt{wall\_seconds} greater than 0,
+  so a run that hangs always returns.
 \item
   The task bound (\texttt{limits.compute.max\_tasks}) counts threads as
   well as processes and needs a user systemd session; without one a run

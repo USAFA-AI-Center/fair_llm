@@ -1,3 +1,4 @@
+# tests/modules/planning/test_planner_parse_matrix.py
 """Planner parse-path matrix for ICS-shaped tool_input across reply formats.
 
 A key-value ReActPlanner reads its envelope with one JSON object as
@@ -13,15 +14,13 @@ import time
 import pytest
 from pydantic import BaseModel, Field
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import ToolCallBatch
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
 from fairlib.modules.planning.key_value_reply import match_key_value_reply
 from fairlib.modules.planning.react_planner import ReActPlanner
 
@@ -39,7 +38,9 @@ class _ProbeTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
 
-    async def acall(self, tool_input: _ProbeInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _ProbeInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"{tool_input.host}:{tool_input.port}")
 
 
@@ -54,7 +55,9 @@ def _probe_registry() -> ToolRegistry:
 
 
 def _react_planner(*, registry: ToolRegistry | None = None) -> ReActPlanner:
-    return ReActPlanner(llm=None, tool_registry=registry or _empty_registry())
+    return ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=registry or _empty_registry()
+    )
 
 
 def test_react_planner_valid_json_tool_call():

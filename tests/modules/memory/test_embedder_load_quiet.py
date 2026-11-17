@@ -1,3 +1,4 @@
+# tests/modules/memory/test_embedder_load_quiet.py
 """Loading an embedder or a cross-encoder prints no load report.
 
 transformers 5.0 to 5.5 prints a LOAD REPORT banner listing unexpected keys
@@ -9,12 +10,16 @@ added), so no model is downloaded.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 from pathlib import Path
-from typing import Iterator
+from typing import TYPE_CHECKING, Iterator
 
 import pytest
+
+if TYPE_CHECKING:
+    from transformers import BertConfig, PreTrainedModel
 
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
@@ -23,7 +28,7 @@ sentence_transformers = pytest.importorskip("sentence_transformers")
 _VOCAB = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"] + [f"w{i}" for i in range(59)]
 
 
-def _config() -> "transformers.BertConfig":
+def _config() -> BertConfig:
     return transformers.BertConfig(
         vocab_size=len(_VOCAB),
         hidden_size=16,
@@ -35,7 +40,7 @@ def _config() -> "transformers.BertConfig":
     )
 
 
-def _save(model: "torch.nn.Module", directory: Path) -> Path:
+def _save(model: PreTrainedModel, directory: Path) -> Path:
     """Save model with the legacy position_ids buffer, plus a local tokenizer."""
     state = model.state_dict()
     prefix = "bert." if hasattr(model, "bert") else ""
@@ -77,7 +82,7 @@ def test_loading_an_embedder_prints_no_load_report(
     checkpoint = _save(transformers.BertModel(_config()), tmp_path)
     caplog.set_level(logging.INFO)
     embedder = SentenceTransformerEmbedder(str(checkpoint))
-    assert len(embedder.embed_query("w1 w2")) == 16
+    assert len(asyncio.run(embedder.aembed_query("w1 w2"))) == 16
     printed = _printed(capfd, caplog, transformers_log)
     assert "LOAD REPORT" not in printed
     assert "UNEXPECTED" not in printed

@@ -1,3 +1,4 @@
+# tests/modules/security/test_bounded_tool.py
 """A tool runs inside the bounded child by declaration: the child entry point, the
 manager-side helper that dispatches through it, and the kind a tool failure keeps on
 the way back."""
@@ -5,31 +6,30 @@ the way back."""
 import asyncio
 import inspect
 import os
+import subprocess
+import sys
+from abc import ABCMeta
 from typing import Any, Optional
 
 import pytest
 from pydantic import BaseModel
 
+from fairlib.core import sandbox_worker as protocol
+from fairlib.core.bounded_dispatch import bounded_tool_output
+from fairlib.core.bounded_io import ReplyReader
+from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.errors import (
     ConfigurationError,
+    InputRequired,
     ResourceBoundExceededError,
     SandboxUnavailableError,
     SandboxWorkerError,
+    ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import (
-    AbstractSecurityManager,
-    bounded_tool_output,
-    bounded_tool_request,
-)
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
     Bound,
@@ -39,12 +39,28 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     RaisedInChild,
 )
-from fairlib.modules.security import sandbox_worker as protocol
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from fairlib.modules.security.bounded_io import ReplyReader
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.session_records import InputRequest
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
+from fairlib.modules.security import sandbox_launcher as launcher
 from fairlib.modules.security.bounded_tool import run_tool
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from fairlib.modules.security.sandbox_selftest import SelftestTool
-from tests.modules.conftest import linux_only, supported_host_only
+from tests.dispatching import dispatch_one
+from tests.modules.conftest import RunnerWorkspace, linux_only, supported_host_only
+from tests.modules.security.sandbox_helpers import named_request
+from tests.test_no_inprocess_exec import (
+    IMPORT_FUNCTIONS,
+    _file_loads,
+    _imported_roots,
+)
+from tests.tool_context import call_context
 
 _WALL = ComputeBounds(wall_seconds=10)
 
@@ -54,9 +70,11 @@ def _bounded(bounds: ComputeBounds = _WALL) -> BoundedDispatch:
 
 
 def _run(tool: AbstractTool, text: str, bounds: ComputeBounds = _WALL) -> ToolOutput:
-    manager = BasicSecurityManager()
+    manager = SecurityManager(LocalWorkspace())
     return asyncio.run(
-        manager.arun_tool_bounded(tool, StringInput(input=text), _bounded(bounds))
+        manager.arun_tool_bounded(
+            tool, StringInput(input=text), _bounded(bounds), call_context(tool)
+        )
     )
 
 
@@ -101,15 +119,19 @@ class TestThroughTheRealChild:
         assert _run(SelftestTool(), "manager").render() == "manager bound: False"
 
     def test_the_child_validates_the_input_again(self, work_root) -> None:
-        manager = BasicSecurityManager()
-        result = manager.run_bounded(
-            BOUNDED_TOOL_ENTRY_POINT,
-            {
-                "tool": "fairlib.modules.security.sandbox_selftest:SelftestTool",
-                "construction": {},
-                "tool_input": {"no_such_field": 1},
-            },
-            bounds=_WALL,
+        manager = SecurityManager(LocalWorkspace())
+        result = asyncio.run(
+            manager.arun_bounded(
+                BOUNDED_TOOL_ENTRY_POINT,
+                {
+                    "tool": "fairlib.modules.security.sandbox_selftest:SelftestTool",
+                    "construction": {},
+                    "tool_input": {"no_such_field": 1},
+                    "run_id": "t",
+                    "call_id": "c",
+                },
+                bounds=_WALL,
+            )
         )
         assert result.raised is not None
         assert result.raised.type_name == "ToolInputValidationError"
@@ -118,15 +140,19 @@ class TestThroughTheRealChild:
     def test_a_class_that_is_not_a_tool_is_refused_by_the_child(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager()
-        result = manager.run_bounded(
-            BOUNDED_TOOL_ENTRY_POINT,
-            {
-                "tool": "fairlib.modules.security.sandbox_selftest:echo",
-                "construction": {},
-                "tool_input": {"input": "x"},
-            },
-            bounds=_WALL,
+        manager = SecurityManager(LocalWorkspace())
+        result = asyncio.run(
+            manager.arun_bounded(
+                BOUNDED_TOOL_ENTRY_POINT,
+                {
+                    "tool": "fairlib.modules.security.sandbox_selftest:echo",
+                    "construction": {},
+                    "tool_input": {"input": "x"},
+                    "run_id": "t",
+                    "call_id": "c",
+                },
+                bounds=_WALL,
+            )
         )
         assert result.raised is not None
         assert result.raised.type_name == "ConfigurationError"
@@ -139,10 +165,13 @@ class TestThroughTheRealChild:
         bus = AgentEventBus()
         seen: list[BoundedRunEvent] = []
         bus.subscribe(BoundedRunEvent, seen.append)
-        manager = BasicSecurityManager(events=bus)
+        manager = SecurityManager(LocalWorkspace(), events=bus)
         asyncio.run(
             manager.arun_tool_bounded(
-                SelftestTool(), StringInput(input="echo:e"), _bounded()
+                SelftestTool(),
+                StringInput(input="echo:e"),
+                _bounded(),
+                call_context(SelftestTool()),
             )
         )
         assert [e.entry_point for e in seen] == [BOUNDED_TOOL_ENTRY_POINT]
@@ -164,14 +193,16 @@ class TestRunToolInProcess:
     )
     def test_a_bad_class_path_is_refused(self, path: str, fragment: str) -> None:
         with pytest.raises(ConfigurationError, match=fragment):
-            run_tool(path, {}, {"input": "x"})
+            run_tool(path, {}, {"input": "x"}, "t", "c")
 
     def test_a_construction_that_is_not_a_mapping_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="mapping"):
             run_tool(
                 "fairlib.modules.security.sandbox_selftest:SelftestTool",
-                ["prefix"],  # type: ignore[arg-type]
+                ["prefix"],  # pyright: ignore[reportArgumentType]
                 {"input": "x"},
+                "t",
+                "c",
             )
 
     def test_it_returns_the_output_schema_as_json(self) -> None:
@@ -179,24 +210,31 @@ class TestRunToolInProcess:
             "fairlib.modules.security.sandbox_selftest:SelftestTool",
             {"prefix": "a-"},
             {"input": "echo:b"},
+            "t",
+            "c",
         )
         assert value == {"result": "a-b"}
 
 
-class _RecordingManager(AbstractSecurityManager):
+class _RecordingManager(SecurityManager):
     """Records the bounded request and answers with a canned result."""
 
     def __init__(self, result: Optional[BoundedResult] = None) -> None:
+        super().__init__(LocalWorkspace())
         self.result = result
         self.requests: list[tuple[str, dict[str, Any], Optional[ComputeBounds]]] = []
         self.tool_names: list[Optional[str]] = []
         self.required: list[Optional[IsolationLevel]] = []
 
-    def validate_input(self, text: str) -> bool:
-        return True
-
     async def arun_bounded(
-        self, entry_point, arguments, *, bounds=None, required=None, tool_name=None
+        self,
+        entry_point,
+        arguments,
+        *,
+        bounds=None,
+        required=None,
+        tool_name=None,
+        events=None,
     ):
         self.tool_names.append(tool_name)
         self.required.append(required)
@@ -210,7 +248,6 @@ def _result(**overrides: Any) -> BoundedResult:
     fields: dict[str, Any] = dict(
         value={"result": "ok"},
         raised=None,
-        stdout="",
         stderr="",
         truncated=frozenset(),
         isolation=IsolationLevel.BOUNDED,
@@ -229,7 +266,9 @@ class _Echo(AbstractTool):
     side_effect = SideEffect.READ_ONLY
     isolation = IsolationLevel.BOUNDED
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.input)
 
 
@@ -258,25 +297,31 @@ class _NotJsonConstruction(_Echo):
 class _NotAMappingConstruction(_Echo):
     name = "not_a_mapping"
 
-    def bounded_construction(self):  # type: ignore[override]
+    def bounded_construction(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return ["root"]
 
 
 class TestTheRequest:
     def test_it_names_the_class_and_carries_construction_and_input(self) -> None:
         request = bounded_tool_request(
-            _RootedWithConstruction("/srv", depth=2), StringInput(input="x")
+            _RootedWithConstruction("/srv", depth=2),
+            StringInput(input="x"),
+            call_context(_RootedWithConstruction("/srv", depth=2)),
         )
         assert request == {
             "tool": f"{__name__}:_RootedWithConstruction",
             "construction": {"root": "/srv", "depth": 2},
             "tool_input": {"input": "x"},
+            "run_id": "t",
+            "call_id": "c",
         }
 
     def test_the_manager_sends_it_to_the_generic_entry_point(self) -> None:
         manager = _RecordingManager(_result())
         output = asyncio.run(
-            manager.arun_tool_bounded(_Echo(), StringInput(input="x"), _bounded())
+            manager.arun_tool_bounded(
+                _Echo(), StringInput(input="x"), _bounded(), call_context(_Echo())
+            )
         )
         assert output == TextResult(result="ok")
         assert manager.requests == [
@@ -286,6 +331,8 @@ class TestTheRequest:
                     "tool": f"{__name__}:_Echo",
                     "construction": {},
                     "tool_input": {"input": "x"},
+                    "run_id": "t",
+                    "call_id": "c",
                 },
                 _WALL,
             )
@@ -297,7 +344,9 @@ class TestTheRequest:
         manager = _RecordingManager(_result())
         with pytest.raises(ConfigurationError, match="__main__"):
             asyncio.run(
-                manager.arun_tool_bounded(cls(), StringInput(input="x"), _bounded())
+                manager.arun_tool_bounded(
+                    cls(), StringInput(input="x"), _bounded(), call_context(cls())
+                )
             )
         assert manager.requests == []
         del tool
@@ -307,35 +356,37 @@ class TestTheRequest:
             pass
 
         with pytest.raises(ConfigurationError, match="inside another definition"):
-            bounded_tool_request(Nested(), StringInput(input="x"))
+            bounded_tool_request(
+                Nested(), StringInput(input="x"), call_context(Nested())
+            )
 
     def test_an_unresolvable_module_is_refused(self) -> None:
         cls = type("Lost", (_Echo,), {"__module__": "no_such_package.no_such_module"})
         with pytest.raises(ConfigurationError, match="cannot be found"):
-            bounded_tool_request(cls(), StringInput(input="x"))
+            bounded_tool_request(cls(), StringInput(input="x"), call_context(cls()))
 
     def test_a_required_constructor_parameter_without_construction_is_refused(
         self,
     ) -> None:
         with pytest.raises(ConfigurationError, match="'root'"):
-            bounded_tool_request(_Rooted("/srv"), StringInput(input="x"))
+            bounded_tool_request(
+                _Rooted("/srv"), StringInput(input="x"), call_context(_Rooted("/srv"))
+            )
 
     def test_a_construction_value_that_is_not_json_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="mapping of str to JSON"):
-            bounded_tool_request(_NotJsonConstruction(), StringInput(input="x"))
+            bounded_tool_request(
+                _NotJsonConstruction(),
+                StringInput(input="x"),
+                call_context(_NotJsonConstruction()),
+            )
 
     def test_a_construction_that_is_not_a_mapping_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="mapping of str to JSON"):
-            bounded_tool_request(_NotAMappingConstruction(), StringInput(input="x"))
-
-    def test_the_abstract_default_manager_refuses_typed(self) -> None:
-        class _Bare(AbstractSecurityManager):
-            def validate_input(self, text: str) -> bool:
-                return True
-
-        with pytest.raises(SandboxUnavailableError):
-            asyncio.run(
-                _Bare().arun_tool_bounded(_Echo(), StringInput(input="x"), _bounded())
+            bounded_tool_request(
+                _NotAMappingConstruction(),
+                StringInput(input="x"),
+                call_context(_NotAMappingConstruction()),
             )
 
 
@@ -365,17 +416,18 @@ class TestTheOutput:
         assert info.value.raw_output == "SomeError"
         assert str(info.value) == "what happened"
 
-    def test_an_output_schema_that_is_not_a_tool_output_is_a_typed_failure(
+    def test_an_output_schema_that_is_not_a_tool_output_is_a_declaration_defect(
         self,
     ) -> None:
         class _Plain(BaseModel):
             result: str
 
         class _Odd(_Echo):
-            output_schema = _Plain  # type: ignore[assignment]
+            output_schema = _Plain
 
-        with pytest.raises(ToolInvocationError, match="not a ToolOutput"):
-            bounded_tool_output(_Odd(), _result())
+        tool = _Odd()
+        with pytest.raises(ConfigurationError, match="must be a ToolOutput subclass"):
+            bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
 
 class TestTheKindOnTheWire:
@@ -398,7 +450,7 @@ class TestTheKindOnTheWire:
         )
 
         class _Liar(Exception):
-            __class__ = ToolInvocationError  # type: ignore[assignment]
+            __class__ = ToolInvocationError  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]
 
         assert protocol.describe_tool_failure(_Liar("x")) == ""
 
@@ -425,7 +477,7 @@ class TestTheKindOnTheWire:
 
     def test_raised_in_child_refuses_a_kind_that_is_not_text(self) -> None:
         with pytest.raises(ConfigurationError, match="kind"):
-            RaisedInChild("E", "t", kind=3)  # type: ignore[arg-type]
+            RaisedInChild("E", "t", kind=3)  # pyright: ignore[reportArgumentType]
 
 
 class TestAThreadThatCannotStart:
@@ -442,22 +494,15 @@ class TestAThreadThatCannotStart:
         assert not protocol.is_thread_start_failure(_Posing("can't start new thread"))
 
     def test_under_a_memory_bound_it_is_the_memory_status(self, monkeypatch) -> None:
-        worker = protocol._Worker()
+        worker = protocol.Worker()
 
         def failing(*args: Any, **kwargs: Any) -> object:
             raise RuntimeError("can't start new thread")
 
         monkeypatch.setattr(protocol, "resolve_entry_point", lambda *a: failing)
-        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
-        request = protocol.WorkerRequest(
-            **{
-                **_request_fields(),
-                "memory_bytes": 1,
-            }
-        )
-        assert worker._serve(request).status == protocol.STATUS_MEMORY
-        unbounded = protocol.WorkerRequest(**{**_request_fields(), "memory_bytes": 0})
-        reply = worker._serve(unbounded)
+        monkeypatch.setattr(worker, "limit_cpu", lambda seconds: None)
+        assert worker.serve(_echo_request(1)).status == protocol.STATUS_MEMORY
+        reply = worker.serve(_echo_request(0))
         assert reply.status == protocol.STATUS_RAISED
         assert reply.type_name == "RuntimeError"
 
@@ -472,31 +517,17 @@ class TestAThreadThatCannotStart:
             "fairlib.modules.security.sandbox_selftest:SelftestTool",
             {},
             {"input": "echo:loop"},
+            "t",
+            "c",
         )
         assert value == {"result": "loop"}
 
 
-def _request_fields() -> dict[str, Any]:
-    fields = inspect.signature(protocol.WorkerRequest).parameters
-    values: dict[str, Any] = {}
-    for name, parameter in fields.items():
-        if parameter.default is not parameter.empty:
-            values[name] = parameter.default
-        elif name in ("module", "function", "entry_point"):
-            values[name] = (
-                "fairlib.modules.security.sandbox_selftest:echo"
-                if name == "entry_point"
-                else name
-            )
-        elif name == "arguments":
-            values[name] = {}
-        elif name == "required":
-            values[name] = protocol.ISOLATION_BOUNDED
-        elif name.endswith("_seconds"):
-            values[name] = 0.0
-        else:
-            values[name] = 0
-    return values
+def _echo_request(memory_bytes: int) -> protocol.WorkerRequest:
+    """A worker's request as parsed, under this memory bound."""
+    parsed = protocol.parse_request(named_request("echo", memory_bytes=memory_bytes))
+    assert type(parsed) is protocol.WorkerRequest, parsed
+    return parsed
 
 
 class _ForgedPath(_Echo):
@@ -527,7 +558,7 @@ class _ExtraKeyConstruction(_Echo):
         return {"surprise": 1}
 
 
-class _RaisingMeta(type(_Echo)):
+class _RaisingMeta(ABCMeta):
     def __getattribute__(cls, name: str) -> Any:
         if name == "__qualname__":
             raise ValueError("no name for you")
@@ -537,33 +568,49 @@ class _RaisingMeta(type(_Echo)):
 class TestTheRequestRefusals:
     def test_a_path_that_names_another_class_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="does not name its class"):
-            bounded_tool_request(_ForgedPath(), StringInput(input="x"))
+            bounded_tool_request(
+                _ForgedPath(), StringInput(input="x"), call_context(_ForgedPath())
+            )
 
     @pytest.mark.parametrize("tool", [_NanConstruction(), _TupleConstruction()])
     def test_a_construction_value_the_json_predicate_refuses_is_refused(
         self, tool: AbstractTool
     ) -> None:
         with pytest.raises(ConfigurationError, match="mapping of str to JSON"):
-            bounded_tool_request(tool, StringInput(input="x"))
+            bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
     def test_a_construction_key_the_constructor_does_not_take_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="does not take"):
-            bounded_tool_request(_ExtraKeyConstruction(), StringInput(input="x"))
+            bounded_tool_request(
+                _ExtraKeyConstruction(),
+                StringInput(input="x"),
+                call_context(_ExtraKeyConstruction()),
+            )
 
     def test_a_class_attribute_that_raises_is_a_typed_refusal(self) -> None:
-        cls = _RaisingMeta("Odd", (_Echo,), {"name": "odd_tool"})
+        class Odd(_Echo, metaclass=_RaisingMeta):
+            name = "odd_tool"
+
         with pytest.raises(ConfigurationError, match="reading its class path raised"):
-            bounded_tool_request(cls(), StringInput(input="x"))
+            bounded_tool_request(Odd(), StringInput(input="x"), call_context(Odd()))
 
     def test_the_conformance_and_dispatch_predicates_are_one(self) -> None:
-        from fairlib.conformance import check_tool_conformance
-        from fairlib.conformance.tools import ToolConformanceCase
+        from fairlib.conformance import ToolCase, check_conformance
+        from fairlib.core import bounded_io
         from fairlib.core.sandbox import is_json_value
-        from fairlib.modules.security import bounded_io
 
         assert bounded_io.is_json_value is is_json_value
-        report = check_tool_conformance(
-            ToolConformanceCase(_NanConstruction(), StringInput(input="x"), "x")
+        report = asyncio.run(
+            asyncio.wait_for(
+                check_conformance(
+                    ToolCase(
+                        make=_NanConstruction,
+                        example_input=StringInput(input="x"),
+                        expected_fragment="x",
+                    )
+                ),
+                120,
+            )
         )
         finding = next(f for f in report.findings if f.check == "isolation_declaration")
         assert finding.status.value == "failed"
@@ -577,13 +624,14 @@ class TestTheToolNameOnTheRun:
         bus = AgentEventBus()
         seen: list[BoundedRunEvent] = []
         bus.subscribe(BoundedRunEvent, seen.append)
-        manager = BasicSecurityManager(events=bus)
+        manager = SecurityManager(LocalWorkspace(), events=bus)
         with pytest.raises(ResourceBoundExceededError) as info:
             asyncio.run(
                 manager.arun_tool_bounded(
                     SelftestTool(),
                     StringInput(input="sleep:30"),
                     _bounded(ComputeBounds(wall_seconds=1)),
+                    call_context(SelftestTool()),
                 )
             )
         assert "tool 'sandbox_selftest_tool'" in str(info.value)
@@ -594,23 +642,27 @@ class TestTheToolNameOnTheRun:
     def test_a_run_that_is_not_a_tool_is_named_by_its_entry_point(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager()
+        manager = SecurityManager(LocalWorkspace())
         with pytest.raises(ResourceBoundExceededError) as info:
-            manager.run_bounded(
-                "fairlib.modules.security.sandbox_selftest:sleep",
-                {"seconds": 30},
-                bounds=ComputeBounds(wall_seconds=1),
+            asyncio.run(
+                manager.arun_bounded(
+                    "fairlib.modules.security.sandbox_selftest:sleep",
+                    {"seconds": 30},
+                    bounds=ComputeBounds(wall_seconds=1),
+                )
             )
         assert "sandbox_selftest:sleep" in str(info.value)
 
     @pytest.mark.parametrize("bad", [7, b"x", ["t"]])
     def test_a_tool_name_that_is_not_text_is_refused(self, bad: object) -> None:
         with pytest.raises(ConfigurationError, match="tool_name"):
-            BasicSecurityManager().run_bounded(
-                BOUNDED_TOOL_ENTRY_POINT,
-                {},
-                bounds=_WALL,
-                tool_name=bad,  # type: ignore[arg-type]
+            asyncio.run(
+                SecurityManager(LocalWorkspace()).arun_bounded(
+                    BOUNDED_TOOL_ENTRY_POINT,
+                    {},
+                    bounds=_WALL,
+                    tool_name=bad,  # pyright: ignore[reportArgumentType]
+                )
             )
 
 
@@ -622,14 +674,21 @@ class TestSelftestToolArguments:
         from fairlib.core.errors import ToolInputValidationError
 
         with pytest.raises(ToolInputValidationError, match="needs a number of seconds"):
-            asyncio.run(SelftestTool().acall(StringInput(input=text)))
+            asyncio.run(
+                SelftestTool().acall(
+                    StringInput(input=text), call_context(SelftestTool())
+                )
+            )
 
-    def test_a_tool_without_an_output_schema_is_a_typed_refusal(self) -> None:
+    def test_a_tool_without_an_output_schema_is_refused_before_any_child(
+        self,
+    ) -> None:
         class _NoSchema(_Echo):
-            output_schema = None  # type: ignore[assignment]
+            output_schema = None
 
-        with pytest.raises(ConfigurationError, match="declares no output_schema"):
-            bounded_tool_output(_NoSchema(), _result())
+        tool = _NoSchema()
+        with pytest.raises(ConfigurationError, match="output_schema must be a ToolOut"):
+            bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
 
 class _AnyKeywords(_Echo):
@@ -646,30 +705,16 @@ class TestRequestEdges:
     def test_a_constructor_taking_any_keyword_accepts_every_construction_key(
         self,
     ) -> None:
-        request = bounded_tool_request(_AnyKeywords(), StringInput(input="x"))
+        request = bounded_tool_request(
+            _AnyKeywords(), StringInput(input="x"), call_context(_AnyKeywords())
+        )
         assert request["construction"] == {"anything": 1, "else": "two"}
 
     def test_a_class_without_a_str_path_is_refused(self) -> None:
         cls = type("Pathless", (_Echo,), {"name": "pathless"})
-        cls.__module__ = 7  # type: ignore[assignment]
+        cls.__module__ = 7  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(ConfigurationError, match="no importable class path"):
-            bounded_tool_request(cls(), StringInput(input="x"))
-
-    def test_a_queued_run_cancelled_before_it_starts_names_the_tool(
-        self, work_root
-    ) -> None:
-        import threading
-
-        from fairlib.modules.security.bounded_runner import BoundedRunner
-
-        cancel = threading.Event()
-        cancel.set()
-        with pytest.raises(SandboxWorkerError) as info:
-            BoundedRunner().run(
-                BOUNDED_TOOL_ENTRY_POINT, {}, _WALL, cancel=cancel, label="my_tool"
-            )
-        assert "tool 'my_tool'" in str(info.value)
-        assert "bounded_tool:run_tool" not in str(info.value)
+            bounded_tool_request(cls(), StringInput(input="x"), call_context(cls()))
 
 
 class TestTheDispatchReachesTheRun:
@@ -678,7 +723,9 @@ class TestTheDispatchReachesTheRun:
         manager = _RecordingManager(_result(isolation=level))
         dispatch = BoundedDispatch(bounds=ComputeBounds(cpu_seconds=2), required=level)
         asyncio.run(
-            manager.arun_tool_bounded(_Echo(), StringInput(input="x"), dispatch)
+            manager.arun_tool_bounded(
+                _Echo(), StringInput(input="x"), dispatch, call_context(_Echo())
+            )
         )
         assert manager.required == [level]
         assert manager.requests[0][2] == ComputeBounds(cpu_seconds=2)
@@ -690,7 +737,12 @@ class TestTheDispatchReachesTheRun:
         manager = _RecordingManager(_result())
         with pytest.raises(ConfigurationError, match="BoundedDispatch"):
             asyncio.run(
-                manager.arun_tool_bounded(_Echo(), StringInput(input="x"), bad)  # type: ignore[arg-type]
+                manager.arun_tool_bounded(
+                    _Echo(),
+                    StringInput(input="x"),
+                    bad,  # pyright: ignore[reportArgumentType]
+                    call_context(_Echo()),
+                )
             )
         assert manager.requests == []
 
@@ -722,7 +774,7 @@ class TestTheBagInTheRequest:
             models=["m"],
         )
         request = bounded_tool_request(
-            _Echo(), StringInput(input="x"), capability_bag=bag
+            _Echo(), StringInput(input="x"), call_context(_Echo()), capability_bag=bag
         )
         assert request["capability_bag"] == {
             "tools": ["a_tool", "b_tool"],
@@ -732,14 +784,18 @@ class TestTheBagInTheRequest:
         }
 
     def test_without_a_bag_the_request_carries_none(self) -> None:
-        request = bounded_tool_request(_Echo(), StringInput(input="x"))
+        request = bounded_tool_request(
+            _Echo(), StringInput(input="x"), call_context(_Echo())
+        )
         assert "capability_bag" not in request
 
     def test_the_manager_sends_the_bag_it_holds(self, tmp_path) -> None:
         bag = _bag(tools=["echo_tool"], path_prefixes=[str(tmp_path)])
         manager = _BagManager(bag, _result())
         asyncio.run(
-            manager.arun_tool_bounded(_Echo(), StringInput(input="x"), _bounded())
+            manager.arun_tool_bounded(
+                _Echo(), StringInput(input="x"), _bounded(), call_context(_Echo())
+            )
         )
         (_, arguments, _) = manager.requests[0]
         assert arguments["capability_bag"]["path_prefixes"] == [str(tmp_path)]
@@ -767,15 +823,18 @@ class TestTheChildManager:
             "models": [],
         }
         monkeypatch.setattr(config_mod, "settings", _Unreadable())
-        value = run_tool(_SELFTEST, {}, {"input": "bag"}, capability_bag=carried)
+        value = run_tool(
+            _SELFTEST, {}, {"input": "bag"}, "t", "c", capability_bag=carried
+        )
         assert isinstance(value, dict)
+        assert isinstance(value["result"], str)
         seen = json.loads(value["result"])
-        assert seen["manager"] == "BasicSecurityManager"
+        assert seen["manager"] == "SecurityManager"
         assert seen["bag"] == carried
         assert seen["external_ceiling"] == 0
 
     def test_without_a_bag_nothing_is_bound(self) -> None:
-        value = run_tool(_SELFTEST, {}, {"input": "manager"})
+        value = run_tool(_SELFTEST, {}, {"input": "manager"}, "t", "c")
         assert value == {"result": "manager bound: False"}
 
     @pytest.mark.parametrize(
@@ -792,7 +851,7 @@ class TestTheChildManager:
         self, carried: object
     ) -> None:
         with pytest.raises(ConfigurationError):
-            run_tool(_SELFTEST, {}, {"input": "bag"}, capability_bag=carried)  # type: ignore[arg-type]
+            run_tool(_SELFTEST, {}, {"input": "bag"}, "t", "c", capability_bag=carried)  # pyright: ignore[reportArgumentType]
 
 
 class TestTheDenialOnTheWire:
@@ -809,12 +868,16 @@ class TestTheDenialOnTheWire:
             kind="capability_denied",
             denied=("path", "/srv/secret"),
         ).message()
-        assert denied["raised"]["denied"] == {
+        raised = denied["raised"]
+        assert isinstance(raised, dict)
+        assert raised["denied"] == {
             "grant_kind": "path",
             "resource": "/srv/secret",
         }
         plain = protocol.Reply(protocol.STATUS_RAISED, "t", type_name="E").message()
-        assert "denied" not in plain["raised"]
+        raised = plain["raised"]
+        assert isinstance(raised, dict)
+        assert "denied" not in raised
 
     def test_describe_denial_reads_the_error_or_its_cause(self) -> None:
         from fairlib.core.errors import CapabilityDeniedError, GrantKind
@@ -832,7 +895,7 @@ class TestTheDenialOnTheWire:
         assert protocol.describe_denial(other, 100) is None
 
         class _Liar(Exception):
-            __class__ = CapabilityDeniedError  # type: ignore[assignment]
+            __class__ = CapabilityDeniedError  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]
 
         assert protocol.describe_denial(_Liar("x"), 100) is None
 
@@ -1003,8 +1066,8 @@ def _through_executor(
     tool: AbstractTool, manager: Any, tool_input: Any, bus: Any = None
 ) -> str:
     """Dispatch one call the way an agent does, with the executor on bus."""
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
 
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -1012,7 +1075,7 @@ def _through_executor(
     if isinstance(tool_input, str):
         # A StringInput tool's command is the input field of one JSON object.
         tool_input = {"input": tool_input}
-    return asyncio.run(executor.aexecute(tool.name, tool_input))
+    return asyncio.run(dispatch_one(executor, tool.name, tool_input))
 
 
 @pytest.fixture
@@ -1034,7 +1097,8 @@ class TestTheBagInTheBoundedChild:
         from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 
         bus, denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             events=bus,
             capability_bag=_bag(
                 tools=["read_file"], path_prefixes=[str(granted_tree / "public")]
@@ -1057,7 +1121,8 @@ class TestTheBagInTheBoundedChild:
         self, work_root, granted_tree
     ) -> None:
         bus, denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             events=bus,
             compute_bounds=_WALL,
             capability_bag=_bag(
@@ -1086,10 +1151,13 @@ class TestTheBagInTheBoundedChild:
         (home / "data").mkdir(parents=True)
         monkeypatch.setenv("HOME", str(home))
         bag = _bag(tools=["sandbox_selftest_tool"], path_prefixes=["~/data"])
-        manager = BasicSecurityManager(capability_bag=bag)
+        manager = SecurityManager(LocalWorkspace(), capability_bag=bag)
         output = asyncio.run(
             manager.arun_tool_bounded(
-                SelftestTool(), StringInput(input="bag"), _bounded()
+                SelftestTool(),
+                StringInput(input="bag"),
+                _bounded(),
+                call_context(SelftestTool()),
             )
         )
         seen = json.loads(output.render())
@@ -1106,7 +1174,8 @@ class TestTheBagInTheIsolatedChild:
         from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
 
         bus, denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             events=bus,
             capability_bag=_bag(
                 tools=["read_file"], path_prefixes=[str(granted_tree / "public")]
@@ -1127,11 +1196,12 @@ class TestTheBagInTheIsolatedChild:
     def test_the_kernel_denies_what_the_bag_does_not_grant_without_the_manager(
         self, work_root, granted_tree
     ) -> None:
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             capability_bag=_bag(
                 tools=["sandbox_selftest_tool"],
                 path_prefixes=[str(granted_tree / "public")],
-            )
+            ),
         )
         tool = SelftestTool()
         tool.isolation = IsolationLevel.ISOLATED
@@ -1147,8 +1217,9 @@ class TestTheBagInTheIsolatedChild:
 
         out = granted_tree / "out"
         out.mkdir()
-        manager = BasicSecurityManager(
-            capability_bag=_bag(tools=["write_file"], path_prefixes=[str(out)])
+        manager = SecurityManager(
+            LocalWorkspace(),
+            capability_bag=_bag(tools=["write_file"], path_prefixes=[str(out)]),
         )
         writer = WriteFileTool(root=granted_tree)
         writer.isolation = IsolationLevel.ISOLATED
@@ -1164,11 +1235,12 @@ class TestTheBagInTheIsolatedChild:
     def test_a_read_only_tool_gets_no_write_rule_on_its_grant(
         self, work_root, granted_tree
     ) -> None:
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             capability_bag=_bag(
                 tools=["sandbox_selftest_tool"],
                 path_prefixes=[str(granted_tree / "public")],
-            )
+            ),
         )
         tool = SelftestTool()
         tool.isolation = IsolationLevel.ISOLATED
@@ -1188,10 +1260,11 @@ class TestTheLevelADispatchReached:
                     BoundedDispatch(
                         bounds=ComputeBounds(), required=IsolationLevel.ISOLATED
                     ),
+                    call_context(_Echo()),
                 )
             )
         assert info.value.required is IsolationLevel.ISOLATED
-        assert info.value.available == frozenset()
+        assert info.value.available == manager.available_levels()
 
     def test_a_result_at_the_required_level_is_the_output(self) -> None:
         manager = _RecordingManager(_result(isolation=IsolationLevel.ISOLATED))
@@ -1202,6 +1275,7 @@ class TestTheLevelADispatchReached:
                 BoundedDispatch(
                     bounds=ComputeBounds(), required=IsolationLevel.ISOLATED
                 ),
+                call_context(_Echo()),
             )
         )
         assert output == TextResult(result="ok")
@@ -1233,14 +1307,18 @@ class TestAGrantThatDoesNotExist:
 
         missing = granted_tree / "missing"
         bus, denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            RunnerWorkspace(
+                BoundedRunner(
+                    isolation_probe=lambda: confinement.assess_support(
+                        "x86_64", 4, True
+                    )
+                )
+            ),
             events=bus,
             capability_bag=_bag(
                 tools=["read_file"], path_prefixes=[str(granted_tree), str(missing)]
             ),
-        )
-        manager._bounded_runner = BoundedRunner(
-            isolation_probe=lambda: confinement.assess_support("x86_64", 4, True)
         )
         reader = ReadFileTool(root=granted_tree)
         reader.isolation = IsolationLevel.ISOLATED
@@ -1268,23 +1346,27 @@ class _RaisingPrograms(_Echo):
     name = "raising_programs_tool"
 
     @property
-    def executables(self):  # type: ignore[override]
+    def executables(self):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("no")
 
 
 class TestTheExecutablesInTheRequest:
     def test_the_request_carries_the_declared_names_in_order(self) -> None:
-        request = bounded_tool_request(_Programs(), StringInput(input="x"))
+        request = bounded_tool_request(
+            _Programs(), StringInput(input="x"), call_context(_Programs())
+        )
         assert request["executables"] == ["cat", "sh"]
 
     def test_a_tool_declaring_none_carries_no_field(self) -> None:
-        request = bounded_tool_request(_Echo(), StringInput(input="x"))
+        request = bounded_tool_request(
+            _Echo(), StringInput(input="x"), call_context(_Echo())
+        )
         assert "executables" not in request
 
     def test_an_instance_declaration_is_the_one_carried(self) -> None:
         tool = _Echo()
         tool.executables = ("wc",)
-        request = bounded_tool_request(tool, StringInput(input="x"))
+        request = bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
         assert request["executables"] == ["wc"]
 
     @pytest.mark.parametrize(
@@ -1305,13 +1387,17 @@ class TestTheExecutablesInTheRequest:
     )
     def test_a_declaration_of_the_wrong_shape_is_refused(self, declared) -> None:
         tool = _Echo()
-        tool.executables = declared  # type: ignore[assignment]
+        tool.executables = declared
         with pytest.raises(ConfigurationError, match="executables"):
-            bounded_tool_request(tool, StringInput(input="x"))
+            bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
     def test_a_declaration_that_raises_is_refused_typed(self) -> None:
         with pytest.raises(ConfigurationError, match="executables"):
-            bounded_tool_request(_RaisingPrograms(), StringInput(input="x"))
+            bounded_tool_request(
+                _RaisingPrograms(),
+                StringInput(input="x"),
+                call_context(_RaisingPrograms()),
+            )
 
 
 @linux_only
@@ -1323,9 +1409,15 @@ class TestAProgramThatDoesNotResolve:
         from fairlib.modules.security.bounded_runner import BoundedRunner
 
         bus, _denials, runs = _denials_and_runs()
-        manager = BasicSecurityManager(events=bus)
-        manager._bounded_runner = BoundedRunner(
-            isolation_probe=lambda: confinement.assess_support("x86_64", 4, True)
+        manager = SecurityManager(
+            RunnerWorkspace(
+                BoundedRunner(
+                    isolation_probe=lambda: confinement.assess_support(
+                        "x86_64", 4, True
+                    )
+                )
+            ),
+            events=bus,
         )
         tool = SelftestTool()
         tool.isolation = IsolationLevel.ISOLATED
@@ -1365,12 +1457,16 @@ class TestTheLevelTheToolRunsUnder:
 
         tool = SelftestTool()
         tool.isolation = IsolationLevel.ISOLATED
-        manager = BasicSecurityManager()
+        manager = SecurityManager(LocalWorkspace())
         assert _through_executor(tool, manager, "isolation") == "isolation: isolated"
         assert current_isolation() is None
 
     def test_the_tool_reads_none_in_process(self) -> None:
-        output = asyncio.run(SelftestTool().acall(StringInput(input="isolation")))
+        output = asyncio.run(
+            SelftestTool().acall(
+                StringInput(input="isolation"), call_context(SelftestTool())
+            )
+        )
         assert output.render() == "isolation: None"
 
 
@@ -1391,28 +1487,30 @@ class _LoudName(str):
 class TestAWrongDeclarationIsNeverReprd:
     def test_a_list_subclass_with_a_raising_repr_is_refused_typed(self) -> None:
         tool = _Echo()
-        tool.executables = _LoudList(["cat"])  # type: ignore[assignment]
+        tool.executables = _LoudList(["cat"])  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(ConfigurationError, match="_LoudList"):
-            bounded_tool_request(tool, StringInput(input="x"))
+            bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
     def test_a_tuple_holding_a_str_subclass_is_refused_typed(self) -> None:
         tool = _Echo()
-        tool.executables = (_LoudName("cat"),)  # type: ignore[assignment]
+        tool.executables = (_LoudName("cat"),)
         with pytest.raises(ConfigurationError, match="executables"):
-            bounded_tool_request(tool, StringInput(input="x"))
+            bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
     def test_a_plain_tuple_is_still_shown_by_its_repr(self) -> None:
         tool = _Echo()
-        tool.executables = ("/bin/cat",)  # type: ignore[assignment]
+        tool.executables = ("/bin/cat",)
         with pytest.raises(ConfigurationError, match=r"\('/bin/cat',\)"):
-            bounded_tool_request(tool, StringInput(input="x"))
+            bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
 
 # The input's wire form: what a tool dispatched to a bounded child receives.
 
 
-def _shape_manager() -> BasicSecurityManager:
-    return BasicSecurityManager(bounded_tools={"input_selftest_tool": _WALL})
+def _shape_manager() -> SecurityManager:
+    return SecurityManager(
+        LocalWorkspace(), bounded_tools={"input_selftest_tool": _WALL}
+    )
 
 
 def _child_received(shape: str, tool_input: Any) -> dict:
@@ -1510,7 +1608,11 @@ class TestTheWireFormInTheBoundedChild:
         tool = _InputSelftestTool("raw_bytes")
         model = tool.input_schema(data=b"\xff\xfe")
         with pytest.raises(ToolInputValidationError) as info:
-            asyncio.run(_shape_manager().arun_tool_bounded(tool, model, _bounded()))
+            asyncio.run(
+                _shape_manager().arun_tool_bounded(
+                    tool, model, _bounded(), call_context(tool)
+                )
+            )
         assert "'data' holds bytes that are not UTF-8 text" in str(info.value)
         assert info.value.tool_name == "input_selftest_tool"
 
@@ -1556,15 +1658,19 @@ class TestTheWireFormInTheBoundedChild:
         assert info.value.tool_name == "input_selftest_tool"
 
     def test_a_refusal_in_the_child_holds_no_secret_value(self, work_root) -> None:
-        manager = BasicSecurityManager()
-        result = manager.run_bounded(
-            BOUNDED_TOOL_ENTRY_POINT,
-            {
-                "tool": "fairlib.modules.security.sandbox_selftest:_InputSelftestTool",
-                "construction": {"shape": "checked_secret"},
-                "tool_input": {"token": "hunter2-not-open"},
-            },
-            bounds=_WALL,
+        manager = SecurityManager(LocalWorkspace())
+        result = asyncio.run(
+            manager.arun_bounded(
+                BOUNDED_TOOL_ENTRY_POINT,
+                {
+                    "tool": "fairlib.modules.security.sandbox_selftest:_InputSelftestTool",
+                    "construction": {"shape": "checked_secret"},
+                    "tool_input": {"token": "hunter2-not-open"},
+                    "run_id": "t",
+                    "call_id": "c",
+                },
+                bounds=_WALL,
+            )
         )
         assert result.raised is not None
         assert result.raised.type_name == "ToolInputValidationError"
@@ -1598,15 +1704,18 @@ class TestDistinctKeysJsonWritesAlike:
         model = _AnyKeyedInput.model_validate({"m": pair})
         assert len(model.m) == 2
         with pytest.raises(ToolInputValidationError) as info:
-            bounded_tool_request(_AnyKeyed(), model)
+            bounded_tool_request(_AnyKeyed(), model, call_context(_AnyKeyed()))
         assert info.value.tool_name == _AnyKeyed.name
         assert "'m." in str(info.value)
         assert "two keys of one map" in str(info.value)
 
     def test_distinct_texts_cross_in_the_order_they_were_given(self) -> None:
         model = _AnyKeyedInput.model_validate({"m": {1: "a", "2": "b", None: "c"}})
-        request = bounded_tool_request(_AnyKeyed(), model)
-        assert list(request["tool_input"]["m"]) == ["1", "2", "null"]
+        request = bounded_tool_request(_AnyKeyed(), model, call_context(_AnyKeyed()))
+        tool_input = request["tool_input"]
+        assert isinstance(tool_input, dict)
+        assert isinstance(tool_input["m"], dict)
+        assert list(tool_input["m"]) == ["1", "2", "null"]
 
 
 class TestTheChildRendersExceptionsByTheirRealType:
@@ -1632,7 +1741,7 @@ class TestTheChildRendersExceptionsByTheirRealType:
     ) -> None:
         class _Meta(type):
             @property
-            def __name__(cls) -> str:  # type: ignore[override]
+            def __name__(cls) -> str:  # pyright: ignore[reportIncompatibleVariableOverride]
                 raise RuntimeError("no name")
 
         class _Hostile(Exception, metaclass=_Meta):
@@ -1661,15 +1770,14 @@ class TestTheChildRendersExceptionsByTheirRealType:
         class _PosingMemory(MemoryError):
             pass
 
-        worker = protocol._Worker()
+        worker = protocol.Worker()
 
         def failing(*args: Any, **kwargs: Any) -> object:
             raise _PosingMemory("posing")
 
         monkeypatch.setattr(protocol, "resolve_entry_point", lambda *a: failing)
-        monkeypatch.setattr(worker, "_limit_cpu", lambda seconds: None)
-        request = protocol.WorkerRequest(**{**_request_fields(), "memory_bytes": 1})
-        reply = worker._serve(request)
+        monkeypatch.setattr(worker, "limit_cpu", lambda seconds: None)
+        reply = worker.serve(_echo_request(1))
         assert reply.status == protocol.STATUS_RAISED
         assert reply.type_name == "_PosingMemory"
 
@@ -1691,30 +1799,73 @@ class TestTheChildRendersExceptionsByTheirRealType:
         assert imported
         assert imported <= set(sys.stdlib_module_names) | {"__future__"}
 
+    def test_the_launcher_imports_the_standard_library_only(self) -> None:
+        # The launcher runs unconfined, so nothing it imports at any depth may
+        # be fairlib's or a third party's. It reaches the worker and the
+        # confinement module by their paths.
+        import ast
+        import sys
 
-@pytest.mark.parametrize("entry", ["run_bounded", "arun_bounded"])
-def test_a_bounded_run_inside_a_bounded_child_is_refused(entry) -> None:
-    """A bounded child does not start a bounded child, from either entry, on any host."""
+        tree = ast.parse(inspect.getsource(launcher))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                assert node.level == 0, "the launcher imports nothing relative"
+        imported = {root for _, root in _imported_roots(tree)}
+        assert imported
+        assert imported <= set(sys.stdlib_module_names) | {"__future__"}
+
+    def test_the_launcher_imports_nothing_by_a_name_it_works_out(self) -> None:
+        import ast
+
+        tree = ast.parse(inspect.getsource(launcher))
+        spelled = [
+            node.func.id
+            if isinstance(node.func, ast.Name)
+            else node.func.attr
+            if isinstance(node.func, ast.Attribute)
+            else ""
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+        ]
+        assert [name for name in spelled if name in IMPORT_FUNCTIONS] == []
+
+    def test_the_launcher_loads_only_the_worker_and_the_confinement_module(
+        self,
+    ) -> None:
+        # Each load by path is code running before the child is confined.
+        import ast
+
+        tree = ast.parse(inspect.getsource(launcher))
+        loads = [
+            ast.unparse(node.args[1])
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_load_by_path"
+        ]
+        assert sorted(loads) == ["_CONFINEMENT_PATH", "_WORKER_PATH"]
+        assert sorted(name for _, name in _file_loads(tree)) == [
+            ".exec_module",
+            ".spec_from_file_location",
+        ]
+
+
+def test_a_bounded_run_inside_a_bounded_child_is_refused() -> None:
+    """A bounded child does not start a bounded child, on any host."""
     import contextvars
 
     from fairlib.core.security_context import _bind_isolation
 
-    manager = BasicSecurityManager()
+    manager = SecurityManager(LocalWorkspace())
 
     def in_child() -> None:
         _bind_isolation(IsolationLevel.BOUNDED)
-        if entry == "run_bounded":
-            manager.run_bounded("fairlib.modules.security.sandbox_selftest:echo", {})
-        else:
-            asyncio.run(
-                manager.arun_bounded(
-                    "fairlib.modules.security.sandbox_selftest:echo", {}
-                )
-            )
+        asyncio.run(
+            manager.arun_bounded("fairlib.modules.security.sandbox_selftest:echo", {})
+        )
 
     with pytest.raises(SandboxUnavailableError) as caught:
         contextvars.copy_context().run(in_child)
-    assert "limits.compute.tools" in str(caught.value)
     assert "inside a bounded child" in str(caught.value)
 
 
@@ -1738,17 +1889,23 @@ class TestThePathGrantsInTheRequest:
         )
 
         root = str(tmp_path.resolve())
-        reader = bounded_tool_request(ReadFileTool(root), StringInput(input="x"))
+        reader = bounded_tool_request(
+            ReadFileTool(root), StringInput(input="x"), call_context(ReadFileTool(root))
+        )
         assert reader["path_grants"] == {"read": [root], "write": []}
-        writer = bounded_tool_request(WriteFileTool(root), StringInput(input="x"))
+        writer = bounded_tool_request(
+            WriteFileTool(root),
+            StringInput(input="x"),
+            call_context(WriteFileTool(root)),
+        )
         assert writer["path_grants"] == {"read": [], "write": [root]}
         assert "path_grants" not in bounded_tool_request(
-            _Echo(), StringInput(input="x")
+            _Echo(), StringInput(input="x"), call_context(_Echo())
         )
 
 
 class TestTheRuleSetOfADeclaration:
-    """The runner's rules for a declared tool: the declaration, cut to the bag."""
+    """The rules a declared tool's child gets: the declaration, cut to the bag by the driver."""
 
     @staticmethod
     def _rules(tmp_path, declared: dict, prefixes: Optional[list] = None) -> dict:
@@ -1758,44 +1915,48 @@ class TestTheRuleSetOfADeclaration:
         arguments: dict[str, Any] = {"tool": "x.y:Z"}
         if prefixes is not None:
             arguments["capability_bag"] = bag_to_wire(_bag(path_prefixes=prefixes))
-        return bounded_runner._path_grants(
-            arguments,
-            {"read": [], "write": [], **declared},
+        paths = ManagedWorkspace(
+            None, None, required=IsolationLevel.ISOLATED, tool_name="the tool"
+        )._named_grants(
             "the tool",
-            bounded_runner._carried_prefixes(arguments, "the tool"),
+            arguments,
+            (tuple(declared.get("read", ())), tuple(declared.get("write", ()))),
+            ("fairlib.modules.security.sandbox_selftest",),
+            True,
         )
+        return bounded_runner._rules_of(paths.read, paths.write, "the tool")
 
     @linux_only
     def test_an_isolated_dispatch_rebuilds_the_carried_bag_once(
         self, tmp_path, monkeypatch
     ) -> None:
+        from fairlib.core import managed_workspace
         from fairlib.core.capability_bag import bag_to_wire
-        from fairlib.core.sandbox import BOUNDED_TOOL_ENTRY_POINT
-        from fairlib.modules.security import bounded_runner
 
         ws = tmp_path / "ws"
         ws.mkdir()
         rebuilt: list = []
-        real = bounded_runner.bag_from_wire
+        real = managed_workspace.bag_from_wire
 
         def counting(wire: Any) -> CapabilityBag:
             rebuilt.append(wire)
             return real(wire)
 
-        monkeypatch.setattr(bounded_runner, "bag_from_wire", counting)
+        monkeypatch.setattr(managed_workspace, "bag_from_wire", counting)
         arguments = {
             "tool": "fairlib.modules.security.sandbox_selftest:SelftestTool",
             "capability_bag": bag_to_wire(_bag(path_prefixes=[str(ws)])),
         }
-        _, grants, _ = bounded_runner.BoundedRunner()._isolated_rules(
-            BOUNDED_TOOL_ENTRY_POINT,
-            bounded_runner._module_of(BOUNDED_TOOL_ENTRY_POINT),
-            arguments,
-            bounded_runner._Declared(None, False, {"read": [str(ws)], "write": []}),
+        paths = ManagedWorkspace(
+            None, None, required=IsolationLevel.ISOLATED, tool_name="the tool"
+        )._named_grants(
             "the tool",
-            None,
+            arguments,
+            ((str(ws),), ()),
+            ("fairlib.modules.security.sandbox_selftest",),
+            True,
         )
-        assert grants[protocol.FIELD_READ_DIRS] == (os.path.realpath(ws),)
+        assert paths.read == (os.path.realpath(ws),)
         assert len(rebuilt) == 1
 
     def test_a_declaration_is_attenuated_under_the_bag(self, tmp_path) -> None:
@@ -1832,7 +1993,7 @@ class TestTheDeclaredPathsInTheIsolatedChild:
 
         reader = ReadFileTool(root=granted_tree)
         reader.isolation = IsolationLevel.ISOLATED
-        manager = BasicSecurityManager()
+        manager = SecurityManager(LocalWorkspace())
         text = _through_executor(reader, manager, {"path": "public/notes.txt"})
         assert "public notes" in text
         text = _through_executor(reader, manager, {"path": "secret/key.txt"})
@@ -1842,7 +2003,7 @@ class TestTheDeclaredPathsInTheIsolatedChild:
         self, work_root, granted_tree
     ) -> None:
         tool = _declaring({"read": (str(granted_tree / "public"),)})
-        manager = BasicSecurityManager()
+        manager = SecurityManager(LocalWorkspace())
         public = granted_tree / "public" / "notes.txt"
         secret = granted_tree / "secret" / "key.txt"
         assert _through_executor(tool, manager, f"read_raw:{public}") == "ok"
@@ -1854,11 +2015,12 @@ class TestTheDeclaredPathsInTheIsolatedChild:
     ) -> None:
         public = granted_tree / "public"
         secret = granted_tree / "secret"
-        manager = BasicSecurityManager(
+        manager = SecurityManager(
+            LocalWorkspace(),
             capability_bag=_bag(
                 tools=["sandbox_selftest_tool"],
                 path_prefixes=[str(public), str(secret)],
-            )
+            ),
         )
         tool = _declaring({"write": (str(public),)})
         written = public / "notes.txt"
@@ -1881,7 +2043,7 @@ class TestADeclarationRefusedBeforeAnySpawn:
         package = os.path.dirname(os.path.realpath(fairlib.__file__))
         tool = _declaring({"read": (package,)})
         with pytest.raises(ToolInvocationError) as info:
-            _through_executor(tool, BasicSecurityManager(), "echo:x")
+            _through_executor(tool, SecurityManager(LocalWorkspace()), "echo:x")
         cause = info.value.__cause__
         assert type(cause) is ConfigurationError
         assert "declares the path grant" in str(cause)
@@ -1896,43 +2058,212 @@ class TestADeclarationRefusedBeforeAnySpawn:
         declared.rename(moved)
         declared.symlink_to(granted_tree / "secret")
         with pytest.raises(ToolInvocationError) as info:
-            _through_executor(tool, BasicSecurityManager(), "echo:x")
+            _through_executor(tool, SecurityManager(LocalWorkspace()), "echo:x")
         cause = info.value.__cause__
         assert type(cause) is ConfigurationError
         assert "through a link" in str(cause)
         assert spawned == []
 
 
-class TestTheBagCommandReadsTheCeilingStrictly:
-    def test_a_ceiling_held_as_a_value_fails_the_bag_command_typed(self) -> None:
-        """The diagnostic ceiling read is the strict reader's: a value held there fails the command."""
-        from fairlib.core.security_context import (
-            _is_security_refusal,
-            security_manager_scope,
-        )
-        from fairlib.modules.security.sandbox_selftest import _bound_bag_view
-
-        manager = BasicSecurityManager()
-        manager.get_external_tool_ceiling = 3  # type: ignore[method-assign,assignment]
-        with security_manager_scope(manager):
-            with pytest.raises(
-                ConfigurationError, match="get_external_tool_ceiling"
-            ) as info:
-                _bound_bag_view()
-            with pytest.raises(ConfigurationError, match="get_external_tool_ceiling"):
-                asyncio.run(SelftestTool().acall(StringInput(input="bag")))
-        assert _is_security_refusal(info.value)
-
-    def test_a_manager_without_the_ceiling_reports_none(self) -> None:
-        """A manager that offers no get_external_tool_ceiling reports no ceiling."""
+class TestTheBagCommandReadsTheCeiling:
+    def test_it_reports_the_bound_managers_ceiling(self) -> None:
         from fairlib.core.security_context import security_manager_scope
         from fairlib.modules.security.sandbox_selftest import _bound_bag_view
 
-        class _NoCeiling(AbstractSecurityManager):
-            def validate_input(self, input_data: Any, schema: Any = None) -> bool:
-                return True
-
-        with security_manager_scope(_NoCeiling()):
+        manager = SecurityManager(LocalWorkspace(), external_call_ceiling=3)
+        with security_manager_scope(manager):
             view = _bound_bag_view()
-        assert view["manager"] == "_NoCeiling"
-        assert view["external_ceiling"] is None
+        assert view["manager"] == "SecurityManager"
+        assert view["external_ceiling"] == 3
+
+
+class TestTheChildsManager:
+    """What run_tool binds in a child holds the bag and stands on no backend."""
+
+    def _manager(self) -> SecurityManager:
+        from fairlib.modules.security.bounded_tool import _child_manager
+
+        return _child_manager(CapabilityBag.from_grants(tools=["echo"]))
+
+    def test_it_holds_the_bag_it_was_given(self) -> None:
+        bag = self._manager().get_capability_bag()
+        assert bag == CapabilityBag.from_grants(tools=["echo"])
+
+    def test_it_reaches_no_level(self) -> None:
+        assert self._manager().available_levels() == frozenset()
+
+    def test_a_run_through_it_is_refused_typed_with_nothing_started(self) -> None:
+        manager = self._manager()
+        with pytest.raises(SandboxUnavailableError) as info:
+            asyncio.run(
+                asyncio.wait_for(
+                    manager.arun_bounded(
+                        "fairlib.modules.security.sandbox_selftest:echo",
+                        {"value": 1},
+                        required=IsolationLevel.ISOLATED,
+                    ),
+                    30,
+                )
+            )
+        assert info.value.required is IsolationLevel.ISOLATED
+        assert info.value.available == frozenset()
+
+    def test_the_workspace_it_stands_on_refuses_exec_typed(self) -> None:
+        from fairlib.core.sandbox import ExecConfinement
+        from fairlib.modules.security.bounded_tool import _NoRunInAChild
+
+        workspace = _NoRunInAChild()
+        assert workspace.isolation.levels == frozenset()
+        assert workspace.isolation.fairlib_inside is True
+        with pytest.raises(SandboxUnavailableError, match="does not start another"):
+            asyncio.run(
+                asyncio.wait_for(
+                    workspace.exec(
+                        ["true"],
+                        cwd=None,
+                        stdin=None,
+                        limits=ComputeBounds(),
+                        required=IsolationLevel.BOUNDED,
+                        confinement=ExecConfinement(),
+                        label="a command",
+                    ),
+                    30,
+                )
+            )
+
+    def test_building_it_in_a_clean_interpreter_probes_no_kernel(self) -> None:
+        """The runner and the local workspace, which probe the kernel, are not even imported."""
+        script = (
+            "import sys\n"
+            "from fairlib.core.capability_bag import CapabilityBag\n"
+            "from fairlib.modules.security.bounded_tool import _child_manager\n"
+            "_child_manager(CapabilityBag())\n"
+            "held = [m for m in sys.modules if m.endswith(('.bounded_runner', '.local_workspace'))]\n"
+            "print(held)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert done.returncode == 0, done.stderr
+        assert done.stdout.strip() == "[]"
+
+
+# The child rebuilds the tool, so the instance it holds came through no registry.
+
+
+class _ChildWrongInputSchema(_Echo):
+    input_schema = 7
+
+
+class _ChildWrongName(_Echo):
+    name = 7
+
+
+class _ChildLoudName(_Echo):
+    name = _LoudName("child_loud_tool")
+
+
+class _ChildRaisingInputSchema(_Echo):
+    @property
+    def input_schema(self):
+        raise RuntimeError("the tool's own read failed")
+
+
+class TestTheRebuiltToolIsHeldToItsDeclarations:
+    @pytest.mark.parametrize(
+        ("tool", "fragment"),
+        [
+            ("_ChildWrongInputSchema", "input_schema must be a BaseModel subclass"),
+            ("_ChildWrongName", "name must be a non-empty str"),
+            ("_ChildRaisingInputSchema", "input_schema must be a BaseModel subclass"),
+        ],
+    )
+    def test_a_wrong_declaration_is_refused_typed(
+        self, tool: str, fragment: str
+    ) -> None:
+        with pytest.raises(ConfigurationError, match=fragment):
+            run_tool(f"{__name__}:{tool}", {}, {"input": "x"}, "t", "c")
+
+    def test_a_name_that_is_a_str_subclass_is_named_by_its_text(self) -> None:
+        with pytest.raises(ToolInputValidationError, match="child_loud_tool"):
+            run_tool(f"{__name__}:_ChildLoudName", {}, {"wrong": "x"}, "t", "c")
+
+
+class _ExecutablesRaisingAttributeError(_Echo):
+    @property
+    def executables(self):  # pyright: ignore[reportIncompatibleVariableOverride]
+        raise AttributeError("the tool's own read failed")
+
+
+def test_executables_whose_read_raises_attribute_error_are_refused() -> None:
+    tool = _ExecutablesRaisingAttributeError()
+    with pytest.raises(ConfigurationError, match="executables.*reading it raised"):
+        bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
+
+
+class _PathGrantsRaising(_Echo):
+    @property
+    def path_grants(self):  # pyright: ignore[reportIncompatibleVariableOverride]
+        raise RuntimeError("the tool's own read failed")
+
+
+def test_path_grants_whose_read_raises_are_refused() -> None:
+    tool = _PathGrantsRaising()
+    with pytest.raises(ConfigurationError, match="path_grants.*reading it raised"):
+        bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
+
+
+class _AsksInTheChild(_Echo):
+    """A bounded tool that asks a person for input, which a child cannot do."""
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        raise InputRequired([InputRequest(prompt="SECRET-question")], state=None)
+
+
+class TestAPauseInTheChild:
+    def test_a_bounded_tool_that_asks_for_input_is_refused_typed(self) -> None:
+        with pytest.raises(ToolInvocationError) as refused:
+            run_tool(
+                f"{_AsksInTheChild.__module__}:_AsksInTheChild",
+                {},
+                {"input": "x"},
+                "t",
+                "c",
+            )
+        error = refused.value
+        assert type(error) is ToolInvocationError
+        assert error.tool_name == "echo_tool"
+        assert error.kind is ToolInvocationError.Kind.UNKNOWN
+        assert error.retryable is False
+        assert type(error.__cause__) is InputRequired
+        assert "SECRET-question" not in str(error)
+        assert protocol.describe_tool_failure(error) == "unknown"
+
+    @pytest.mark.parametrize("kind", ["paused", "sandbox_failed"])
+    def test_a_kind_only_the_parent_gives_reads_as_an_unknown_failure(
+        self, kind: str
+    ) -> None:
+        raised = RaisedInChild(type_name="ToolInvocationError", text="t", kind=kind)
+        with pytest.raises(ToolInvocationError) as info:
+            bounded_tool_output(_Echo(), _result(value=None, raised=raised))
+        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
+
+    def test_a_forged_pause_on_the_managers_route_is_an_unknown_failure(
+        self,
+    ) -> None:
+        raised = RaisedInChild(type_name="ToolInvocationError", text="t", kind="paused")
+        manager = _RecordingManager(_result(value=None, raised=raised))
+        dispatch = BoundedDispatch(bounds=_WALL, required=IsolationLevel.BOUNDED)
+        with pytest.raises(ToolInvocationError) as info:
+            asyncio.run(
+                manager.arun_tool_bounded(
+                    _Echo(), StringInput(input="x"), dispatch, call_context(_Echo())
+                )
+            )
+        assert info.value.kind is ToolInvocationError.Kind.UNKNOWN

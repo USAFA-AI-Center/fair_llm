@@ -1,0 +1,139 @@
+# tests/core/test_agent_events.py
+"""AbstractAgent.events: the bus a run publishes on, declared on the agent contract."""
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import AgentStepEvent
+from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.trace import TraceRecorder
+from fairlib.modules.agent.simple_agent import SimpleAgent
+from tests.core.settable_planner import SettablePlanner
+
+
+class _NoBusAgent(AbstractAgent):
+    def __init__(self):
+        self.ran = False
+
+    async def arun(self, user_input, **kwargs):
+        self.ran = True
+        return "ran"
+
+
+class _BusAgent(AbstractAgent):
+    def __init__(self):
+        self.events = AgentEventBus()
+
+    async def arun(self, user_input, **kwargs):
+        assert self.events is not None
+        self.events.emit(AgentStepEvent(step=0, max_steps=1, history_length=0))
+        return "traced"
+
+
+def _planner():
+    return SettablePlanner()
+
+
+def test_an_agent_that_sets_no_bus_reads_none():
+    agent = _NoBusAgent()
+    assert agent.events is None
+    assert getattr(agent, "events", "unset") is None
+
+
+@pytest.mark.asyncio
+async def test_a_recorder_for_an_agent_with_no_bus_refuses_before_arun_runs():
+    agent = _NoBusAgent()
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
+        TraceRecorder(agent.events)  # pyright: ignore[reportArgumentType]
+    assert agent.ran is False
+
+
+class _ShadowedEventsAgent(_NoBusAgent):
+    events = "not a bus"  # pyright: ignore[reportAssignmentType]
+
+
+@pytest.mark.asyncio
+async def test_a_recorder_refuses_an_events_shadowed_by_a_non_bus():
+    agent = _ShadowedEventsAgent()
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
+        TraceRecorder(agent.events)  # pyright: ignore[reportArgumentType]
+    assert agent.ran is False
+    recorder = TraceRecorder(AgentEventBus())
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
+        await recorder.arun(agent, "go")
+    assert agent.ran is False
+    assert recorder.trace is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "bus", object(), MagicMock(spec=AgentEventBus)],
+    ids=["none", "str", "object", "spec-mock"],
+)
+def test_setting_events_to_anything_but_a_bus_refuses(value):
+    bus = AgentEventBus()
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner(), events=bus)
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
+        agent.events = value
+    assert agent.events is bus
+
+
+def test_events_is_set_once_and_the_same_bus_again_is_a_no_op():
+    bus = AgentEventBus()
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner(), events=bus)
+    agent.events = bus
+    assert agent.events is bus
+    with pytest.raises(ConfigurationError, match="already"):
+        agent.events = AgentEventBus()
+    assert agent.events is bus
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
+        agent.events = None  # pyright: ignore[reportAttributeAccessIssue]
+    assert agent.events is bus
+
+
+@pytest.mark.asyncio
+async def test_a_subclass_that_sets_a_bus_traces_the_events_its_run_emits():
+    agent = _BusAgent()
+    assert agent.events is not None
+    recorder = TraceRecorder(agent.events)
+    answer = await recorder.arun(agent, "go", metadata={"source": "subclass"})
+    trace = recorder.trace
+    assert trace is not None
+    assert answer == "traced"
+    assert trace.status == "ok"
+    assert trace.output == "traced"
+    assert trace.metadata == {"source": "subclass"}
+    assert [record.event_type for record in trace.events] == ["AgentStepEvent"]
+
+
+def test_simple_agent_exposes_the_bus_it_was_given():
+    bus = AgentEventBus()
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner(), events=bus)
+    assert agent.events is bus
+
+
+def test_simple_agent_without_a_bus_creates_a_fresh_one():
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner())
+    assert type(agent.events) is AgentEventBus
+
+
+def test_simple_agent_refuses_a_second_bus_after_construction():
+    bus = AgentEventBus()
+    agent = SimpleAgent(ChatModel(ScriptedAdapter([])), _planner(), events=bus)
+    with pytest.raises(ConfigurationError, match="already"):
+        agent.events = AgentEventBus()
+    assert agent.events is bus
+
+
+def test_simple_agent_refuses_a_non_bus_before_anything_binds():
+    llm = ChatModel(ScriptedAdapter([]))
+    planner = _planner()
+    with pytest.raises(ConfigurationError, match="AgentEventBus"):
+        SimpleAgent(llm, planner, events="bus")  # pyright: ignore[reportArgumentType]
+    assert isinstance(planner.bind_event_bus, MagicMock)
+    planner.bind_event_bus.assert_not_called()

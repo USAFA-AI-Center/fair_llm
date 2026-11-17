@@ -1,3 +1,4 @@
+# fairlib/core/capability_bag.py
 """Default-deny capability bags and privilege attenuation on spawn.
 
 A CapabilityBag is the security grant set for an agent: which tools (by
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, Iterable, Mapping, Optional, Tuple
 from fairlib.core.errors import CapabilityAttenuationError, ConfigurationError
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
 from fairlib.core.sandbox import JsonValue
+from fairlib.core.tool_declarations import validate_tool_declarations
 
 if TYPE_CHECKING:
     from fairlib.core.interfaces.tools import AbstractTool
@@ -45,6 +47,24 @@ def _path_covered_by_prefix(resolved: str, prefix: str) -> bool:
     if prefix.endswith(os.sep):
         return resolved.startswith(prefix)
     return resolved.startswith(prefix + os.sep)
+
+
+def cut_to_prefixes(paths: Iterable[str], prefixes: Iterable[str]) -> Tuple[str, ...]:
+    """The intersection of declared paths with bag prefixes, never wider than either.
+
+    A declared path a prefix covers is kept; a prefix a declared path covers
+    is kept in its place, so a declaration wider than the bag is cut to the
+    bag; a declared path no prefix meets is dropped.
+    """
+    held = tuple(prefixes)
+    kept: set[str] = set()
+    for path in paths:
+        for prefix in held:
+            if _path_covered_by_prefix(path, prefix):
+                kept.add(path)
+            elif _path_covered_by_prefix(prefix, path):
+                kept.add(prefix)
+    return tuple(sorted(kept))
 
 
 def _split_host_port(host: str) -> Tuple[str, Optional[int]]:
@@ -234,15 +254,17 @@ class CapabilityBag:
         two a parent bag it is attenuated against holds; a tool that
         declares no tag is granted by name alone. A name or tag is read as
         its plain str (a str subclass, such as a StrEnum member, grants its
-        string value), and one that is not a non-empty str is skipped. Paths,
+        string value), and a tag that is not a non-empty str is skipped. Paths,
         hosts and models are normalized as from_grants does.
+
+        Raises:
+            ConfigurationError: When a tool does not hold what AbstractTool
+                requires of it (validate_tool_declarations).
         """
         grants: set[str] = set()
         for tool in tools:
-            for grant in (
-                getattr(tool, "name", None),
-                getattr(tool, "required_capability", None),
-            ):
+            validate_tool_declarations(tool)
+            for grant in (tool.name, tool.required_capability):
                 if exact_isinstance(grant, str):
                     text = exact_str(grant)
                     if text:

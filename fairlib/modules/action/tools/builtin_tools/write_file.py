@@ -1,11 +1,14 @@
-# action/tools/builtin_tools/write_file.py
+# fairlib/modules/action/tools/builtin_tools/write_file.py
 
 """
 The write tool: create a new text file, confined to the root.
 
 Write is create-only, so an agent cannot clobber a file it has not read;
-changing an existing file is the edit tool's job. Missing parent directories
-within the root are created.
+changing an existing file is the edit and replace tools' job. Missing parent
+directories within the root are created. The result shows the file as
+created: whole when it has 100 lines or fewer, otherwise its first 100 lines,
+fewer when those are too long to show, with the lines not shown named and
+how to read them.
 """
 
 from typing import Annotated
@@ -13,11 +16,15 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+from fairlib.core.types import Taint, ToolCallContext, ToolOutput
+from fairlib.modules.action.tools._rooted import (
     RootedWriteTool,
     checked_relative_path,
     os_failure_text,
+)
+from fairlib.modules.action.tools.builtin_tools._file_view import (
+    WrittenFile,
+    written,
 )
 
 
@@ -30,14 +37,15 @@ class WriteFileInput(BaseModel):
     content: str = Field(description="The full text content to write to the new file.")
 
 
-class WriteResult(ToolOutput):
-    """Confirmation of a created file and how many bytes it holds."""
+class WriteResult(WrittenFile):
+    """A created file: its byte size and the file as it now reads.
 
-    path: str
-    bytes_written: int
+    The fields and the rendering are WrittenFile's: the whole file when it
+    has 100 lines or fewer, otherwise its first 100 lines, fewer when those
+    are too long to show.
+    """
 
-    def render(self) -> str:
-        return f"Wrote {self.bytes_written} bytes to {self.path}."
+    verb = "Created"
 
 
 class WriteFileTool(RootedWriteTool):
@@ -46,13 +54,16 @@ class WriteFileTool(RootedWriteTool):
     name = "write_file"
     description = (
         "Create a new text file within the allowed directory. Fails if the file "
-        "already exists - use edit_file to change an existing file. Missing parent "
-        "directories within the root are created."
+        "already exists. Missing parent directories within the root are created."
     )
     input_schema = WriteFileInput
     output_schema = WriteResult
+    # Its results show only the model's path and the text the model wrote.
+    output_taint = Taint.CLEAN
 
-    async def acall(self, tool_input: WriteFileInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: WriteFileInput, context: ToolCallContext
+    ) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if target.is_dir():
             raise ToolInvocationError(
@@ -69,7 +80,7 @@ class WriteFileTool(RootedWriteTool):
                 handle.write(data)
         except FileExistsError as exc:
             raise ToolInvocationError(
-                f"File '{tool_input.path}' already exists; use edit_file to change it.",
+                f"File '{tool_input.path}' already exists.",
                 tool_name=self.name,
             ) from exc
         except OSError as exc:
@@ -79,4 +90,6 @@ class WriteFileTool(RootedWriteTool):
                 tool_name=self.name,
                 raw_output=reason,
             ) from exc
-        return WriteResult(path=self._relative(target), bytes_written=len(data))
+        return written(
+            WriteResult, self._relative(target), len(data), tool_input.content
+        )

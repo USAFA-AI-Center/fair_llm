@@ -1,3 +1,4 @@
+# tests/evaluation/test_conditions.py
 """Grid conditions are named settings overlays applied and restored around a run."""
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ def test_an_overlay_is_applied_inside_and_restored_after(
     restore_settings_singleton,
 ) -> None:
     original = config_mod.settings.llm.timeout
-    condition = Condition("X", "test", {"llm.timeout": original + 7})
+    condition = Condition("X", overlay={"llm.timeout": original + 7})
     with applied(condition):
         assert config_mod.settings.llm.timeout == original + 7
     assert config_mod.settings.llm.timeout == original
@@ -41,7 +42,7 @@ def test_the_overlay_is_restored_when_the_block_raises(
     restore_settings_singleton,
 ) -> None:
     original = config_mod.settings.llm.timeout
-    condition = Condition("X", "test", {"llm.timeout": original + 7})
+    condition = Condition("X", overlay={"llm.timeout": original + 7})
     with pytest.raises(RuntimeError):
         with applied(condition):
             raise RuntimeError("boom")
@@ -63,7 +64,7 @@ def test_a_bad_overlay_is_a_configuration_error_and_changes_nothing(
 ) -> None:
     before = config_mod.settings.model_dump()
     with pytest.raises(ConfigurationError):
-        with applied(Condition("X", "test", overlay)):
+        with applied(Condition("X", overlay=overlay)):
             pass
     assert config_mod.settings.model_dump() == before
 
@@ -74,10 +75,10 @@ def test_an_unknown_condition_is_a_configuration_error() -> None:
 
 
 def test_a_condition_overlay_cannot_be_mutated_after_construction() -> None:
-    condition = Condition("X", "test", {"llm.timeout": 30})
+    condition = Condition("X", overlay={"llm.timeout": 30})
     with pytest.raises(TypeError):
-        condition.overlay["llm.timeout"] = 60  # type: ignore[index]
-    assert hash(condition) == hash(Condition("X", "test", {"llm.timeout": 99}))
+        condition.overlay["llm.timeout"] = 60  # pyright: ignore[reportIndexIssue]
+    assert hash(condition) == hash(Condition("X", overlay={"llm.timeout": 99}))
 
 
 def test_the_prompt_features_condition_turns_the_time_line_on(

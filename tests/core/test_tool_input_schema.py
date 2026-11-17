@@ -1,3 +1,4 @@
+# tests/core/test_tool_input_schema.py
 """The input JSON Schema of a tool: what it names, what it refuses, and what validation refuses against it."""
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from pydantic import (
     Discriminator,
     Field,
     Json,
+    ModelWrapValidatorHandler,
     PlainValidator,
     RootModel,
     StringConstraints,
@@ -53,7 +55,7 @@ from pydantic.json_schema import Examples, SkipJsonSchema
 from typing_extensions import TypedDict
 
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.tool_input_schema import (
     input_json_schema,
     input_schema_keys,
@@ -63,7 +65,8 @@ from fairlib.core.tool_input_schema import (
     resolve_ref,
     validate_tool_input,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext
 
 
 def _refusal(schema: object) -> str:
@@ -222,7 +225,7 @@ class _Size(enum.Enum):
 )
 def test_a_map_keyed_by_anything_but_plain_text_or_an_integer_is_refused(key_type):
     class _Map(BaseModel):
-        m: Dict[key_type, int]  # type: ignore[valid-type]
+        m: Dict[key_type, int]  # pyright: ignore[reportInvalidTypeForm]
 
     assert "_Map.m is a map whose keys are not plain text or integers" in (
         _refusal(_Map)
@@ -249,7 +252,7 @@ def test_a_map_keyed_by_a_literal_of_integers_is_refused():
 )
 def test_a_map_whose_keys_validation_matches_or_rewrites_is_refused(key_type):
     class _Map(BaseModel):
-        m: Dict[key_type, int]  # type: ignore[valid-type]
+        m: Dict[key_type, int]  # pyright: ignore[reportInvalidTypeForm]
 
     assert "_Map.m is a map whose keys validation matches by a pattern or rewrites" in (
         _refusal(_Map)
@@ -279,7 +282,7 @@ def test_a_text_map_under_a_config_that_rewrites_text_is_refused(config):
 @pytest.mark.parametrize("key_type", [str, _Color, Literal["a", "b"]])
 def test_a_map_keyed_by_text_takes_any_key(key_type):
     class _Map(BaseModel):
-        m: Dict[key_type, int]  # type: ignore[valid-type]
+        m: Dict[key_type, int]  # pyright: ignore[reportInvalidTypeForm]
 
     names = input_json_schema(_Map)["properties"]["m"].get("propertyNames", {})
     assert "pattern" not in names
@@ -365,9 +368,50 @@ def test_a_definition_that_only_refers_to_itself_is_refused_as_a_custom_schema_h
 
         x: int
 
-    assert "_Loop has a json_schema_extra that is callable or sets a structural" in (
+    assert "_Loop has a json_schema_extra that is callable or sets a keyword" in (
         _refusal(_Loop)
     )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"title": "T"},
+        {"description": "d"},
+        {"examples": [1]},
+        {"x-ui-widget": "slider"},
+    ],
+)
+def test_a_json_schema_extra_of_annotations_is_published(extra):
+    schema = input_json_schema(_named("_Note", t=(int, Field(json_schema_extra=extra))))
+    assert schema["properties"]["t"].items() >= extra.items()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"contains": {"type": "integer"}},
+        {"minContains": 1},
+        {"dependentRequired": {"a": ["b"]}},
+        {"unevaluatedItems": False},
+        {"minimum": 3},
+        {"pattern": "a+"},
+        {"type": "string"},
+        lambda schema: None,
+    ],
+)
+@pytest.mark.parametrize("level", ["field", "model"])
+def test_a_json_schema_extra_validation_does_not_read_is_refused(extra, level):
+    if level == "field":
+        schema = _named("_Unread", t=(int, Field(json_schema_extra=extra)))
+    else:
+        config = ConfigDict(json_schema_extra=extra)
+        schema = _named("_Unread", __config__=config, t=(int, ...))
+    assert (
+        "has a json_schema_extra that is callable or sets a keyword validation "
+        "does not read; declare it on the field (Field(ge=...), a type) or "
+        "describe it with Field(description=...)"
+    ) in _refusal(schema)
 
 
 def test_the_schema_is_a_copy_the_caller_may_change():
@@ -442,7 +486,7 @@ class _B(BaseModel):
 
 
 class _Unions(BaseModel):
-    tagged: Annotated[Union[_A, _B], Field(discriminator="kind")] = None  # type: ignore[assignment]
+    tagged: Annotated[Union[_A, _B], Field(discriminator="kind")] = None  # pyright: ignore[reportAssignmentType]
     plain: Union[_A, _B, None] = None
 
 
@@ -552,7 +596,9 @@ class _WrapModel(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _wrap(cls, value: object, handler: Callable[[object], object]) -> object:
+    def _wrap(
+        cls, value: object, handler: ModelWrapValidatorHandler[_WrapModel]
+    ) -> _WrapModel:
         return handler(value)
 
 
@@ -569,7 +615,7 @@ class _OwnJsonSchema(BaseModel):
     x: int
 
     @classmethod
-    def __get_pydantic_json_schema__(cls, core_schema, handler):  # type: ignore[no-untyped-def]
+    def __get_pydantic_json_schema__(cls, core_schema, handler):
         return handler(core_schema)
 
 
@@ -584,7 +630,7 @@ class _AliasedConfig(TypedDict):
 def _named(name: str, **fields: object) -> type[BaseModel]:
     from pydantic import create_model
 
-    return create_model(name, **fields)  # type: ignore[call-overload]
+    return create_model(name, **fields)  # pyright: ignore[reportArgumentType, reportCallIssue]
 
 
 def _tag_of(value: object) -> str:
@@ -642,7 +688,7 @@ _REFUSED_CONSTRUCTS = [
     ),
     (_named("_Wj", t=(Annotated[int, WithJsonSchema({})], ...)), "_Wj.t has a custom"),
     (
-        _named("_Sk", t=(Annotated[int, SkipJsonSchema()], 0)),
+        _named("_Sk", t=(Annotated[int, SkipJsonSchema()], 0)),  # pyright: ignore[reportCallIssue]
         "_Sk.t has a custom JSON Schema annotation",
     ),
     (
@@ -675,7 +721,9 @@ def test_a_construct_outside_the_grammar_is_refused_at_registration(schema, name
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: BaseModel) -> TextResult:
+        async def acall(
+            self, tool_input: BaseModel, context: ToolCallContext
+        ) -> TextResult:
             return TextResult(result="ok")
 
     with pytest.raises(ConfigurationError) as caught:
@@ -760,7 +808,7 @@ class _ClosedSub(BaseModel):
 
 class _Extras(BaseModel):
     model_config = ConfigDict(extra="allow")
-    __pydantic_extra__: Dict[str, _ClosedSub]
+    __pydantic_extra__: Dict[str, _ClosedSub]  # pyright: ignore[reportIncompatibleVariableOverride]
 
     query: str
 
@@ -802,7 +850,7 @@ def test_an_object_where_the_schema_takes_a_scalar_is_refused_at_its_field(
     assert ".k'" not in message
 
 
-def _generated():  # type: ignore[no-untyped-def]
+def _generated():
     yield {"x": 1}
 
 
@@ -922,7 +970,7 @@ def test_a_schema_that_declares_every_level_registers_with_its_declared_config()
         a: int
 
     class _ClosedConfig(TypedDict):
-        __pydantic_config__ = ConfigDict(extra="forbid")  # type: ignore[misc]
+        __pydantic_config__ = ConfigDict(extra="forbid")  # pyright: ignore[reportGeneralTypeIssues]
         b: int
 
     class _Declared(BaseModel):
@@ -937,7 +985,7 @@ def test_a_schema_that_declares_every_level_registers_with_its_declared_config()
     for name in ("_ClosedData", "_ClosedConfig", "_ClosedSub"):
         assert schema["$defs"][name]["additionalProperties"] is False
     given = {"data": {"a": 1}, "config": {"b": 2}, "sub": {"x": 1}, "other": 3}
-    assert validate_tool_input(_Declared, given, tool_name="shaped").other == 3  # type: ignore[attr-defined]
+    assert validate_tool_input(_Declared, given, tool_name="shaped").other == 3  # pyright: ignore[reportAttributeAccessIssue]
     assert "'sub.junk'" in _verdict(_Declared, {**given, "sub": {"x": 1, "junk": 2}})
 
 
@@ -1128,7 +1176,7 @@ def test_a_literal_of_a_mixin_member_registers_and_validates_json(member, text):
     )
     assert input_json_schema(schema)
     model = validate_tool_input(schema, '{"v": ' + text + "}", tool_name="mixin")
-    assert model.v == member  # type: ignore[attr-defined]
+    assert model.v == member  # pyright: ignore[reportAttributeAccessIssue]
 
 
 # UnlistedKeysInput: the input model of a tool that declared keys the model
@@ -1140,7 +1188,7 @@ def test_unlisted_keys_input_has_no_fields_and_takes_any_key():
     from fairlib.core.tool_input_schema import UnlistedKeysInput
 
     assert UnlistedKeysInput.model_fields == {}
-    assert UnlistedKeysInput(a=1, b="x").model_extra == {"a": 1, "b": "x"}
+    assert UnlistedKeysInput(a=1, b="x").model_extra == {"a": 1, "b": "x"}  # pyright: ignore[reportCallIssue]
     assert input_json_schema(UnlistedKeysInput).get("additionalProperties") is not False
     assert "UnlistedKeysInput" in tool_input_schema.__all__
 
@@ -1158,7 +1206,7 @@ def test_unlisted_keys_input_renders_the_declared_line_and_is_no_top_level_expor
 
     assert render_schema_fields(UnlistedKeysInput) == NO_FIELDS_UNLISTED_LINE
     assert render_schema_fields(_Subclass) == NO_FIELDS_UNLISTED_LINE
-    assert _Subclass(k=2).model_extra == {"k": 2}
+    assert _Subclass(k=2).model_extra == {"k": 2}  # pyright: ignore[reportCallIssue]
     assert not hasattr(fairlib, "UnlistedKeysInput")
 
 

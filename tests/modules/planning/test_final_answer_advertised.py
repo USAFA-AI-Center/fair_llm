@@ -1,3 +1,4 @@
+# tests/modules/planning/test_final_answer_advertised.py
 """Every ReActPlanner configuration's prepared prompt advertises the final_answer sentinel.
 
 The invariant (documented on ReActPlanner._final_answer_instruction): a
@@ -11,17 +12,19 @@ import re
 
 import pytest
 
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import FINAL_ANSWER_TOOL
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
-from fairlib.core.message import FINAL_ANSWER_TOOL
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 
 class _EchoTool(AbstractTool):
@@ -31,7 +34,9 @@ class _EchoTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.input)
 
 
@@ -47,7 +52,7 @@ def _registry() -> ToolRegistry:
 
 def _system_prompt(planner) -> str:
     messages = planner._prepare_and_build_messages([], "test input")
-    return "\n".join(m.content for m in messages if m.role == "system")
+    return "\n".join(m.text for m in messages if m.role == "system")
 
 
 # The call shape of the final_answer sentinel, stated once, in its catalog
@@ -74,10 +79,16 @@ def _example_lines(planner) -> list:
 def _planners():
     return [
         ReActPlanner(
-            llm=None, tool_registry=_registry(), reply_format=ReplyFormat.KEY_VALUE
+            llm=ChatModel(ScriptedAdapter([])),
+            tool_registry=_registry(),
+            reply_format=ReplyFormat.KEY_VALUE,
         ),
-        ReActPlanner(llm=None, tool_registry=_registry()),
-        ReActPlanner(llm=None, tool_registry=_registry(), max_actions_per_turn=4),
+        ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry()),
+        ReActPlanner(
+            llm=ChatModel(ScriptedAdapter([])),
+            tool_registry=_registry(),
+            max_actions_per_turn=4,
+        ),
     ]
 
 

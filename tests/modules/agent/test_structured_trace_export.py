@@ -1,30 +1,34 @@
+# tests/modules/agent/test_structured_trace_export.py
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import BaseModel
 
-from fairlib.core.base_agent import BaseAgent
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
     Action,
     FinalAnswer,
     Message,
+    Provenance,
     Thought,
     ToolCallBatch,
+    observation_text,
 )
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.trace import TraceRecorder
+from fairlib.core.types import (
+    SideEffect,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from tests.core.settable_planner import SettablePlanner
+from tests.evaluation.conftest import scripted_chat_model
 
 
 def _fixed_output_tool(tool_name, schema, output):
@@ -35,7 +39,7 @@ def _fixed_output_tool(tool_name, schema, output):
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input) -> ToolOutput:
+        async def acall(self, tool_input, context: ToolCallContext) -> ToolOutput:
             return TextResult(result=output)
 
     return _Tool()
@@ -52,36 +56,16 @@ class _QueryInput(BaseModel):
     q: str
 
 
-class _ListMemory:
-    def __init__(self):
-        self.history = []
-
-    def add_message(self, message):
-        self.history.append(message)
-
-    async def aget_history(self):
-        return list(self.history)
-
-    def get_history(self):
-        return list(self.history)
-
-    def clear(self):
-        self.history = []
-
-
 @pytest.mark.asyncio
 async def test_arun_with_trace_returns_append_only_event_trace():
-    planner = MagicMock(
-        spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
-    )
+    planner = SettablePlanner()
     # A real executor wired only to the agent: the executor owns tool-event
     # emission, so the trace observes ToolCallPre/PostEvent from a genuine
     # dispatch rather than a mock that emits nothing.
     tool_executor = _real_executor(
         _fixed_output_tool("lookup", _QueryInput, "observation")
     )
-    llm = MagicMock(spec=AbstractChatModel)
-    memory = _ListMemory()
+    llm = scripted_chat_model([])
 
     calls = iter(
         [
@@ -97,21 +81,23 @@ async def test_arun_with_trace_returns_append_only_event_trace():
         return next(calls)
 
     planner.aplan = AsyncMock(side_effect=_aplan)
-    planner.format_turn_for_memory = MagicMock(
-        side_effect=lambda item: Message(
-            role="assistant", content=getattr(item, "text", repr(item))
-        )
+    planner.render_step = MagicMock(
+        side_effect=lambda item: Message.assistant(getattr(item, "text", repr(item)))
     )
-    planner.format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=f"Observation: [{tool_name}] {observation}",
-            metadata={OBSERVATION_MARKER_KEY: True},
+    planner.render_observation = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation_text(tool_name, observation),
+            provenance=Provenance.OBSERVATION,
         )
     )
 
-    agent = SimpleAgent(llm, planner, tool_executor, memory, max_steps=3)
-    trace = await agent.arun_with_trace("explain it", trace_metadata={"demo": True})
+    agent = SimpleAgent(llm, planner, tool_executor=tool_executor, max_steps=3)
+    recorder = TraceRecorder(agent.events)
+    answer = await recorder.arun(agent, "explain it", metadata={"demo": True})
+    trace = recorder.trace
+    assert trace is not None
+
+    assert answer == "done"
 
     assert trace.status == "ok"
     assert trace.output == "done"
@@ -137,18 +123,15 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     """A batch turn's tool events carry the agent loop step, so
     TraceRecorder buckets them under that step instead of scattering them
     across step-index buckets, and call_index addresses the position."""
-    from fairlib.core.interfaces.tools import StringInput
     from fairlib.core.message import ToolCallBatch
+    from fairlib.core.types import StringInput
 
-    planner = MagicMock(
-        spec=AbstractPlanner, tool_registry=None, llm=None, max_actions_per_turn=None
-    )
+    planner = SettablePlanner()
     tool_executor = _real_executor(
         _fixed_output_tool("a", StringInput, "obs-a"),
         _fixed_output_tool("b", StringInput, "obs-b"),
     )
-    llm = MagicMock(spec=AbstractChatModel)
-    memory = _ListMemory()
+    llm = scripted_chat_model([])
 
     calls = iter(
         [
@@ -164,21 +147,21 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
         return next(calls)
 
     planner.aplan = AsyncMock(side_effect=_aplan)
-    planner.format_turn_for_memory = MagicMock(
-        side_effect=lambda item: Message(
-            role="assistant", content=getattr(item, "text", repr(item))
-        )
+    planner.render_step = MagicMock(
+        side_effect=lambda item: Message.assistant(getattr(item, "text", repr(item)))
     )
-    planner.format_observation_for_memory = MagicMock(
-        side_effect=lambda tool_name, observation, call_id=None: Message(
-            role="user",
-            content=f"Observation: [{tool_name}] {observation}",
-            metadata={OBSERVATION_MARKER_KEY: True},
+    planner.render_observation = MagicMock(
+        side_effect=lambda tool_name, observation, call_id=None: Message.user(
+            observation_text(tool_name, observation),
+            provenance=Provenance.OBSERVATION,
         )
     )
 
-    agent = SimpleAgent(llm, planner, tool_executor, memory, max_steps=3)
-    trace = await agent.arun_with_trace("go")
+    agent = SimpleAgent(llm, planner, tool_executor=tool_executor, max_steps=3)
+    recorder = TraceRecorder(agent.events)
+    await recorder.arun(agent, "go")
+    trace = recorder.trace
+    assert trace is not None
 
     tool_events = [
         e
@@ -222,26 +205,11 @@ async def test_batch_turn_tool_events_bucket_under_the_agent_step():
     assert "step" in PlannerParseErrorEvent.__dataclass_fields__
 
 
-class _TraceableAgent(BaseAgent):
-    async def arun(self, user_input):
-        return "custom-agent-output"
-
-
-@pytest.mark.asyncio
-async def test_base_agent_subclass_can_arun_with_trace():
-    agent = _TraceableAgent()
-    agent.events = AgentEventBus()
-    trace = await agent.arun_with_trace("hello", trace_metadata={"source": "base"})
-    assert trace.status == "ok"
-    assert trace.output == "custom-agent-output"
-    assert trace.metadata == {"source": "base"}
-    assert agent.last_trace is trace
-
-
-class _StuckAgent(BaseAgent):
-    async def arun(self, user_input):
+class _StuckAgent(AbstractAgent):
+    async def arun(self, user_input, *, resume=False):
         from fairlib.core.events import AgentStepEvent
 
+        assert self.events is not None
         self.events.emit(AgentStepEvent(step=0, max_steps=3, history_length=0))
         await asyncio.sleep(60)
         return "never"
@@ -251,9 +219,10 @@ class _StuckAgent(BaseAgent):
 async def test_a_cancelled_run_stores_its_trace_before_the_cancellation_propagates():
     agent = _StuckAgent()
     agent.events = AgentEventBus()
+    recorder = TraceRecorder(agent.events)
     with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(agent.arun_with_trace("go"), timeout=0.1)
-    trace = agent.last_trace
+        await asyncio.wait_for(recorder.arun(agent, "go"), timeout=0.1)
+    trace = recorder.trace
     assert trace is not None
     assert trace.status == "error"
     assert trace.error_type == "CancelledError"

@@ -1,3 +1,4 @@
+# tests/core/test_catalog_example_call.py
 """A catalog entry's directive no-field line and the example renderer seam of render_schema_hint."""
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from fairlib.core.prompts.schema_render import (
     NO_FIELDS_UNLISTED_LINE,
 )
 from fairlib.core.tool_input_schema import FinalAnswerInput, UnlistedKeysInput
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import MediaResult
 from fairlib.modules.planning.key_value_reply import key_value_example_call
 from fairlib.modules.planning.react_planner import _json_example_call
 from tests.core.test_prompt_builder import _SHIPPED_HINTS
@@ -71,6 +73,18 @@ def test_a_schema_with_no_fields_renders_its_directive_field_line(schema, line) 
     assert render_schema_fields(schema) == line
 
 
+class _HalfDescribed(BaseModel):
+    country: str = Field(description="The country to look up.")
+    year: int
+
+
+def test_a_field_line_carries_a_description_only_when_the_field_has_one() -> None:
+    assert render_schema_fields(_HalfDescribed) == (
+        "    country (string, required): The country to look up.\n"
+        "    year (integer, required)"
+    )
+
+
 @pytest.mark.parametrize(
     ("schema", "hint"),
     [
@@ -109,7 +123,7 @@ def test_the_renderer_gets_the_tool_name_and_the_example_text() -> None:
     assert calls == [("lookup", render_schema_example(_Country))]
     assert hint == (
         "    country (string, required): The country to look up.\n"
-        '    <lookup> {"country": "[country]"}'
+        '    Example call: <lookup> {"country": "[country]"}'
     )
 
 
@@ -117,7 +131,7 @@ def test_the_renderer_gets_the_empty_object_for_a_closed_no_field_schema() -> No
     renderer, calls = _recording(lambda name, text: f"<{name}> {text}")
     hint = render_schema_hint(_Closed, tool_name="clock", example_call=renderer)
     assert calls == [("clock", "{}")]
-    assert hint == NO_FIELDS_CLOSED_LINE + "\n    <clock> {}"
+    assert hint == NO_FIELDS_CLOSED_LINE + "\n    Example call: <clock> {}"
 
 
 @pytest.mark.parametrize("schema", [_Open, _Unlisted])
@@ -128,14 +142,20 @@ def test_the_renderer_is_never_called_for_an_open_no_field_schema(schema) -> Non
     assert hint == render_schema_fields(schema)
 
 
-def test_every_line_of_the_renderers_result_is_indented() -> None:
+def test_a_call_of_several_lines_is_indented_under_the_label() -> None:
     renderer, _ = _recording(lambda name, text: f"first\nsecond {text}\nthird")
     hint = render_schema_hint(_Country, tool_name="lookup", example_call=renderer)
     assert hint.split("\n")[1:] == [
-        "    first",
-        '    second {"country": "[country]"}',
-        "    third",
+        "    Example call:",
+        "        first",
+        '        second {"country": "[country]"}',
+        "        third",
     ]
+
+
+def test_the_shipped_composers_return_the_call_text_only() -> None:
+    assert _json_example_call("t", "{}") == '{"tool_name": "t", "tool_input": {}}'
+    assert key_value_example_call("t", "{}") == "tool_name: t\ntool_input: {}"
 
 
 def test_with_no_renderer_the_hint_shows_the_input_object_alone() -> None:
@@ -247,7 +267,7 @@ def test_an_mcp_tool_entry_calls_the_name_it_is_registered_under() -> None:
 
     client = MagicMock()
     client.name = "server"
-    client.call_tool = AsyncMock(return_value="ok")
+    client.call_tool = AsyncMock(return_value=MediaResult(result="ok"))
     adapter = MCPToolAdapter(
         client,
         {
@@ -286,22 +306,22 @@ def test_a_tool_name_without_a_renderer_is_refused_naming_the_tool() -> None:
 
 def test_a_tool_name_that_is_not_text_is_refused() -> None:
     with pytest.raises(ConfigurationError, match="int"):
-        render_schema_hint(_Country, tool_name=7, example_call=_json_example_call)
+        render_schema_hint(_Country, tool_name=7, example_call=_json_example_call)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_renderer_that_is_not_callable_is_refused_by_the_hint() -> None:
     with pytest.raises(ConfigurationError, match="'lookup'"):
-        render_schema_hint(_Country, tool_name="lookup", example_call="Example call")
+        render_schema_hint(_Country, tool_name="lookup", example_call="Example call")  # pyright: ignore[reportArgumentType]
 
 
 def test_a_renderer_that_is_not_callable_is_refused_by_the_entry() -> None:
     with pytest.raises(ConfigurationError, match="'lookup'"):
-        ToolCatalogEntry("lookup", "Looks up.", _Country, example_call=42)
+        ToolCatalogEntry("lookup", "Looks up.", _Country, example_call=42)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_renderer_that_is_not_callable_is_refused_by_add_tool_registry() -> None:
     with pytest.raises(ConfigurationError, match="callable"):
-        PromptBuilder().add_tool_registry(ToolRegistry(), example_call=42)
+        PromptBuilder().add_tool_registry(ToolRegistry(), example_call=42)  # pyright: ignore[reportArgumentType]
 
 
 class _Text(str):
@@ -325,7 +345,7 @@ def test_a_renderer_result_that_drops_the_input_text_is_refused() -> None:
         render_schema_hint(
             _Country,
             tool_name="lookup",
-            example_call=lambda name, text: f"Example call: {name}",
+            example_call=lambda name, text: f"CALL {name}",
         )
 
 

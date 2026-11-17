@@ -1,0 +1,261 @@
+# demos/multi_agent/demo_worker_fanout.py
+"""
+A manager agent delegates independent subtasks to two worker agents at once.
+
+Overview:
+    Two worker agents, a researcher with a country-facts tool and an analyst
+    with a calculator, are wrapped as READ_ONLY tools; each delegation runs on
+    a fresh session log. Each worker's role_description is also the
+    description the manager sees for it. A manager built by
+    build_worker_manager, with a per-turn count of two, gets a two-part
+    question and can delegate both parts in one turn, which the executor runs
+    concurrently. The first build leaves out capability_bag and is refused.
+
+Teaches:
+    - WorkerAgentTool: wraps an agent as a tool with its own side_effect
+    - build_worker_manager: builds the manager, a plain SimpleAgent over the
+        worker tools
+    - build_worker_manager(max_actions_per_turn=): the most delegations the
+        manager asks for in one turn
+    - SimpleAgent.transcript.messages: the manager's view of its own session
+        log, which holds one observation per delegation
+    - SimpleAgent(role_description=) and the role_description setter: one
+        role text for the worker's planner and the description the manager
+        sees for the worker
+    - CapabilityBag: the grants the workers run under, passed as capability_bag
+    - ToolBatchScheduledEvent, ToolCallPreEvent, ToolCallPostEvent: the fan-out
+        as seen on the event bus
+
+You will see:
+    Each worker's role (the analyst's before and after the setter), the
+    refused build, the manager's per-turn count, the scheduler's groups, each
+    delegation's result and time, the wall-clock against the combined worker
+    time, and the observations in the manager's transcript. A PARALLEL
+    group of two delegations is the point.
+
+Prerequisites:
+    - Packages: pip install "fair-llm[local]"
+    - Hardware: a GPU with about 16 GB
+    - Model: Qwen/Qwen2.5-7B-Instruct; set FAIR_LLM_DEMO_MODEL to override
+
+Run:
+    python demos/multi_agent/demo_worker_fanout.py
+"""
+
+import asyncio
+import os
+import time
+from typing import List, Optional
+
+from fairlib import (
+    AbstractTool,
+    AgentEventBus,
+    CapabilityBag,
+    ChatModel,
+    ConfigurationError,
+    HuggingFaceAdapter,
+    LocalWorkspace,
+    Provenance,
+    ReActPlanner,
+    SecurityManager,
+    SideEffect,
+    SimpleAgent,
+    SimpleCalculatorTool,
+    StringInput,
+    TextResult,
+    ToolBatchScheduledEvent,
+    ToolCallContext,
+    ToolCallPostEvent,
+    ToolCallPreEvent,
+    ToolExecutor,
+    ToolOutput,
+    ToolRegistry,
+    WorkerAgentTool,
+    build_worker_manager,
+)
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-7B-Instruct")
+
+# A tiny canned knowledge base so the researcher worker is self-contained.
+# The TOOL is deterministic; the agents driving it are real models.
+FACTS = {
+    "france": "The capital of France is Paris; its population is about 68 million.",
+    "japan": "The capital of Japan is Tokyo; its population is about 125 million.",
+    "brazil": "The capital of Brazil is Brasilia; its population is about 203 million.",
+}
+
+# Bus-fed instrumentation: delegation start times, finished durations, and
+# how many delegations were in flight at once. ToolCallPreEvent fires as
+# each call starts and ToolCallPostEvent as it completes, so the manager's
+# shared bus observes the whole fan-out without touching the tools.
+starts: dict = {}
+durations: List[float] = []
+in_flight = {"now": 0, "max": 0}
+
+
+class CountryFactsTool(AbstractTool):
+    """A read-only lookup over the canned facts table."""
+
+    name = "country_facts"
+    description = "Look up basic facts (capital, population) about a country by name."
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        key = tool_input.input.strip().lower()
+        return TextResult(result=FACTS.get(key, "No facts on record for that country."))
+
+
+def create_worker(
+    llm: ChatModel, tools: List[AbstractTool], role: Optional[str] = None
+) -> SimpleAgent:
+    """Build an ordinary worker agent around its own tools.
+
+    This is the same construction a standalone agent uses; nothing about a
+    worker is manager-specific until WorkerAgentTool wraps it. The role is
+    the worker's role_description, which its planner prompts with.
+    """
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register_tool(tool)
+    return SimpleAgent(
+        llm,
+        ReActPlanner(llm, registry),
+        tool_executor=ToolExecutor(registry),
+        role_description=role,
+    )
+
+
+def on_schedule(event: ToolBatchScheduledEvent) -> None:
+    print(f"\n[scheduler] {event.batch_size} delegations in one turn:")
+    for i, group in enumerate(event.groups, start=1):
+        how = "PARALLEL" if group.parallel else "sequential"
+        print(
+            f"  group {i}: {how:11} [{group.side_effect.value}] {', '.join(group.tool_names)}"
+        )
+
+
+def on_pre(event: ToolCallPreEvent) -> None:
+    in_flight["now"] += 1
+    in_flight["max"] = max(in_flight["max"], in_flight["now"])
+    starts[(event.step, event.call_index)] = time.perf_counter()
+
+
+def on_post(event: ToolCallPostEvent) -> None:
+    in_flight["now"] -= 1
+    started = starts.pop((event.step, event.call_index), None)
+    duration = time.perf_counter() - started if started is not None else 0.0
+    durations.append(duration)
+    print(
+        f"  [done] {event.tool_name} in {duration:.1f}s -> "
+        f"{event.observation[:100]} (ok={event.succeeded})"
+    )
+
+
+async def main() -> None:
+    print(
+        f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
+    )
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
+    )
+
+    # Two real specialist agents; the whole team shares one loaded model.
+    # The researcher gets its role at construction.
+    researcher = create_worker(
+        llm,
+        [CountryFactsTool()],
+        role="Researcher: looks up country facts (capitals, populations) "
+        "to answer one complete question.",
+    )
+    print(f"researcher role: {researcher.role_description}")
+
+    # The analyst is built without one, so its role reads the default. The
+    # setter gives it one later and writes the text onto its planner's role.
+    analyst = create_worker(llm, [SimpleCalculatorTool()])
+    print(f"analyst role, unset: {analyst.role_description}")
+    analyst.role_description = (
+        "Analyst: works out one complete math question with a calculator."
+    )
+    print(f"analyst role, set:   {analyst.role_description}")
+
+    # Wrap each worker as a typed tool whose description is the worker's
+    # role: the manager reads it in its rendered tool catalog. READ_ONLY is
+    # the author's assertion that the worker mutates nothing, which is what
+    # allows delegations to overlap; the conservative default is EXTERNAL
+    # (a sequential barrier).
+    worker_tools = [
+        WorkerAgentTool(
+            researcher,
+            name="researcher",
+            description=researcher.role_description,
+            side_effect=SideEffect.READ_ONLY,
+        ),
+        WorkerAgentTool(
+            analyst,
+            name="analyst",
+            description=analyst.role_description,
+            side_effect=SideEffect.READ_ONLY,
+        ),
+    ]
+
+    bus = AgentEventBus()
+    bus.subscribe(ToolBatchScheduledEvent, on_schedule)
+    bus.subscribe(ToolCallPreEvent, on_pre)
+    bus.subscribe(ToolCallPostEvent, on_post)
+
+    # The team runs under one capability bag: the worker names the manager
+    # delegates to, the workers' own tools, and the model they all run. A
+    # manager that carries a bag is told the bag its workers run under; the
+    # build without it is refused before anything is wired.
+    team_bag = CapabilityBag.from_grants(
+        tools=["researcher", "analyst", "country_facts", "simple_calculator"],
+        models=[llm.describe_config().model_name],
+    )
+    security = SecurityManager(LocalWorkspace(), capability_bag=team_bag)
+    try:
+        build_worker_manager(llm, worker_tools, events=bus, security_manager=security)
+    except ConfigurationError as exc:
+        print(f"refused: ConfigurationError: {exc}")
+
+    # The manager is a plain SimpleAgent over the worker tools; the model
+    # sees the workers through the rendered tool catalog and decides for
+    # itself when to fan out. It writes its turns into its own session log,
+    # and asks for at most two delegations per turn, one per subtask.
+    manager = build_worker_manager(
+        llm,
+        worker_tools,
+        max_actions_per_turn=2,
+        events=bus,
+        security_manager=security,
+        capability_bag=team_bag,
+    )
+    print("workers run under capability_bag=", team_bag)
+    print(f"manager accepts up to {manager.max_actions_per_turn} delegations per turn")
+
+    question = "What is the capital of France and, what is 125 * 8?"
+    print(f"Model: {MODEL_NAME}")
+    print(f"Question: {question}")
+
+    started = time.perf_counter()
+    answer = await manager.arun(question)
+    elapsed = time.perf_counter() - started
+
+    worker_total = sum(durations)
+    print(f"\nFinal answer: {answer}")
+    print(
+        f"\nWall-clock: {elapsed:.1f}s total. Combined worker time: "
+        f"{worker_total:.1f}s. Peak concurrent delegations: {in_flight['max']}."
+    )
+
+    print("\nManager transcript (one observation per delegation, in call order):")
+    for message in manager.transcript.messages:
+        if message.provenance is Provenance.OBSERVATION:
+            print(f"  {message.text[:160]}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

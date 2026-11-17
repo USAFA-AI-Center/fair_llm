@@ -1,22 +1,25 @@
+# fairlib/core/prompts/items.py
 """The small renderable items that make up the sections of a system prompt."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Callable, Iterable, List, Optional
+from dataclasses import dataclass
+from typing import Callable, Iterable, List, Optional, Tuple, Union
 
 from pydantic import BaseModel
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.limits import exact_isinstance, exact_str, type_name
+from fairlib.core.message import FinalAnswer, Observation, ToolCallBatch
 from fairlib.core.prompts.schema_render import (
     render_schema_hint,
     render_side_effect_hint,
 )
+from fairlib.core.types import SideEffect
 
 
-def entry_name(item: object) -> Optional[str]:
+def entry_name(item: FormatInstruction | Example) -> Optional[str]:
     """The name a format instruction or example carries as a plain str, or None.
 
     Every comparison and report of a name reads it through here, so a str
@@ -25,7 +28,7 @@ def entry_name(item: object) -> Optional[str]:
     Raises:
         ConfigurationError: When the name is neither None nor a string.
     """
-    name = getattr(item, "name", None)
+    name = item.name
     if name is None:
         return None
     if not exact_isinstance(name, str):
@@ -93,7 +96,8 @@ class ToolCatalogEntry(ToolInstruction):
 
     example_call, when given, writes the example in a planner's own call
     syntax: render_schema_hint calls it with the entry's name and the
-    tool_input text. Without it the example is the tool_input object alone.
+    tool_input text, and labels the call text it returns "Example call:".
+    Without it the example is the tool_input object alone.
 
     side_effect, when given, adds the effect line a batching planner's
     catalog shows: the declared side effect and whether the tool's calls may
@@ -137,17 +141,6 @@ class ToolCatalogEntry(ToolInstruction):
         return self._rendered
 
 
-class WorkerInstruction(PromptItem):
-    """Describes a single available worker agent."""
-
-    def __init__(self, name: str, role_description: str):
-        self.name = name
-        self.role_description = role_description
-
-    def render(self) -> str:
-        return f"- {self.name}: {self.role_description}"
-
-
 class FormatInstruction(PromptItem):
     """One instruction on how the model should format its response.
 
@@ -167,21 +160,89 @@ class FormatInstruction(PromptItem):
         return self.text
 
 
-class Example(PromptItem):
-    """One few-shot example.
+@dataclass(frozen=True)
+class Example:
+    """One few-shot example: an optional user request and the steps of its run.
 
-    A name makes the example addressable, as it does a FormatInstruction.
+    steps holds ToolCallBatch, Observation and FinalAnswer values in the order
+    a run commits them. The planner that prepares the prompt writes each turn
+    (PromptBuilder.set_example_renderer), so an example is written once and
+    shown in whatever reply format the planner reads. An example may open on
+    an Observation, a run already under way, and may end on a call. A name
+    makes the example addressable, as it does a FormatInstruction. user is
+    the author's own text and renders verbatim, as role_definition does.
+
+    Raises:
+        ConfigurationError: When name is neither None nor a non-blank str,
+            user is neither None nor a str, steps is not a non-empty list or
+            tuple of those values, an Observation answers no call or a call
+            to another tool, or carries media, a step follows a call that has
+            no result, or a final answer is not the last step.
     """
 
-    # A subclass whose __init__ does not call this one still reads as unnamed.
+    user: Optional[str]
+    steps: Tuple[Union[ToolCallBatch, Observation, FinalAnswer], ...]
     name: Optional[str] = None
 
-    def __init__(self, text: str, name: Optional[str] = None):
-        self.text = text
-        self.name = name
-
-    def render(self) -> str:
-        return self.text
+    def __post_init__(self) -> None:
+        name = entry_name(self)
+        if name is not None and not name.strip():
+            raise ConfigurationError(
+                f"An example's name must be a non-blank string; got {name!r}."
+            )
+        if self.user is not None and not exact_isinstance(self.user, str):
+            raise ConfigurationError(
+                f"An example's user is {type_name(self.user)}, not a str."
+            )
+        if not exact_isinstance(self.steps, (list, tuple)):
+            raise ConfigurationError(
+                f"An example's steps is {type_name(self.steps)}; expected a list "
+                "or tuple of steps."
+            )
+        steps = tuple(self.steps)
+        if not steps:
+            raise ConfigurationError("An example holds at least one step.")
+        # The tools of the last batch's calls that have no result yet; None
+        # before the first batch, where an example may open on results.
+        unanswered: Optional[List[str]] = None
+        for number, step in enumerate(steps, start=1):
+            what = f"An example's step {number}"
+            if exact_isinstance(step, Observation):
+                if step.media:
+                    raise ConfigurationError(
+                        f"{what} carries media, which a system prompt cannot show."
+                    )
+                if unanswered is None:
+                    continue
+                if not unanswered:
+                    raise ConfigurationError(
+                        f"{what} answers no call: every call before it has its result."
+                    )
+                expected = unanswered.pop(0)
+                if step.tool_name != expected:
+                    raise ConfigurationError(
+                        f"{what} answers {step.tool_name!r}, but the next call "
+                        f"without a result is to {expected!r}."
+                    )
+            elif exact_isinstance(step, (ToolCallBatch, FinalAnswer)):
+                if unanswered:
+                    raise ConfigurationError(
+                        f"{what} follows a call with no result; each call's "
+                        "Observation comes before the next step."
+                    )
+                if exact_isinstance(step, FinalAnswer) and number < len(steps):
+                    raise ConfigurationError(
+                        f"{what} is a final answer, and a final answer is the "
+                        "last step."
+                    )
+                if exact_isinstance(step, ToolCallBatch):
+                    unanswered = [action.tool_name for action in step.actions]
+            else:
+                raise ConfigurationError(
+                    f"{what} is {type_name(step)}; a step is a ToolCallBatch, an "
+                    "Observation or a FinalAnswer."
+                )
+        object.__setattr__(self, "steps", steps)
 
 
 __all__ = [
@@ -189,7 +250,6 @@ __all__ = [
     "RoleDefinition",
     "ToolInstruction",
     "ToolCatalogEntry",
-    "WorkerInstruction",
     "FormatInstruction",
     "Example",
 ]

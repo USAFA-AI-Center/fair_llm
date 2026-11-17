@@ -1,3 +1,4 @@
+# tests/test_community_files.py
 """The public community, policy and license files exist, are ASCII, and carry
 only approved links and addresses.
 
@@ -134,10 +135,11 @@ def test_contributing_carries_the_design_checklist_and_the_conformance_rules() -
     assert len(re.findall(r"^- \[ \] ", checklist, re.MULTILINE)) >= 10
     conformance = text.split("## Conformance suites", 1)[1].split("\n## ", 1)[0]
     for name in (
-        "check_chat_model_conformance",
-        "check_tool_conformance",
-        "check_vector_store_conformance",
-        "check_security_manager_conformance",
+        "ToolCase",
+        "check_conformance",
+        "VectorStoreCase",
+        "WorkspaceCase",
+        "MinimalWorkspace",
         "tests/modules/mal/conformance/",
     ):
         assert name in conformance, name

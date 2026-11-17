@@ -1,0 +1,336 @@
+{
+ "before": {
+  "run_a_14b": "import re\n\ndef parse_duration(text):\n    pattern = r'(\\d*h)?(\\d*m)?(\\d*s)?'\n    match = re.fullmatch(pattern, text)\n    if not match:\n        raise ValueError('Invalid duration format')\n        raise ValueError('Invalid duration format')\n    hours = int(match.group(1)) if match.group(1) else 0\n    minutes = int(match.group(2)) if match.group(2) else 0\n    seconds = int(match.group(3)) if match.group(3) else 0\n    total_seconds = hours * 3600 + minutes * 60 + seconds\n    return total_seconds",
+  "run_b_14b": "def parse_duration(text):\n    # TODO: Implement the function\n    import re\n\ndef parse_duration(text):\n    parts = re.findall(r'(\\d*)([hms])', text)\n    if len(parts) > 3 or len(set(unit for _, unit in parts))!= len(parts):\n        raise ValueError('Invalid duration format')\n    if parts:\n        if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n            total_seconds = 0\n            for num, unit in parts:\n                if num:\n                    num = int(num)\n                else:\n                    num = 1\n                if unit == 'h':\n                    total_seconds += num * 3600\n                elif unit =='m':\n                    total_seconds += num * 60\n                elif unit =='s':\n                    total_seconds += num\n            return total_seconds\n        else:\n            raise ValueError('Invalid duration format')\n    else:\n        raise ValueError('Invalid duration format')\n    if not match:\n        raise ValueError('Invalid duration format')\n    hours = int(match.group(2)) if match.group(2) else 0\n    minutes = int(match.group(4)) if match.group(4) else 0\n    seconds = int(match.group(5)) if match.group(5) else 0\n    total_seconds = hours * 3600 + minutes * 60 + seconds\n    return total_seconds"
+ },
+ "after": {
+  "run_a_14b": "import re\n\ndef parse_duration(text):\n    pattern = r'(\\d*h)?(\\d*m)?(\\d*s)?'\n    match = re.fullmatch(pattern, text)\n    if not match:\n        raise ValueError('Invalid duration format')\n    hours = int(match.group(1)[:-1]) if match.group(1) else 0\n    minutes = int(match.group(2)[:-1]) if match.group(2) else 0\n    seconds = int(match.group(3)[:-1]) if match.group(3) else 0\n    total_seconds = hours * 3600 + minutes * 60 + seconds\n    return total_seconds\n    hours = int(match.group(1)) if match.group(1) else 0\n    minutes = int(match.group(2)) if match.group(2) else 0\n    seconds = int(match.group(3)) if match.group(3) else 0\n    total_seconds = hours * 3600 + minutes * 60 + seconds\n    return total_seconds",
+  "run_b_14b": "def parse_duration(text):\n    # TODO: Implement the function\n    import re\n\ndef parse_duration(text):\n    parts = re.findall(r'(\\d*)([hms])', text)\n    if len(parts) > 3 or len(set(unit for _, unit in parts))!= len(parts):\n        raise ValueError('Invalid duration format')\n    total_seconds = 0\n    for num, unit in parts:\n        if num:\n            num = int(num)\n        else:\n            num = 1\n        if unit == 'h':\n            total_seconds += num * 3600\n        elif unit =='m':\n            total_seconds += num * 60\n        elif unit =='s':\n            total_seconds += num\n    return total_seconds\n    if not match:\n        raise ValueError('Invalid duration format')\n    hours = int(match.group(2)) if match.group(2) else 0\n    minutes = int(match.group(4)) if match.group(4) else 0\n    seconds = int(match.group(5)) if match.group(5) else 0\n    total_seconds = hours * 3600 + minutes * 60 + seconds\n    return total_seconds"
+ },
+ "calls": [
+  {
+   "run": "run_a_14b",
+   "step": 9,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_a_14b",
+   "step": 10,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_a_14b",
+   "step": 11,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_a_14b",
+   "step": 12,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_a_14b",
+   "step": 13,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_a_14b",
+   "step": 14,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_a_14b",
+   "step": 15,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_a_14b",
+   "step": 16,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_a_14b",
+   "step": 17,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_a_14b",
+   "step": 18,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_a_14b",
+   "step": 19,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if not match:\n    raise ValueError('Invalid duration format')\n    raise ValueError('Invalid duration format')",
+    "new_string": "if not match:\n    raise ValueError('Invalid duration format')\nhours = int(match.group(1)[:-1]) if match.group(1) else 0\nminutes = int(match.group(2)[:-1]) if match.group(2) else 0\nseconds = int(match.group(3)[:-1]) if match.group(3) else 0\ntotal_seconds = hours * 3600 + minutes * 60 + seconds\nreturn total_seconds"
+   },
+   "first_line": 6,
+   "last_line": 8,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 4,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 5,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 6,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 7,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 8,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 9,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 10,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 11,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 12,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 13,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 14,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 15,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 16,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 17,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 18,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  },
+  {
+   "run": "run_b_14b",
+   "step": 19,
+   "input": {
+    "path": "solution.py",
+    "old_string": "if parts:\n    if parts[0][1] == 'h' and (len(parts) > 1 and parts[1][1] =='m') and (len(parts) > 2 and parts[2][1] =='s'):\n        total_seconds = 0\n        for num, unit in parts:\n            if num:\n                num = int(num)\n            else:\n                num = 1\n            if unit == 'h':\n                total_seconds += num * 3600\n            elif unit =='m':\n                total_seconds += num * 60\n            elif unit =='s':\n                total_seconds += num\n        return total_seconds\n    else:\n        raise ValueError('Invalid duration format')\nelse:\n    raise ValueError('Invalid duration format')",
+    "new_string": "total_seconds = 0\nfor num, unit in parts:\n    if num:\n        num = int(num)\n    else:\n        num = 1\n    if unit == 'h':\n        total_seconds += num * 3600\n    elif unit =='m':\n        total_seconds += num * 60\n    elif unit =='s':\n        total_seconds += num\nreturn total_seconds"
+   },
+   "first_line": 9,
+   "last_line": 27,
+   "shift": "    "
+  }
+ ]
+}

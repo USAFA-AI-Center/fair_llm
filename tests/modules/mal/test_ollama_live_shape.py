@@ -1,3 +1,4 @@
+# tests/modules/mal/test_ollama_live_shape.py
 """The portable message shape on a live Ollama server, when one answers here.
 
 The adapter sends fairlib's messages as given; the server's own template
@@ -17,9 +18,15 @@ from typing import Any, Dict, List
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelRequestEvent
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    Message,
+    ToolCallBlock,
+)
+from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+from tests.modules.mal.adapter_access import adapter_of
 
 HOST = "http://localhost:11434"
 TAGS = ("qwen2.5:14b", "llama3.1:8b")
@@ -56,19 +63,16 @@ def _require(tag: str) -> None:
 
 def _portable(nonce: str) -> List[Message]:
     return [
-        Message(role="system", content=f"You are a calculator agent {nonce}."),
-        Message(role="user", content="What is 2 + 3?"),
-        Message(role="assistant", content="I will use the calculator."),
-        Message(role="user", content="Observation: 5\n\nContinue."),
+        Message.system(f"You are a calculator agent {nonce}."),
+        Message.user("What is 2 + 3?"),
+        Message.assistant("I will use the calculator."),
+        Message.user("Observation: 5\n\nContinue."),
     ]
 
 
-def _adapter(tag: str):
-    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
-
-    return OllamaAdapter(
-        model_name=tag,
-        host=HOST,
+def _model(tag: str) -> ChatModel:
+    return ChatModel(
+        OllamaAdapter(model_name=tag, host=HOST),
         capture_rendered_prompt=True,
         options={"num_predict": 1, "temperature": 0},
     )
@@ -86,12 +90,12 @@ def test_the_server_states_both_tool_turn_signals(tag):
 @pytest.mark.parametrize("tag", TAGS)
 def test_the_portable_shape_renders_in_place_and_is_what_the_server_evaluates(tag):
     _require(tag)
-    adapter = _adapter(tag)
+    model = _model(tag)
     bus = AgentEventBus()
     requests: List[ModelRequestEvent] = []
     bus.subscribe(ModelRequestEvent, requests.append)
-    adapter.bind_event_bus(bus)
-    reply = asyncio.run(adapter.ainvoke(_portable(f"{secrets.randbelow(10**6):06d}")))
+    model.bind_event_bus(bus)
+    reply = asyncio.run(model.ainvoke(_portable(f"{secrets.randbelow(10**6):06d}")))
     (request,) = requests
     assert request.roles == ("system", "user", "assistant", "user")
     rendered = request.rendered
@@ -108,14 +112,13 @@ def test_the_portable_shape_renders_in_place_and_is_what_the_server_evaluates(ta
     # evaluated as the same number of prompt tokens as the adapter's call.
     other = _portable(f"{secrets.randbelow(10**6):06d}")
     raw = asyncio.run(
-        _adapter(tag)._server_render(
+        adapter_of(_model(tag))._server_render(
             {
                 "model": tag,
-                "messages": [{"role": m.role, "content": m.content} for m in other],
+                "messages": [{"role": m.role, "content": m.text} for m in other],
                 "stream": False,
                 "options": {},
-            },
-            _client(),
+            }
         )
     )
     generated = _post(
@@ -132,41 +135,35 @@ def test_the_portable_shape_renders_in_place_and_is_what_the_server_evaluates(ta
     assert generated["prompt_eval_count"] == reply.usage.prompt_tokens
 
 
-def _client():
-    import httpx
-
-    return httpx.AsyncClient(timeout=600)
-
-
 @pytest.mark.parametrize("tag", TAGS)
 def test_a_paired_tool_turn_renders_the_call_before_the_tool_turn(tag):
     _require(tag)
-    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
-
     call = {
         "id": "c1",
         "type": "function",
         "function": {"name": "calculator", "arguments": {"expression": "2+3"}},
     }
     messages = [
-        Message(role="system", content="You are a calculator agent."),
-        Message(role="user", content="What is 2 + 3?"),
-        Message(role="assistant", content="", tool_calls=[call]),
-        Message(role="tool", content="fairlib-live-tool-result", tool_call_id="c1"),
-        Message(role="user", content="Continue."),
+        Message.system("You are a calculator agent."),
+        Message.user("What is 2 + 3?"),
+        Message(
+            role="assistant",
+            content=(
+                ToolCallBlock(
+                    call["id"], call["function"]["name"], call["function"]["arguments"]
+                ),
+            ),
+        ),
+        Message.tool_result("c1", "fairlib-live-tool-result"),
+        Message.user("Continue."),
     ]
-    adapter = OllamaAdapter(
-        model_name=tag,
-        host=HOST,
-        capture_rendered_prompt=True,
-        options={"num_predict": 1, "temperature": 0},
-    )
+    model = _model(tag)
     bus = AgentEventBus()
     requests: List[ModelRequestEvent] = []
     bus.subscribe(ModelRequestEvent, requests.append)
-    adapter.bind_event_bus(bus)
-    asyncio.run(adapter.ainvoke(messages))
-    assert adapter.get_model_capabilities().tool_results is True
+    model.bind_event_bus(bus)
+    asyncio.run(model.ainvoke(messages))
+    assert model.get_model_capabilities().tool_results is True
     (request,) = requests
     rendered = request.rendered
     assert isinstance(rendered, str)

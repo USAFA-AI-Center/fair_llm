@@ -77,7 +77,7 @@ def test_scan_flags_each_bypass_form(tmp_path):
         "from fairlib.core.message import Message\n"
         "from fairlib import SimpleAgent, not_a_public_name\n"
         "def f():\n"
-        "    from fairlib.modules.mcp import create_mcp_enhanced_registry\n",
+        "    from fairlib.modules.mcp.client.mcp_tool_source import MCPToolSource\n",
         encoding="utf-8",
     )
     found = _violations(demos / "sample.py", tmp_path)
@@ -86,6 +86,6 @@ def test_scan_flags_each_bypass_form(tmp_path):
         "demos/sample.py:2: from fairlib.core.message import Message",
         "demos/sample.py:3: from fairlib import not_a_public_name "
         "(not in fairlib.__all__)",
-        "demos/sample.py:5: from fairlib.modules.mcp import "
-        "create_mcp_enhanced_registry",
+        "demos/sample.py:5: from fairlib.modules.mcp.client.mcp_tool_source "
+        "import MCPToolSource",
     ]

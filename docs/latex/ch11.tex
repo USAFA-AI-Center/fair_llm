@@ -80,10 +80,18 @@ A tool exposes:
 \item
   a \texttt{name}, which is the identifier the planner will use;
 \item
-  a \texttt{description}, which tells the planner what the tool is for; and
+  a \texttt{description}, which tells the planner what the tool is for;
 \item
-  a \texttt{use(self, tool\_input: str) -> str} method, which performs the
-  action and returns the observation as a string.
+  an \texttt{input\_schema} and an \texttt{output\_schema}, Pydantic
+  models of what it takes and what it returns (the output's
+  \texttt{render()} is the observation text);
+\item
+  a \texttt{side\_effect}, such as \texttt{SideEffect.READ\_ONLY} or
+  \texttt{SideEffect.MUTATING}; and
+\item
+  an \texttt{async def acall(self, tool\_input, context)} method, which
+  receives an input\_schema instance the executor has already validated,
+  performs the action, and returns an output\_schema instance.
 \end{itemize}
 
 That simplicity is important. It means tools are easy to reason about and easy
@@ -106,10 +114,10 @@ choose a tool name, send it input, get back an observation.
   tools largely by matching the user's need against the descriptions available
   in the prompt. A vague description leads to vague tool usage.
 \item
-  \textbf{The \texttt{use()} implementation.}
-  This is where your deterministic program logic lives. It should validate its
-  input, handle failures gracefully, and return a result the agent can reason
-  over on the next loop.
+  \textbf{The \texttt{acall()} implementation.}
+  This is where your deterministic program logic lives. It should check what
+  the schema cannot, raise \texttt{ToolInvocationError} when it cannot finish,
+  and return a result the agent can reason over on the next loop.
 \end{enumerate}
 
 \section{The Tool Lifecycle in FAIR}\label{the-tool-lifecycle-in-fair}
@@ -138,7 +146,7 @@ Before writing code, decide:
 \item
   what kinds of requests should cause the planner to choose it;
 \item
-  what input format it expects; and
+  what fields its input schema holds; and
 \item
   what the returned observation should look like.
 \end{itemize}
@@ -151,48 +159,46 @@ planner to build on.
 \subsection{3. Implement the Tool Class}\label{implement-the-tool-class}
 
 Here is a small example of a local FAIR tool that writes text into a controlled
-output directory. It is intentionally simple, but it illustrates the main ideas.
+output directory. It is intentionally simple, but it illustrates the main ideas;
+fairlib's own \texttt{WriteFileTool} is the complete version.
 
 \begin{lstlisting}[language=Python]
-import json
+import asyncio
 from pathlib import Path
-from fairlib import AbstractTool
+from pydantic import BaseModel, Field
+from fairlib import (
+    AbstractTool, SideEffect, TextResult, ToolCallContext, ToolInvocationError,
+)
+
+class WriteInput(BaseModel):
+    filename: str = Field(description="A plain file name, with no directory.")
+    content: str = Field(description="The text to write.")
 
 class FileWriterTool(AbstractTool):
     name = "file_writer"
     description = (
-        "Use this tool to write text content to a file inside the safe output "
-        "directory. Provide JSON with keys 'filename' and 'content'. "
+        "Write text content to a file inside the safe output directory. "
         "Use it when the user asks you to save notes, text, reports, or code."
     )
+    input_schema = WriteInput
+    output_schema = TextResult
+    side_effect = SideEffect.MUTATING
+    output_dir = Path("agent_output")
 
-    def __init__(self, base_directory: str = "agent_output"):
-        self.base_path = Path(base_directory)
-        self.base_path.mkdir(parents=True, exist_ok=True)
-
-    def use(self, tool_input: str) -> str:
-        try:
-            data = json.loads(tool_input)
-            filename = data.get("filename")
-            content = data.get("content")
-
-            if not filename or not isinstance(filename, str):
-                return "Error: 'filename' must be a non-empty string."
-            if content is None:
-                return "Error: 'content' is required."
-
-            safe_filename = Path(filename).name
-            output_path = self.base_path / safe_filename
-            output_path.write_text(str(content), encoding="utf-8")
-            return f"Success: wrote content to {output_path}"
-
-        except json.JSONDecodeError:
-            return (
-                "Error: tool_input must be valid JSON with keys "
-                "'filename' and 'content'."
+    async def acall(
+        self, tool_input: WriteInput, context: ToolCallContext
+    ) -> TextResult:
+        filename = tool_input.filename
+        if filename in ("", "..") or Path(filename).name != filename:
+            raise ToolInvocationError(
+                f"'{filename}' is not a plain file name.", tool_name=self.name
             )
-        except Exception as e:
-            return f"Error: {e}"
+        path = self.output_dir / filename
+        await asyncio.to_thread(self.output_dir.mkdir, exist_ok=True)
+        await asyncio.to_thread(path.write_text, tool_input.content, "utf-8")
+        return TextResult(
+            result=f"Wrote {len(tool_input.content)} characters to {path}"
+        )
 \end{lstlisting}
 
 \subsection{4. Register the Tool}\label{register-the-tool}
@@ -205,27 +211,27 @@ will see and the executor will use.
 from fairlib import (
     ToolRegistry,
     ToolExecutor,
-    WorkingMemory,
     SimpleAgent,
     ReActPlanner,
+    ChatModel,
     OpenAIAdapter,
 )
 from my_project.file_writer_tool import FileWriterTool
+import asyncio
 
-llm = OpenAIAdapter("gpt-4")
+llm = ChatModel(OpenAIAdapter(model_name="gpt-4o"))
 registry = ToolRegistry()
 registry.register_tool(FileWriterTool())
 
 executor = ToolExecutor(registry)
-memory = WorkingMemory()
 planner = ReActPlanner(llm, registry)
 
 agent = SimpleAgent(
     llm=llm,
     planner=planner,
     tool_executor=executor,
-    memory=memory,
 )
+print(asyncio.run(agent.arun("Save this summary as notes.txt: ...")))
 \end{lstlisting}
 
 Once the registry is passed into the planner, the tool descriptions become part
@@ -238,7 +244,7 @@ out.
 If the user asks something like ``Save this summary as notes.txt,'' the planner
 can match that request against the \texttt{file\_writer} description, emit an
 action for that tool, and let the executor run it. On the next loop, the tool's
-success or error string becomes an observation. The planner then decides whether
+result, or its error, becomes an observation. The planner then decides whether
 to continue, repair, or finalize.
 
 This is the pattern to remember: \textbf{descriptions drive selection, code
@@ -251,15 +257,14 @@ functional tool and then wonder why the planner never chooses it, chooses it at
 the wrong time, or feeds it the wrong kind of input. Often the issue is that the
 description does not teach the model enough about when and how to use the tool.
 
-A good tool description usually answers four questions:
+A good tool description usually answers three questions; the input format
+comes from the input schema, which the tool catalog renders beside it:
 
 \begin{itemize}
 \item
   \textbf{What does this tool do?}
 \item
   \textbf{When should it be used?}
-\item
-  \textbf{What input format does it expect?}
 \item
   \textbf{What kinds of tasks or questions is it especially good for?}
 \end{itemize}
@@ -271,36 +276,34 @@ Compare these two styles:
   \textbf{Weak:} ``Writes a file.''
 \item
   \textbf{Stronger:} ``Use this tool to write notes, reports, code, or text to a
-  file in the safe output directory. Provide JSON with keys 'filename' and
-  'content'. Use it when the user asks you to save or export generated text.''
+  file in the safe output directory. Use it when the user asks you to save or
+  export generated text.''
 \end{itemize}
 
-The second version gives the planner many more anchors: what the tool is for,
-what language is likely to signal it, and what input structure it expects.
+The second version gives the planner many more anchors: what the tool is for
+and what language is likely to signal it.
 
-\section{Complex Inputs: Why JSON Is a Common Pattern}\label{complex-inputs-why-json-is-a-common-pattern}
+\section{Complex Inputs: The Input Schema}\label{complex-inputs-why-json-is-a-common-pattern}
 
-The \texttt{use()} contract accepts a single string, but that does not mean your
-tool must be limited to one trivial argument. In FAIR, the common pattern for
-multi-field inputs is to serialize them as JSON inside \texttt{tool\_input}.
-
-This is how several more advanced tools in the framework operate. It is also a
-good beginner pattern because it scales naturally:
+A tool's input is its \texttt{input\_schema}, so a tool with several fields
+declares them there. The tool catalog shows those fields to the model, and the
+executor validates the model's input against the schema before the call; a
+rejected input returns to the model as an observation naming the schema, so
+\texttt{acall} never sees it. The pattern scales naturally:
 
 \begin{itemize}
 \item
-  a calculator may only need a plain expression string;
+  a calculator may only need one expression field;
 \item
   a file writer may need \texttt{filename} plus \texttt{content};
 \item
-  a grader may need submission text, rubric information, and additional
-  instructions; and
+  a grader may need the paths of a submission file, a rubric file, and the
+  reviews written about the submission; and
 \item
   a code-execution tool may need source code, language, and execution metadata.
 \end{itemize}
 
-If your tool expects structured input, say so directly in the description and
-validate it inside the tool.
+Give each field a \texttt{Field(description=...)}; the catalog shows it.
 
 \section{Dependency Injection and Reusable Tools}\label{dependency-injection-and-reusable-tools}
 
@@ -334,30 +337,32 @@ should study:
 
 \begin{itemize}
 \item
-  \textbf{\texttt{SafeCalculatorTool}:} a clean example of a narrow,
+  \textbf{\texttt{SimpleCalculatorTool}:} a clean example of a narrow,
   deterministic tool.
 \item
-  \textbf{\texttt{AdvancedCalculusTool}:} a more specialized mathematical tool.
-\item
-  \textbf{\texttt{WeatherTool}:} a simple example of structured external lookup.
+  \textbf{\texttt{AdvancedCalculusTool}:} a more specialized mathematical tool
+  whose input is typed fields (the operation, the expression, the variable and
+  optional bounds) and whose output, \texttt{CalculusResult}, carries the
+  computed value.
 \item
   \textbf{\texttt{RAGQueryTool}:} a retrieval-backed tool for RAG.
 \item
   \textbf{\texttt{GradeEssayFromRubricTool}} and
   \textbf{\texttt{GradeCodeFromRubricTool}:} examples of tools that wrap more
-  involved evaluation logic.
+  involved evaluation logic; each reads the rubric, the submission and the
+  reviews from files of its root, a case folder, named by the model as
+  relative paths.
 \item
-  \textbf{\texttt{CodeExecutionTool}:} runs code against pytest tests in an
-  isolated child; an important example for discussing risk, validation, and
-  sandboxing requirements.
+  \textbf{\texttt{CodeExecutionTool}:} runs a pytest test file of its root in
+  an isolated child, against the code it imports by module name from the
+  same root; an important example for discussing
+  risk, validation, and sandboxing requirements.
+\item
+  \textbf{\texttt{RunPythonTool}:} runs a script of its root in an isolated
+  child on copies of the root's files.
 \item
   \textbf{\texttt{ShellTool}:} runs shell commands in an isolated child that
   writes only the paths its capability bag grants.
-\item
-  \textbf{\texttt{CompositeToolRegistry}:} not a tool itself, but a registry that
-  merges multiple \texttt{AbstractToolRegistry} instances into one. It is the
-  standard pattern for combining local tools with MCP-backed tools so the executor
-  and planner see a single unified toolbelt. See the MCP section below for usage.
 \end{itemize}
 
 Reading these tools is one of the fastest ways to build intuition for your own.
@@ -366,8 +371,8 @@ and what kind of observation strings they return.
 
 Plotting and web data extraction are not fairlib tools: an agent that needs them
 takes them from an MCP server's tools, described with \texttt{MCPServerConfig}
-and merged into its toolbelt through \texttt{CompositeToolRegistry}, as the next
-section shows.
+and fed to its registry through \texttt{MCPToolSource}, as the next section
+shows.
 
 \section{MCP Tools: Extending FAIR Beyond Local Classes}\label{mcp-tools-extending-fair-beyond-local-classes}
 
@@ -392,97 +397,89 @@ FAIR tools to the planner.
 
 \subsection{The MCP Module Inside fairlib}\label{the-mcp-module-inside-fairlib}
 
-All MCP components are importable from \texttt{fairlib}:
+The MCP components an application uses are importable from \texttt{fairlib}:
 
 \begin{itemize}
 \item
   \textbf{\texttt{MCPServerConfig}} --- a Pydantic config object that describes how
   to connect to one MCP server. Set \texttt{transport} to \texttt{"stdio"} for
-  subprocess servers or \texttt{"sse"} for HTTP servers. For stdio servers,
-  provide \texttt{command} and \texttt{args}; for SSE servers, provide \texttt{url}.
+  subprocess servers, \texttt{"streamable\_http"} for HTTP servers over the
+  Streamable HTTP transport, or \texttt{"sse"} for ones over the older SSE
+  transport. For stdio servers, provide \texttt{command} and \texttt{args}; for
+  HTTP servers, provide \texttt{url}, and \texttt{auth\_token} when the server
+  requires a bearer token (it is sent as the \texttt{Authorization} header on
+  every request and is never rendered) and \texttt{headers} for any other
+  request header. A config whose fields do not fit its transport is refused
+  when it is built.
 \item
-  \textbf{\texttt{MCPToolRegistry}} --- an \texttt{AbstractToolRegistry} implementation
-  that connects to one or more MCP servers and wraps each discovered tool as an
-  \texttt{MCPToolAdapter} (which in turn satisfies \texttt{AbstractTool}). Use an
+  \textbf{\texttt{MCPToolSource}} --- a \texttt{ToolSource}
+  that connects to one or more MCP servers and wraps each discovered tool so it
+  satisfies \texttt{AbstractTool}. Use an
   optional \texttt{tool\_prefix} to prevent name collisions with local tools.
 \item
-  \textbf{\texttt{CompositeToolRegistry}} --- merges any number of
-  \texttt{AbstractToolRegistry} instances into one. Hand this to the
-  \texttt{ToolExecutor} and the planner sees a unified tool list regardless of
-  whether each tool comes from a local class or a remote MCP server.
+  \textbf{\texttt{ToolRegistry.add\_source}} --- feeds a registry from a
+  \texttt{ToolSource}. Hand the registry to the \texttt{ToolExecutor} and the
+  planner sees a unified tool list regardless of whether each tool comes from
+  a local class or a remote MCP server. A name held twice is refused.
 \item
-  \textbf{\texttt{create\_mcp\_enhanced\_registry}} --- a convenience coroutine in
-  \texttt{fairlib.modules.mcp} that accepts a local registry and a list of
-  \texttt{MCPServerConfig} objects, connects to each server, and returns a ready-to-use
-  \texttt{CompositeToolRegistry}.
-\item
-  \textbf{\texttt{MCPServer}} --- allows a FAIR agent or tool to be \emph{served} as
-  an MCP server so that other MCP clients (including Claude Desktop) can call it.
+  \textbf{\texttt{MCPServer}} --- \emph{serves} the tools of a
+  \texttt{ToolExecutor} as an MCP server so that other MCP clients (including
+  Claude Desktop) can call them. It dispatches every call through that
+  executor, so the executor's security manager screens every call a client
+  makes:
+  \texttt{MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace()))).run()}.
+  The executor must hold a security manager, since every caller is external;
+  an executor without one is refused with \texttt{ConfigurationError}.
 \end{itemize}
 
-\texttt{MCPSettings} in \texttt{settings.yml} holds a list of server configs to
-connect at startup, making it easy to wire up MCP servers through configuration
-rather than code.
+\subsection{Composing Local and MCP Tools}\label{two-mcp-integration-patterns}
 
-\subsection{Two Integration Patterns}\label{two-mcp-integration-patterns}
-
-\paragraph{Pattern 1: Helper-driven combined registry.}
-The simplest path uses \texttt{create\_mcp\_enhanced\_registry}:
+Register your local tools and add an \texttt{MCPToolSource} to the same
+registry. Each run connects to the servers and raises \texttt{MCPError} when one
+cannot be reached, and closes every connection at its end, which also ends a
+stdio server's child process. Hold the source with \texttt{async with} to keep
+the connections across runs:
 
 \begin{lstlisting}
 from fairlib import (
-    ToolRegistry, SafeCalculatorTool, MCPServerConfig,
-    create_mcp_enhanced_registry, ReActPlanner, ReplyFormat
+    MCPServerConfig, MCPToolSource,
+    ReActPlanner, SimpleCalculatorTool, ToolExecutor, ToolRegistry
 )
 
-local_registry = ToolRegistry()
-local_registry.register_tool(SafeCalculatorTool())
+registry = ToolRegistry()
+registry.register_tool(SimpleCalculatorTool())
 
-mcp_config = MCPServerConfig(
+# Every MCP tool is named mcp_<server>_<tool>
+registry.add_source(MCPToolSource([MCPServerConfig(
     name="filesystem",
     transport="stdio",
     command="python",
     args=["your_mcp_server.py"]
-)
-
-# Returns a CompositeToolRegistry containing both local and MCP tools
-combined_registry = await create_mcp_enhanced_registry(
-    local_registry=local_registry,
-    server_configs=[mcp_config]
-)
-
-executor = ToolExecutor(combined_registry)
-planner = ReActPlanner(
-    llm, combined_registry, reply_format=ReplyFormat.KEY_VALUE
-)
+)]))
+planner = ReActPlanner(llm, registry)
+executor = ToolExecutor(registry)
+# ... build the agent and run it
 \end{lstlisting}
 
-\paragraph{Pattern 2: Explicit registry composition.}
-For tighter control, build the registries separately and combine them manually:
+A hosted server over Streamable HTTP that requires a bearer token takes the
+same path, with the token read from the environment; a second source in one
+registry takes its own \texttt{tool\_prefix}:
 
 \begin{lstlisting}
-from fairlib import (
-    MCPServerConfig, CompositeToolRegistry, ToolRegistry, MCPToolRegistry
-)
+import os
 
-local_registry = ToolRegistry()
-local_registry.register_tool(SafeCalculatorTool())
-
-mcp_registry = MCPToolRegistry(tool_prefix="brave")
-brave_config = MCPServerConfig(
-    name="brave-search",
-    transport="sse",
-    url="http://localhost:3000/sse"
-)
-await mcp_registry.add_server(brave_config)
-
-combined = CompositeToolRegistry([local_registry, mcp_registry])
-executor = ToolExecutor(combined)
+registry.add_source(MCPToolSource([MCPServerConfig(
+    name="jetcentral",
+    transport="streamable_http",
+    url="https://mcp.example.edu/mcp",
+    auth_token=os.environ["JETCENTRAL_MCP_TOKEN"],
+    timeout=120,
+)], tool_prefix="hosted"))
 \end{lstlisting}
 
-Both patterns result in a registry the planner and executor use identically to a
-plain \texttt{ToolRegistry}. The MCP complexity is entirely encapsulated behind
-the \texttt{AbstractToolRegistry} interface.
+The planner and executor use this registry identically to one with no source.
+The MCP complexity is entirely encapsulated behind the \texttt{ToolSource}
+contract.
 
 \subsection{Why This Matters Architecturally}\label{why-this-matters-architecturally}
 
@@ -514,11 +511,11 @@ local classes, retrieval systems, or external tool servers.
   \textbf{Return useful observations.} A good observation helps the next
   reasoning step succeed.
 \item
-  \textbf{Handle failures as strings, not crashes.} A returned error can become
-  context for repair. A crashed process usually ends the loop.
+  \textbf{Raise \texttt{ToolInvocationError}, never return an error string.}
+  The executor turns it into an observation the planner can repair from.
 \item
-  \textbf{Prefer explicit formats for complex inputs.} JSON is common because it
-  scales cleanly and makes validation easier.
+  \textbf{Put complex inputs in the input schema.} Named, typed fields are what
+  the executor validates.
 \item
   \textbf{Test tools outside the agent first.} If a tool is unreliable by
   itself, it will be worse once a planner starts using it automatically.
@@ -535,7 +532,7 @@ is where risks become concrete.
   arguments, and avoid broad privileges.
 \item
   \textbf{Execution tools run confined, and the confinement has limits.}
-  \texttt{CodeExecutionTool} and \texttt{ShellTool} run in a child confined by
+  \texttt{CodeExecutionTool}, \texttt{RunPythonTool} and \texttt{ShellTool} run in a child confined by
   Landlock and seccomp on Linux; the grants you give them decide what that child
   reaches, and one kernel's confinement is the whole boundary. If execution
   matters in a higher-trust environment, add isolation such as containers or

@@ -1,114 +1,65 @@
+# tests/modules/agent/test_cost_budget_gate.py
 """Regression locks for cost-budget gate and factory wiring."""
 
 from __future__ import annotations
 
-from typing import Any, AsyncIterator, List, Optional
+from typing import Optional
 
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import BudgetExceededError
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
 from fairlib.core.message import Message, Usage
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import ModelDescription
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.fake_adapter import FakeAdapter
 
 
-class _GatingLLM(AbstractChatModel):
-    """Stub adapter that reserves via ModelInvocation like production MAL adapters."""
+class _GatingAdapter(FakeAdapter):
+    """Reaches its transport only past ChatModel's budget gate, like a shipped adapter."""
 
     def __init__(self) -> None:
-        self.transport_entered = False
+        super().__init__(
+            Message.assistant("ok", usage=Usage(prompt_tokens=1, completion_tokens=1)),
+            description=ModelDescription("test", "gate-stub", "test", {}),
+        )
 
     def estimate_token_count(self, text: str) -> int:
         return max(1, len(text) // 4)
 
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="test",
-            model_name="gate-stub",
-            provider="test",
-            adapter_kwargs={},
-        )
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        with self._invocation(messages) as call:
-            self.transport_entered = True
-            return call.completed(
-                Message(
-                    role="assistant",
-                    content="ok",
-                    usage=Usage(prompt_tokens=1, completion_tokens=1),
-                )
-            )
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        with self._invocation(messages) as call:
-            self.transport_entered = True
-            return call.completed(
-                Message(
-                    role="assistant",
-                    content="ok",
-                    usage=Usage(prompt_tokens=1, completion_tokens=1),
-                )
-            )
-
-    def stream(self, messages: List[Message], **kwargs: Any):
-        yield Message(role="assistant", content="ok")
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield Message(role="assistant", content="ok")
-
 
 def _build_agent(
     *,
-    llm: Optional[AbstractChatModel] = None,
     budget: Optional[CostBudget] = None,
-    security: Optional[BasicSecurityManager] = None,
-) -> tuple[SimpleAgent, AbstractChatModel, BasicSecurityManager]:
-    model = llm or _GatingLLM()
-    mgr = security or BasicSecurityManager()
+    security: Optional[SecurityManager] = None,
+) -> tuple[SimpleAgent, _GatingAdapter, SecurityManager]:
+    adapter = _GatingAdapter()
+    model = ChatModel(adapter)
+    mgr = security or SecurityManager(LocalWorkspace())
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=model,
         planner=ReActPlanner(model, registry),
         tool_executor=ToolExecutor(registry, mgr),
-        memory=WorkingMemory(),
         budget=budget,
     )
-    return agent, model, mgr
+    return agent, adapter, mgr
 
 
 def test_cost_budget_does_not_invent_external_ceiling():
     """Attaching a spend CostBudget must not invent an EXTERNAL call ceiling."""
     budget = CostBudget(
         session_usd_ceiling=1.0,
-        rates=CostRates(usd_per_prompt_token=0.01),
+        pricing=CostRates(usd_per_prompt_token=0.01),
     )
-    security = BasicSecurityManager()  # ceiling 0 == unlimited
+    security = SecurityManager(LocalWorkspace())  # ceiling 0 == unlimited
     _agent, _llm, mgr = _build_agent(budget=budget, security=security)
     assert mgr.get_external_tool_ceiling() == 0
     assert mgr.get_external_tool_count() == 0
@@ -116,31 +67,31 @@ def test_cost_budget_does_not_invent_external_ceiling():
 
 @pytest.mark.asyncio
 async def test_simple_agent_bound_ainvoke_refuses_before_transport():
-    """SimpleAgent.bind_cost_budget gates on exact transported messages."""
+    """A budget in force gates a bare call on the exact transported messages."""
     budget = CostBudget(
         session_usd_ceiling=0.05,
-        rates=CostRates(usd_per_prompt_token=0.001),
+        pricing=CostRates(usd_per_prompt_token=0.001),
         estimated_completion_tokens=0,
     )
-    agent, llm, _mgr = _build_agent(budget=budget)
-    assert llm.cost_budget is budget
+    adapter = _GatingAdapter()
+    llm = ChatModel(adapter)
 
-    history_only = [Message(role="user", content="hi")]
+    history_only = [Message.user("hi")]
     prepared = [
-        Message(role="system", content="x" * 20_000),
-        Message(role="user", content="hi"),
+        Message.system("x" * 20_000),
+        Message.user("hi"),
     ]
-    assert budget.estimate_call_usd(llm, history_only) < 0.05
-    assert budget.estimate_call_usd(llm, prepared) > 0.05
+    assert await budget.estimate_call_usd(llm, history_only) < 0.05
+    assert await budget.estimate_call_usd(llm, prepared) > 0.05
 
-    await llm.ainvoke(history_only)
-    assert llm.transport_entered is True
-    llm.transport_entered = False
+    with cost_budget_scope(budget):
+        await llm.ainvoke(history_only)
+        assert len(adapter.requests) == 1
+        adapter.requests.clear()
 
-    with pytest.raises(BudgetExceededError):
-        await llm.ainvoke(prepared)
-    assert llm.transport_entered is False
-    assert agent.budget is budget
+        with pytest.raises(BudgetExceededError):
+            await llm.ainvoke(prepared)
+    assert adapter.requests == []
 
 
 @pytest.mark.asyncio
@@ -148,15 +99,14 @@ async def test_simple_agent_arun_refuses_before_transport():
     """SimpleAgent.arun surfaces BudgetExceededError before provider I/O."""
     budget = CostBudget(
         session_usd_ceiling=0.05,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
     )
-    agent, llm, _mgr = _build_agent(budget=budget)
-    assert llm.cost_budget is budget
+    agent, adapter, _mgr = _build_agent(budget=budget)
 
     with pytest.raises(BudgetExceededError):
         await agent.arun("hi")
-    assert llm.transport_entered is False
+    assert adapter.requests == []
 
 
 @pytest.mark.asyncio
@@ -174,14 +124,14 @@ async def test_simple_agent_caller_budget_bus_receives_exceeded_event():
     caller_bus.subscribe(BudgetExceededEvent, seen.append)
     budget = CostBudget(
         session_usd_ceiling=0.05,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
         events=caller_bus,
     )
-    agent, llm, _mgr = _build_agent(budget=budget)
+    agent, adapter, _mgr = _build_agent(budget=budget)
     with pytest.raises(BudgetExceededError):
         await agent.arun("hi")
-    assert llm.transport_entered is False
+    assert adapter.requests == []
     assert len(seen) >= 1
 
 
@@ -196,47 +146,60 @@ async def test_simple_agent_caller_budget_on_agent_bus_emits_event():
     bus.subscribe(BudgetExceededEvent, seen.append)
     budget = CostBudget(
         session_usd_ceiling=0.05,
-        rates=CostRates(usd_per_prompt_token=1.0),
+        pricing=CostRates(usd_per_prompt_token=1.0),
         estimated_completion_tokens=0,
         events=bus,
     )
-    model = _GatingLLM()
-    mgr = BasicSecurityManager()
+    adapter = _GatingAdapter()
+    model = ChatModel(adapter)
+    mgr = SecurityManager(LocalWorkspace())
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=model,
         planner=ReActPlanner(model, registry),
         tool_executor=ToolExecutor(registry, mgr),
-        memory=WorkingMemory(),
         budget=budget,
         events=bus,
     )
     with pytest.raises(BudgetExceededError):
         await agent.arun("hi")
-    assert model.transport_entered is False
+    assert adapter.requests == []
     assert len(seen) >= 1
 
 
-def test_factory_second_agent_reuses_or_skips_budget_on_shared_llm():
-    """Two AgentFactory builds on one AbstractChatModel must not crash on bind.
-
-    Default limits.budget is all-zero (unlimited). Building a second agent on
-    the same model must either bind no budget, or reuse the same CostBudget
-    instance - not construct a fresh one that bind_cost_budget refuses.
-    """
+def test_factory_builds_under_unlimited_settings_hold_no_budget():
+    """Default limits.budget is all-zero (unlimited), so no build holds a budget."""
     from fairlib.core.agent_config import parse_agent_document
     from fairlib.modules.agent.factory import AgentFactory
 
-    llm = _GatingLLM()
+    llm = ChatModel(_GatingAdapter())
     factory = AgentFactory(llm)
     doc = parse_agent_document({"prompts": {}, "agent": {"tools": [], "max_steps": 2}})
     agent1 = factory.from_document(doc)
     agent2 = factory.from_document(doc)
     assert agent1.llm is agent2.llm is llm
-    # Default limits.budget is all-zero: bind nothing rather than a fresh budget.
     assert agent1.budget is None
     assert agent2.budget is None
-    assert llm.cost_budget is None
+
+
+def test_two_builds_of_one_factory_share_one_settings_budget(monkeypatch):
+    """A session ceiling from settings holds across a factory's builds."""
+    from fairlib.core.agent_config import parse_agent_document
+    from fairlib.core.config import settings
+    from fairlib.modules.agent.factory import AgentFactory
+
+    monkeypatch.setattr(settings.limits.budget, "session_usd_ceiling", 1.0)
+    monkeypatch.setattr(settings.limits.budget, "usd_per_prompt_token", 0.001)
+    factory = AgentFactory(ChatModel(_GatingAdapter()))
+    doc = parse_agent_document({"prompts": {}, "agent": {"tools": [], "max_steps": 2}})
+    first = factory.from_document(doc)
+    second = factory.from_document(doc)
+    assert first.budget is not None
+    assert second.budget is first.budget
+    assert (
+        AgentFactory(ChatModel(_GatingAdapter())).from_document(doc).budget
+        is not first.budget
+    )
 
 
 def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch):
@@ -247,7 +210,7 @@ def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch)
 
     monkeypatch.setattr(settings.limits.budget, "session_usd_ceiling", 1.0)
     monkeypatch.setattr(settings.limits.budget, "usd_per_prompt_token", 0.001)
-    llm = _GatingLLM()
+    llm = ChatModel(_GatingAdapter())
     factory = AgentFactory(llm)
     doc = parse_agent_document(
         {
@@ -263,11 +226,14 @@ def test_factory_multi_agent_with_session_ceiling_shares_one_budget(monkeypatch)
     )
     manager = factory.from_document(doc)
     assert manager.budget is not None
+    assert manager.planner.tool_registry is not None
     helper = manager.planner.tool_registry.get_all_tools()["helper"]
+    assert isinstance(helper, WorkerAgentTool)
+    assert isinstance(helper.worker, SimpleAgent)
     assert helper.worker.budget is manager.budget
 
 
-def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_bound_or_attached():
+def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_attached():
     from fairlib.core.errors import ConfigurationError
 
     class _DuckBudget:
@@ -277,16 +243,14 @@ def test_a_budget_that_is_not_a_cost_budget_is_refused_before_it_is_bound_or_att
         def attach(self, events) -> None:
             self.attached.append(events)
 
-    llm = _GatingLLM()
+    llm = ChatModel(_GatingAdapter())
     registry = ToolRegistry()
     duck = _DuckBudget()
     with pytest.raises(ConfigurationError, match="CostBudget"):
         SimpleAgent(
             llm,
             ReActPlanner(llm, registry),
-            ToolExecutor(registry),
-            WorkingMemory(),
-            budget=duck,  # type: ignore[arg-type]
+            tool_executor=ToolExecutor(registry),
+            budget=duck,  # pyright: ignore[reportArgumentType]
         )
     assert duck.attached == []
-    assert llm.cost_budget is None

@@ -1,17 +1,21 @@
+# fairlib/evaluation/__main__.py
 """Command line for the evaluation grid and the load instrument: python -m fairlib.evaluation.
 
-run executes grid cells (route x planner x condition over the task set) and
-writes their evidence; report writes SUMMARY.md (and DIFF.md against an
-earlier run). load run measures one route under concurrent calls, one cell
-(a level and an entry) at a time, and with a baseline compares each gated
-cell to it; load merge folds repetitions into a report and a baseline; load
-compare checks a run's cells against a baseline again. The load commands
-exit 0 when every invariant holds and every gated timing is inside the
-margin, 1 when a timing is outside it, 3 when an invariant breaks, and 2
-for refused input (an input file that cannot be read or is not UTF-8, a
-fingerprint that differs from the baseline's, a comparison against a
-baseline that measures no cell of a gated level, or a declared
-concurrency floor that is neither a positive int nor None included).
+run executes grid cells (route x planner over the task set, under one
+condition's settings overlay) and writes each cell's evidence under
+OUT/<condition>/<route>.<planner>/rep<k>; report writes SUMMARY.md (and
+DIFF.md against an earlier run). load run measures one route under
+concurrent calls, one cell (a level and an entry) at a time, and with a
+baseline compares each gated cell to it; load merge folds repetitions into a
+report and a baseline; load compare checks a run's cells against a baseline
+again. The load commands exit 0 when every invariant holds and every gated
+timing is inside the margin, 1 when a timing is outside it, 3 when an
+invariant breaks, and 2 for refused input (an input file that cannot be read
+or is not UTF-8, a fingerprint that differs from the baseline's, a
+comparison against a baseline that measures no cell of a gated level, or a
+declared concurrency floor that is neither a positive int nor None
+included).
+
 Progress goes to the log on stderr; results go to files.
 """
 
@@ -30,10 +34,15 @@ from fairlib.core.limits import exception_text, exception_type_name
 from fairlib.core.log import get_logger
 from fairlib.evaluation import _load_files as files
 from fairlib.evaluation import load
-from fairlib.evaluation.composition import PLANNERS, GridComposition, load_routes
-from fairlib.evaluation.conditions import CONDITIONS, condition_by_name
+from fairlib.evaluation.composition import (
+    PLANNERS,
+    GridRoutes,
+    grid_builder,
+    load_routes,
+)
+from fairlib.evaluation.conditions import CONDITIONS, applied, condition_by_name
 from fairlib.evaluation.report import write_report
-from fairlib.evaluation.runner import run_cell
+from fairlib.evaluation.runner import arun_cell, cell_directory
 from fairlib.evaluation.tasks import select_tasks
 
 logger = get_logger("fairlib.evaluation")
@@ -81,7 +90,7 @@ def _parser() -> argparse.ArgumentParser:
         "--task-timeout",
         type=float,
         default=0.0,
-        help="seconds one task run may take before it is a timed-out miss (0 = none)",
+        help="seconds a task's build, run and check may each take (0 = none)",
     )
     run.add_argument(
         "--dry-run",
@@ -231,7 +240,7 @@ async def _load_run(args: argparse.Namespace) -> int:
     marks = _pairs(args.fingerprint)
     gated = _levels(args.gated_levels, "--gated-levels")
     baseline = files.read_baseline(args.baseline) if args.baseline else None
-    model = GridComposition(load_routes(args.routes_file)).route(args.route)
+    model = GridRoutes(load_routes(args.routes_file)).route(args.route)
     reports: List[load.LoadReport] = []
     for level, entry in cells:
         for _ in range(args.reps):
@@ -309,13 +318,13 @@ def _load_command(args: argparse.Namespace) -> int:
 
 async def _run(args: argparse.Namespace) -> int:
     condition = condition_by_name(args.condition)
-    composition = GridComposition(load_routes(args.routes_file))
-    routes = _names(args.routes) or list(composition.route_names)
-    unknown = sorted(set(routes) - set(composition.route_names))
+    grid = GridRoutes(load_routes(args.routes_file))
+    routes = _names(args.routes) or list(grid.route_names)
+    unknown = sorted(set(routes) - set(grid.route_names))
     if unknown:
         raise ConfigurationError(
             f"Unknown route(s) {', '.join(unknown)}; the routes are "
-            f"{', '.join(composition.route_names)}."
+            f"{', '.join(grid.route_names)}."
         )
     planners = _names(args.planners) or list(PLANNERS)
     unknown = sorted(set(planners) - set(PLANNERS))
@@ -327,6 +336,12 @@ async def _run(args: argparse.Namespace) -> int:
     if args.repeat < 1:
         raise ConfigurationError("--repeat must be at least 1.")
     tasks = select_tasks(_names(args.tasks))
+    # Every cell's label is checked before the plan file is written.
+    for route in routes:
+        for planner_name in planners:
+            cell_directory(
+                args.out, f"{route}.{planner_name}", condition=condition.name
+            )
     args.out.mkdir(parents=True, exist_ok=True)
     plan = {
         "condition": condition.name,
@@ -349,29 +364,34 @@ async def _run(args: argparse.Namespace) -> int:
         )
         return 0
     for route in routes:
-        llm = composition.route(route)
+        llm = grid.route(route)
+        # The route's capability record; a route that does not declare it
+        # runs every planner on the text path.
+        logger.info(
+            "route %s %s response_schema",
+            route,
+            "declares"
+            if "response_schema" in llm.get_model_capabilities().generation_options
+            else "does not declare",
+        )
         for planner_name in planners:
+            builder = grid_builder(llm, planner_name)
             for repetition in range(1, args.repeat + 1):
-                cell = await run_cell(
-                    composition,
-                    llm,
-                    route=route,
-                    planner_name=planner_name,
-                    condition=condition,
-                    tasks=tasks,
-                    out_dir=args.out,
-                    repetition=repetition,
-                    task_delay_seconds=args.task_delay,
-                    task_timeout_seconds=args.task_timeout,
-                )
+                # The condition's overlay is entered before the cell's
+                # evidence is touched, so a refused overlay leaves it as it was.
+                with applied(condition):
+                    cell = await arun_cell(
+                        builder,
+                        tasks,
+                        out_dir=args.out,
+                        label=f"{route}.{planner_name}",
+                        condition=condition.name,
+                        repetition=repetition,
+                        task_delay_seconds=args.task_delay,
+                        task_timeout_seconds=args.task_timeout,
+                    )
                 logger.info(
-                    "cell %s/%s/%s rep%d: %d/%d",
-                    condition.name,
-                    route,
-                    planner_name,
-                    repetition,
-                    cell.successes,
-                    len(cell.tasks),
+                    "cell %s: %d/%d", cell.directory, cell.successes, len(cell.tasks)
                 )
     return 0
 

@@ -1,26 +1,25 @@
+# tests/core/test_stream_billed_failure.py
 """A stream that fails after its first chunk with a billed reply is charged once."""
 
 import asyncio
-from typing import Any, AsyncIterator, Iterator, List, Optional
+from typing import List, Optional
 
 import pytest
 
-from fairlib.core.budget import CostBudget, CostRates
+from fairlib.core.budget import CostBudget, CostRates, cost_budget_scope
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    ModelInvocationEvent,
     ModelStreamEndEvent,
     StreamFinishReason,
     StreamSource,
 )
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
 from fairlib.core.message import Message, Usage
+from fairlib.core.model_events import TextDelta
 from fairlib.core.streaming import consume_model_stream
+from tests.fake_adapter import FakeAdapter
 
 # 1000 prompt tokens at 0.001 and 50 completion tokens at 0.002 cost 1.1 USD.
 _BILLED = Usage(prompt_tokens=1000, completion_tokens=50)
@@ -33,76 +32,49 @@ class _CountingBudget(CostBudget):
     def __init__(self) -> None:
         super().__init__(
             session_usd_ceiling=100.0,
-            rates=CostRates(usd_per_prompt_token=0.001, usd_per_completion_token=0.002),
+            pricing=CostRates(
+                usd_per_prompt_token=0.001, usd_per_completion_token=0.002
+            ),
+            # A reservation of 0.1 USD, so the reserve floor is a charge of its own.
+            estimated_completion_tokens=50,
         )
         self.consumed = 0
 
-    def consume_reservation(self, reserved_usd: float, usage: Optional[Usage]) -> None:
+    async def consume_reservation(
+        self, reserved_usd: float, usage: Optional[Usage]
+    ) -> None:
         self.consumed += 1
-        super().consume_reservation(reserved_usd, usage)
+        await super().consume_reservation(reserved_usd, usage)
 
-    def settle_usage(self, usage: Optional[Usage], *, floor_usd: float = 0.0) -> None:
+    async def settle_usage(
+        self, usage: Optional[Usage], *, floor_usd: float = 0.0
+    ) -> None:
         self.consumed += 1
-        super().settle_usage(usage, floor_usd=floor_usd)
-
-
-class _FailsMidStream(AbstractChatModel):
-    """Streams one text chunk, then raises the configured failure."""
-
-    def __init__(self, failure: DegradedResponse) -> None:
-        self.failure = failure
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return Message(role="assistant", content="unused")
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return self.invoke(messages)
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield Message(role="assistant", content="partial")
-        raise self.failure
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=True,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="fake", model_name="fake", provider="fake", adapter_kwargs={}
-        )
+        await super().settle_usage(usage, floor_usd=floor_usd)
 
 
 def _run(failure: DegradedResponse):
-    llm = _FailsMidStream(failure)
+    # Streams one text chunk, then raises the configured failure.
+    llm = ChatModel(FakeAdapter((TextDelta("partial"), failure)))
     budget = _CountingBudget()
-    llm.bind_cost_budget(budget)
-    bus = AgentEventBus()
-    ends: List[ModelStreamEndEvent] = []
-    bus.subscribe(ModelStreamEndEvent, ends.append)
-    with pytest.raises(DegradedResponse) as caught:
-        asyncio.run(
-            consume_model_stream(
-                llm,
-                [Message(role="user", content="hi")],
-                events=bus,
-                source=StreamSource.PLANNER,
+    with cost_budget_scope(budget):
+        bus = AgentEventBus()
+        ends: List[ModelStreamEndEvent] = []
+        records: List[ModelInvocationEvent] = []
+        bus.subscribe(ModelStreamEndEvent, ends.append)
+        bus.subscribe(ModelInvocationEvent, records.append)
+        llm.bind_event_bus(bus)
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(
+                consume_model_stream(
+                    llm,
+                    [Message.user("hi")],
+                    events=bus,
+                    source=StreamSource.PLANNER,
+                )
             )
-        )
-    assert caught.value is failure
-    return budget, ends
+        assert caught.value is failure
+        return budget, ends, records
 
 
 def test_a_billed_failure_after_the_first_chunk_is_charged_once():
@@ -112,23 +84,23 @@ def test_a_billed_failure_after_the_first_chunk_is_charged_once():
         provider="fake",
         usage=_BILLED,
     )
-    budget, ends = _run(failure)
+    budget, ends, records = _run(failure)
     assert budget.consumed == 1
     assert budget.session_spent_usd == pytest.approx(_BILLED_USD)
     assert budget.reserved_usd == 0.0
-    assert [(e.finish_reason, e.usage) for e in ends] == [
+    assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
         (StreamFinishReason.DEGRADED, _BILLED)
     ]
 
 
-def test_an_unbilled_failure_after_the_first_chunk_releases_uncharged():
+def test_a_failure_stating_no_usage_after_the_first_chunk_is_charged_its_hold():
     failure = DegradedResponse.for_kind(
         DegradedResponse.Kind.MALFORMED_RESPONSE, "the stream broke", provider="fake"
     )
-    budget, ends = _run(failure)
-    assert budget.consumed == 0
-    assert budget.session_spent_usd == 0.0
+    budget, ends, records = _run(failure)
+    assert budget.consumed == 1
+    assert budget.session_spent_usd == pytest.approx(0.1)
     assert budget.reserved_usd == 0.0
-    assert [(e.finish_reason, e.usage) for e in ends] == [
-        (StreamFinishReason.DEGRADED, None)
+    assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
+        (StreamFinishReason.DEGRADED, Usage())
     ]

@@ -1,6 +1,7 @@
+# tests/modules/action/tools/test_shipped_tools_conform.py
 """Every tool fairlib ships passes the tool conformance suite.
 
-One ToolConformanceCase per shipped tool, with fakes for every collaborator
+One ToolCase per shipped tool, with fakes for every collaborator
 behind a core interface (chat model, retriever, security manager, worker
 agent, MCP client) so no network, model, or GPU is needed. A guard test
 fails when a new AbstractTool subclass appears in fairlib without a case
@@ -8,22 +9,40 @@ here.
 """
 
 import asyncio
+import dataclasses
 import inspect
 import json
-import time
 from pathlib import Path
-from typing import Callable, Dict, List
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from unittest.mock import MagicMock
 
 import pytest
 
 import fairlib.core.config as config_mod
-from fairlib.conformance import ToolConformanceCase, check_tool_conformance
-from fairlib.core.base_agent import BaseAgent
+from fairlib.conformance import CheckStatus, ToolCase, check_conformance
+from fairlib.conformance._runner import Delegates, Echo
+from fairlib.conformance._with_partners import Calls
+from fairlib.conformance.partners import MinimalLongTermMemory, MinimalTool
+from fairlib.conformance.workspaces import (
+    _BoundedSuiteTool,
+    _DumpableProbe,
+    _SuiteTool,
+)
 from fairlib.core.capability_bag import CapabilityBag
-from fairlib.core.interfaces.tools import AbstractTool, StringInput
-from fairlib.core.message import Message
-from fairlib.core.types import Document
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import ToolInvocationError
+from fairlib.core.interfaces.agent import AbstractAgent
+from fairlib.core.interfaces.memory import AbstractRetriever
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.managed_workspace import ManagedWorkspace
+from fairlib.core.message import Action, Message
+from fairlib.core.model_events import ModelRequest
+from fairlib.core.sandbox import ToolRouteKind
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_declarations import output_taint_of
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import Document, MediaResult, SideEffect, StringInput, Taint
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
     CalculusInput,
@@ -42,17 +61,17 @@ from fairlib.modules.action.tools.builtin_tools.read_file import (
     ReadFileInput,
     ReadFileTool,
 )
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    CalculatorInput,
-    SafeCalculatorTool,
+from fairlib.modules.action.tools.builtin_tools.replace_file import (
+    ReplaceFileInput,
+    ReplaceFileTool,
 )
 from fairlib.modules.action.tools.builtin_tools.shell_tool import (
     ShellInput,
     ShellTool,
 )
-from fairlib.modules.action.tools.builtin_tools.weather import (
-    WeatherInput,
-    WeatherTool,
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    CalculatorInput,
+    SimpleCalculatorTool,
 )
 from fairlib.modules.action.tools.builtin_tools.write_file import (
     WriteFileInput,
@@ -68,11 +87,22 @@ from fairlib.modules.action.tools.grading_tool import (
     GradeEssayFromRubricTool,
     GradeEssayInput,
 )
+from fairlib.modules.action.tools.memory_tools import (
+    RecallInput,
+    RecallTool,
+    RememberInput,
+    RememberTool,
+)
 from fairlib.modules.action.tools.rag_tool import RAGQueryInput, RAGQueryTool
+from fairlib.modules.action.tools.run_python_tool import RunPythonInput, RunPythonTool
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
 from fairlib.modules.mcp.client.mcp_tool_adapter import MCPToolAdapter
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-from fairlib.modules.security.sandbox_selftest import SelftestTool, _InputSelftestTool
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from fairlib.modules.security.sandbox_selftest import (
+    SelftestTool,
+    _InputSelftestTool,
+)
+from tests.fake_adapter import FakeAdapter
 from tests.modules.conftest import _HOST_SUPPORT
 
 _GRADE_JSON = json.dumps(
@@ -97,63 +127,90 @@ _GRADE_JSON = json.dumps(
 _COLLABORATOR_SECONDS = 0.08
 
 
-class FakeLLM:
-    """A chat model double: one canned reply, no provider, at a model call's cost."""
+class _RemoteAdapter(FakeAdapter):
+    """A fake whose transport declares a host, as a remote provider's does."""
 
-    def __init__(self, reply: str):
-        self.reply = reply
+    def network_egress(self) -> Sequence[Tuple[str, int]]:
+        return (("grader.example.com", 443),)
 
-    def _answer(self, messages: List[Message]) -> str:
-        # A submission marked EXPLODE gets an unparseable reply every time.
-        if any("EXPLODE" in m.content for m in messages):
-            return "this is not the JSON you asked for"
-        return self.reply
 
-    def chat(self, messages: List[Message]) -> str:
-        time.sleep(_COLLABORATOR_SECONDS)
-        return self._answer(messages)
+def _fake_llm(reply: str, *, remote: bool = True) -> ChatModel:
+    """A model over a fake adapter: one canned reply, no provider, at a model call's cost.
 
-    async def ainvoke(self, messages: List[Message], **kwargs) -> Message:
+    remote says whether its transport declares a host; a local model declares none.
+    """
+
+    async def answer(request: ModelRequest) -> str:
         await asyncio.sleep(_COLLABORATOR_SECONDS)
-        return Message(role="assistant", content=self._answer(messages))
+        # A submission marked EXPLODE gets an unparseable reply every time.
+        if any("EXPLODE" in m.text for m in request.messages):
+            return "this is not the JSON you asked for"
+        return reply
+
+    return ChatModel((_RemoteAdapter if remote else FakeAdapter)(answer))
 
 
 # The shell's case sets this ceiling and asks for more on its failing input,
-# which the tool refuses in its isolated child.
+# which the tool refuses before its command runs.
 _SHELL_MAX_TIMEOUT = 5
 
+# The model of the suite's runs_with_partners run, which a bag must grant.
+_RUN_MODEL = "scripted"
 
-def _shell_manager(root: Path) -> BasicSecurityManager:
+
+def _shell_manager(root: Path) -> SecurityManager:
     """A manager that reaches the isolated level and grants the shell its root."""
-    bag = CapabilityBag.from_grants(tools=["shell.exec"], path_prefixes=[str(root)])
-    return BasicSecurityManager().with_capability_bag(bag)
+    bag = CapabilityBag.from_grants(
+        tools=["shell.exec"], path_prefixes=[str(root)], models=[_RUN_MODEL]
+    )
+    return SecurityManager(LocalWorkspace()).with_capability_bag(bag)
 
 
-class FakeRetriever:
+class FakeRetriever(AbstractRetriever):
     """A retriever double returning one fixed document, at a real retriever's cost."""
 
-    def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
-        time.sleep(_COLLABORATOR_SECONDS)
+    async def aretrieve(
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+    ) -> List[Document]:
+        await asyncio.sleep(_COLLABORATOR_SECONDS)
         if query == "explode":
             raise ConnectionError("vector store unreachable")
         return [
             Document(
-                "The frost limit for pier work is 2 degrees C.", {"source": "manual"}
+                f"The frost limit for pier work is 2 degrees C ({query}).",
+                {"source": "manual"},
             )
         ]
 
-    async def aretrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
-        return await asyncio.to_thread(self.retrieve, query, top_k)
+
+class FakeMemory(MinimalLongTermMemory):
+    """Recalls one fact naming the query, and fails a recall of explode as a store would."""
+
+    async def recall(self, query: str, top_k: int = 5) -> Sequence[Message]:
+        if query == "explode":
+            raise ConnectionError("memory unreachable")
+        return [Message.user(f"The build server is ci-7 ({query}).")]
 
 
-class EchoWorker(BaseAgent):
+class EchoWorker(AbstractAgent):
     """A worker agent double that answers with its input."""
 
-    async def arun(self, user_input) -> str:
-        text = user_input.content if isinstance(user_input, Message) else user_input
+    async def arun(self, user_input, *, resume: bool = False) -> str:
+        text = user_input.text if isinstance(user_input, Message) else user_input
+        assert isinstance(text, str)
         if "explode" in text:
-            return 42  # type: ignore[return-value]
+            return 42  # pyright: ignore[reportReturnType]
         return f"worker says: {text}"
+
+
+async def _gives_back(text: str) -> str:
+    if not text:
+        raise ToolInvocationError("There is no text.", tool_name="conformance_calls")
+    return text
 
 
 def _mcp_adapter() -> MCPToolAdapter:
@@ -162,7 +219,7 @@ def _mcp_adapter() -> MCPToolAdapter:
     async def call_tool(name, arguments):
         if arguments.get("query") == "explode":
             raise ConnectionError("server gone")
-        return "mcp says hello to the conformance suite"
+        return MediaResult(result="mcp says hello to the conformance suite")
 
     client.call_tool = call_tool
     definition = {
@@ -187,201 +244,385 @@ def _restore_file(root):
 def _file_root(tmp_path):
     root = tmp_path / "root"
     root.mkdir(exist_ok=True)
+    (root / "sub").mkdir(exist_ok=True)
     _restore_file(root)
     return root
 
 
-def _rag_case(tmp) -> ToolConformanceCase:
+def _code_root(tmp_path):
+    """A case folder holding a submission, its tests and a script that prints."""
+    root = tmp_path / "code"
+    root.mkdir(exist_ok=True)
+    (root / "solution.py").write_text("def add(a, b):\n    return a + b\n")
+    (root / "test_solution.py").write_text(
+        "from solution import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
+    )
+    (root / "main.py").write_text(
+        "from solution import add\n\nprint('conformance suite output', add(1, 2))\n"
+    )
+    return root
+
+
+def _grading_root(tmp):
+    """A case folder holding a rubric, both submissions and their reviews."""
+    root = tmp / "grading"
+    root.mkdir(exist_ok=True)
+    for name, text in {
+        "rubric.md": "clarity 5",
+        "essay.txt": "An essay.",
+        "explode.txt": "EXPLODE",
+        "content.md": "fine",
+        "style.md": "fine",
+        "facts.md": "none",
+        "solution.py": "print(1)",
+        "tests.txt": "all passed",
+        "static.md": "clean",
+        "logic.md": "sound",
+    }.items():
+        (root / name).write_text(text)
+    return root
+
+
+def _rag_case(tmp) -> ToolCase:
     # The tool numbers sources per run; the suite starts a run before every
-    # behavioral call, so identical queries render identically.
-    tool = RAGQueryTool(FakeRetriever(), top_k=1)
-    return ToolConformanceCase(
-        tool,
-        RAGQueryInput(query="frost limit for pier work"),
-        "frost limit",
+    # call, so identical queries render identically.
+    return ToolCase(
+        make=lambda: RAGQueryTool(FakeRetriever(), top_k=1),
+        example_input=RAGQueryInput(query="frost limit for pier work"),
+        expected_fragment="frost limit",
         failing_input=RAGQueryInput(query="explode"),
+        parallel_inputs=tuple(RAGQueryInput(query=text) for text in ("a", "b", "c")),
+    )
+
+
+def _grade_essay_case(tmp: Path, *, remote: bool) -> ToolCase:
+    return ToolCase(
+        make=lambda: GradeEssayFromRubricTool(
+            _fake_llm(_GRADE_JSON, remote=remote), _grading_root(tmp)
+        ),
+        example_input=GradeEssayInput(
+            rubric_file="rubric.md",
+            essay_file="essay.txt",
+            content_feedback_file="content.md",
+            style_feedback_file="style.md",
+            fact_check_results_file="facts.md",
+        ),
+        expected_fragment="final_score",
+        failing_input=GradeEssayInput(
+            rubric_file="rubric.md",
+            essay_file="explode.txt",
+            content_feedback_file="content.md",
+            style_feedback_file="style.md",
+            fact_check_results_file="facts.md",
+        ),
+    )
+
+
+def _grade_code_case(tmp: Path, *, remote: bool) -> ToolCase:
+    return ToolCase(
+        make=lambda: GradeCodeFromRubricTool(
+            _fake_llm(_GRADE_JSON, remote=remote), _grading_root(tmp)
+        ),
+        example_input=GradeCodeInput(
+            rubric_file="rubric.md",
+            code_file="solution.py",
+            test_results_file="tests.txt",
+            static_analysis_file="static.md",
+            logic_review_file="logic.md",
+        ),
+        expected_fragment="final_score",
+        failing_input=GradeCodeInput(
+            rubric_file="rubric.md",
+            code_file="solution.py",
+            test_results_file="tests.txt",
+            static_analysis_file="static.md",
+            logic_review_file="not_written_yet.md",
+        ),
     )
 
 
 CASES: Dict[str, Callable] = {
-    "read_file": lambda tmp: ToolConformanceCase(
-        ReadFileTool(_file_root(tmp)),
-        ReadFileInput(path="a.txt"),
-        "hello world",
+    "read_file": lambda tmp: ToolCase(
+        make=lambda: ReadFileTool(_file_root(tmp)),
+        example_input=ReadFileInput(path="a.txt"),
+        expected_fragment="hello world",
         failing_input=ReadFileInput(path="missing.txt"),
         watched_root=tmp / "root",
+        parallel_inputs=tuple(
+            ReadFileInput(path="a.txt", start_line=line, limit=1) for line in (1, 2, 3)
+        ),
     ),
-    "grep": lambda tmp: ToolConformanceCase(
-        GrepTool(_file_root(tmp)),
-        GrepInput(pattern="hello", path="."),
-        "a.txt",
+    "grep": lambda tmp: ToolCase(
+        make=lambda: GrepTool(_file_root(tmp)),
+        example_input=GrepInput(pattern="hello", path="."),
+        expected_fragment="a.txt",
         failing_input=GrepInput(pattern="hello", path="../.."),
         watched_root=tmp / "root",
+        parallel_inputs=tuple(
+            GrepInput(pattern=text, path=".") for text in ("hello", "second", "third")
+        ),
     ),
-    "glob": lambda tmp: ToolConformanceCase(
-        GlobTool(_file_root(tmp)),
-        GlobInput(pattern="*.txt"),
-        "a.txt",
+    "glob": lambda tmp: ToolCase(
+        make=lambda: GlobTool(_file_root(tmp)),
+        example_input=GlobInput(pattern="*.txt"),
+        expected_fragment="a.txt",
         failing_input=GlobInput(pattern="**/*.md,**/*.txt"),
         watched_root=tmp / "root",
+        parallel_inputs=(GlobInput(pattern="*.txt"), GlobInput(pattern="*")),
     ),
-    "list_dir": lambda tmp: ToolConformanceCase(
-        ListDirTool(_file_root(tmp)),
-        ListDirInput(path="."),
-        "a.txt",
+    "list_dir": lambda tmp: ToolCase(
+        make=lambda: ListDirTool(_file_root(tmp)),
+        example_input=ListDirInput(path="."),
+        expected_fragment="a.txt",
         failing_input=ListDirInput(path="../.."),
         watched_root=tmp / "root",
+        parallel_inputs=(ListDirInput(path="."), ListDirInput(path="sub")),
     ),
-    "write_file": lambda tmp: ToolConformanceCase(
-        WriteFileTool(_file_root(tmp)),
-        WriteFileInput(path="out.txt", content="x" * 200),
-        "out.txt",
+    "write_file": lambda tmp: ToolCase(
+        make=lambda: WriteFileTool(_file_root(tmp)),
+        example_input=WriteFileInput(path="out.txt", content="x" * 200),
+        expected_fragment="out.txt",
         failing_input=WriteFileInput(path="a.txt", content="would overwrite"),
         reset=lambda: (tmp / "root" / "out.txt").unlink(missing_ok=True),
     ),
-    "edit_file": lambda tmp: ToolConformanceCase(
-        EditFileTool(_file_root(tmp)),
-        EditFileInput(path="a.txt", old_string="second line", new_string="edited line"),
-        "a.txt",
+    "edit_file": lambda tmp: ToolCase(
+        make=lambda: EditFileTool(_file_root(tmp)),
+        example_input=EditFileInput(
+            path="a.txt", old_string="second line", new_string="edited line"
+        ),
+        expected_fragment="a.txt",
         failing_input=EditFileInput(
             path="a.txt", old_string="absent text", new_string="x"
         ),
         reset=lambda: _restore_file(tmp / "root"),
     ),
-    "shell": lambda tmp: ToolConformanceCase(
-        ShellTool(_file_root(tmp)),
-        ShellInput(
+    "replace_file": lambda tmp: ToolCase(
+        make=lambda: ReplaceFileTool(_file_root(tmp)),
+        example_input=ReplaceFileInput(path="a.txt", content="replaced line\n" * 20),
+        expected_fragment="a.txt",
+        failing_input=ReplaceFileInput(path="missing.txt", content="x"),
+        reset=lambda: _restore_file(tmp / "root"),
+    ),
+    "shell": lambda tmp: ToolCase(
+        make=lambda: ShellTool(_file_root(tmp)),
+        example_input=ShellInput(
             command="echo conformance suite output line " * 2,
             timeout=_SHELL_MAX_TIMEOUT,
         ),
-        "conformance suite",
+        expected_fragment="conformance suite",
         failing_input=ShellInput(
             command="echo over the ceiling", timeout=_SHELL_MAX_TIMEOUT + 1
         ),
         security_manager=_shell_manager(_file_root(tmp)),
     ),
-    "safe_calculator": lambda tmp: ToolConformanceCase(
-        SafeCalculatorTool(),
-        CalculatorInput(expression="20 + 3 * (4 - 1)"),
-        "29",
+    "simple_calculator": lambda tmp: ToolCase(
+        make=lambda: SimpleCalculatorTool(),
+        example_input=CalculatorInput(expression="20 + 3 * (4 - 1)"),
+        expected_fragment="29",
         failing_input=CalculatorInput(expression="2 ** 3"),
+        parallel_inputs=tuple(
+            CalculatorInput(expression=text) for text in ("1 + 1", "2 + 2", "3 + 3")
+        ),
     ),
-    "advanced_calculus": lambda tmp: ToolConformanceCase(
-        AdvancedCalculusTool(),
-        CalculusInput(expression="derivative(x**2 + sin(x), x)"),
-        "2*x + cos(x)",
-        failing_input=CalculusInput(expression="limit(x, x, 0)"),
+    "advanced_calculus": lambda tmp: ToolCase(
+        make=lambda: AdvancedCalculusTool(),
+        example_input=CalculusInput(
+            operation="derivative", expression="x**2 + sin(x)", variable="x"
+        ),
+        expected_fragment="2*x + cos(x)",
+        failing_input=CalculusInput(
+            operation="derivative", expression="limit(x, x, 0)", variable="x"
+        ),
+        parallel_inputs=tuple(
+            CalculusInput(operation="derivative", expression=text, variable="x")
+            for text in ("x**2", "x**3", "x**4")
+        ),
     ),
-    "sandbox_selftest": lambda tmp: ToolConformanceCase(
-        SelftestTool(),
-        StringInput(input="echo:conformance suite output"),
-        "conformance suite output",
+    "sandbox_selftest": lambda tmp: ToolCase(
+        make=lambda: SelftestTool(),
+        example_input=StringInput(input="echo:conformance suite output"),
+        expected_fragment="conformance suite output",
         failing_input=StringInput(input="raise_tool:asked to fail"),
+        parallel_inputs=tuple(StringInput(input=f"echo:{t}") for t in ("a", "b", "c")),
     ),
-    "input_selftest": lambda tmp: ToolConformanceCase(
-        _InputSelftestTool(),
-        _InputSelftestTool().input_schema(f="conformance suite output"),
-        "conformance suite output",
+    "input_selftest": lambda tmp: ToolCase(
+        make=lambda: _InputSelftestTool(),
+        example_input=_InputSelftestTool().input_schema(f="conformance suite output"),
+        expected_fragment="conformance suite output",
         failing_input=_InputSelftestTool().input_schema(f="selftest:fail"),
-    ),
-    "weather": lambda tmp: ToolConformanceCase(
-        WeatherTool(), WeatherInput(query="What is the weather in Denver?"), "Denver"
-    ),
-    "code_execution": lambda tmp: ToolConformanceCase(
-        CodeExecutionTool(),
-        CodeExecutionInput(
-            student_code="def add(a, b):\n    return a + b\n",
-            test_code="from student_code import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n",
-        ),
-        "passed",
-        security_manager=BasicSecurityManager(),
-    ),
-    "grade_essay": lambda tmp: ToolConformanceCase(
-        GradeEssayFromRubricTool(FakeLLM(_GRADE_JSON)),
-        GradeEssayInput(
-            rubric="clarity 5",
-            content_feedback="fine",
-            style_feedback="fine",
-            fact_check_results="none",
-            essay="An essay.",
-        ),
-        "final_score",
-        failing_input=GradeEssayInput(
-            rubric="clarity 5",
-            content_feedback="fine",
-            style_feedback="fine",
-            fact_check_results="none",
-            essay="EXPLODE",
+        parallel_inputs=tuple(
+            _InputSelftestTool().input_schema(f=text) for text in ("a", "b", "c")
         ),
     ),
-    "grade_code": lambda tmp: ToolConformanceCase(
-        GradeCodeFromRubricTool(FakeLLM(_GRADE_JSON)),
-        GradeCodeInput(
-            rubric="clarity 5",
-            test_results="all passed",
-            static_analysis="clean",
-            logic_review="sound",
-            code="print(1)",
-        ),
-        "final_score",
-        failing_input=GradeCodeInput(
-            rubric="clarity 5",
-            test_results="all passed",
-            static_analysis="clean",
-            logic_review="sound",
-            code="EXPLODE",
-        ),
+    "code_execution": lambda tmp: ToolCase(
+        make=lambda: CodeExecutionTool(_code_root(tmp), wall_seconds=60),
+        example_input=CodeExecutionInput(test_file="test_solution.py"),
+        expected_fragment="passed",
+        failing_input=CodeExecutionInput(test_file="test_missing.py"),
+        security_manager=SecurityManager(LocalWorkspace()),
     ),
+    "run_python": lambda tmp: ToolCase(
+        make=lambda: RunPythonTool(_code_root(tmp), wall_seconds=60),
+        example_input=RunPythonInput(file="main.py"),
+        expected_fragment="conformance suite output 3",
+        failing_input=RunPythonInput(file="missing.py"),
+        security_manager=SecurityManager(LocalWorkspace()),
+    ),
+    "grade_essay": lambda tmp: _grade_essay_case(tmp, remote=True),
+    "grade_essay_local": lambda tmp: _grade_essay_case(tmp, remote=False),
+    "grade_code": lambda tmp: _grade_code_case(tmp, remote=True),
+    "grade_code_local": lambda tmp: _grade_code_case(tmp, remote=False),
     "rag_query": _rag_case,
-    "worker_agent": lambda tmp: ToolConformanceCase(
-        WorkerAgentTool(
+    "remember": lambda tmp: ToolCase(
+        make=lambda: RememberTool(MinimalLongTermMemory()),
+        example_input=RememberInput(text="The build server is ci-7."),
+        expected_fragment="Remembered",
+        failing_input=RememberInput(text=""),
+    ),
+    "recall": lambda tmp: ToolCase(
+        make=lambda: RecallTool(FakeMemory()),
+        example_input=RecallInput(query="build server"),
+        expected_fragment="ci-7",
+        failing_input=RecallInput(query="explode"),
+        parallel_inputs=tuple(RecallInput(query=text) for text in ("a", "b", "c")),
+    ),
+    "worker_agent": lambda tmp: ToolCase(
+        make=lambda: WorkerAgentTool(
             EchoWorker(), name="helper", description="Delegate a subtask to a helper."
         ),
-        None,
-        "worker says",
+        expected_fragment="worker says",
     ),
-    "mcp_adapter": lambda tmp: ToolConformanceCase(
-        _mcp_adapter(), None, "mcp says hello"
+    "minimal_tool": lambda tmp: ToolCase(
+        make=MinimalTool,
+        example_input={"input": "conformance suite output " * 3},
+        expected_fragment="conformance suite output",
+        failing_input={"input": ""},
+        parallel_inputs=({"input": "a"}, {"input": "b"}, {"input": "c"}),
+    ),
+    "mcp_adapter": lambda tmp: ToolCase(
+        make=lambda: _mcp_adapter(), expected_fragment="mcp says hello"
+    ),
+    "authorizer_suite_echo": lambda tmp: ToolCase(
+        make=Echo,
+        example_input={"text": "conformance suite output " * 3},
+        expected_fragment="conformance suite output",
+        failing_input={"text": ""},
+        parallel_inputs=({"text": "a"}, {"text": "b"}, {"text": "c"}),
+    ),
+    "authorizer_suite_delegate": lambda tmp: ToolCase(
+        make=lambda: Delegates(Echo()),
+        example_input={"text": "conformance suite output " * 3},
+        expected_fragment="conformance suite output",
+        failing_input={"text": ""},
+        parallel_inputs=({"text": "a"}, {"text": "b"}, {"text": "c"}),
+    ),
+    "workspace_suite_tool": lambda tmp: ToolCase(
+        make=lambda: _SuiteTool(
+            lambda workspace: workspace.exec(["true"]), executables=("true",)
+        ),
+        example_input={"input": ""},
+        expected_fragment="called",
+        failing_input={"input": "any text"},
+        security_manager=SecurityManager(LocalWorkspace()),
+    ),
+    "workspace_suite_bounded_tool": lambda tmp: ToolCase(
+        make=lambda: _BoundedSuiteTool(lambda workspace: workspace.exec(["true"])),
+        example_input={"input": ""},
+        expected_fragment="called",
+        failing_input={"input": "any text"},
+        security_manager=SecurityManager(LocalWorkspace()),
+    ),
+    "workspace_suite_dumpable_probe": lambda tmp: _dumpable_probe_case(tmp),
+    "authorizer_suite_write": lambda tmp: ToolCase(
+        make=lambda: Echo("conformance_write", SideEffect.MUTATING),
+        example_input={"text": "conformance suite output " * 3},
+        expected_fragment="conformance suite output",
+        failing_input={"text": ""},
+    ),
+    "conformance_calls": lambda tmp: ToolCase(
+        make=lambda: Calls(_gives_back),
+        example_input={"text": "conformance suite output " * 3},
+        expected_fragment="conformance suite output",
+        failing_input={"text": ""},
+        parallel_inputs=({"text": "a"}, {"text": "b"}, {"text": "c"}),
     ),
 }
 
 
-def _with_sample_from_schema(
-    case: ToolConformanceCase, text: str, failing_text: str
-) -> ToolConformanceCase:
-    """Fill a dynamically shaped input schema's first required field, under its wire key, with text."""
-    from fairlib.core.tool_input_schema import input_json_schema
+def _dumpable_probe_case(tmp: Path) -> ToolCase:
+    """The workspace suite's probe, in a directory whose release file is already there.
 
-    schema = case.tool.input_schema
-    key = input_json_schema(schema)["required"][0]
-    return ToolConformanceCase(
-        case.tool,
-        schema.model_validate({key: text}),
-        case.expected_fragment,
-        failing_input=schema.model_validate({key: failing_text}),
-        watched_root=case.watched_root,
+    So a call returns as soon as the probe has written its report. A directory
+    that is missing is the failing input: the probe cannot write its report.
+    """
+    room = tmp / "probe-room"
+    room.mkdir(exist_ok=True)
+    (room / "release").touch()
+    bag = CapabilityBag(
+        tools=frozenset({_DumpableProbe.name}),
+        path_prefixes=frozenset({str(tmp)}),
+        models=frozenset({_RUN_MODEL}),
+    )
+    return ToolCase(
+        make=_DumpableProbe,
+        example_input={"input": str(room)},
+        expected_fragment='"flag"',
+        failing_input={"input": str(tmp / "missing")},
+        security_manager=SecurityManager(LocalWorkspace(), capability_bag=bag),
     )
 
 
-# Tools with no input that refuses on the typed channel: the weather tool
-# has no failure path at all, and the code runner grades every
-# run of the tests (a failing, crashing or timed-out run is a CodeTestReport
-# with passed false) while the failures that are not a grade, a dead child
-# or a refused level, pass through as the seam's own typed errors for the
-# executor to classify.
-NO_FAILING_INPUT = {"weather", "code_execution"}
+def _with_sample_from_schema(case: ToolCase, text: str, failing_text: str) -> ToolCase:
+    """Fill a dynamically shaped input schema's first required field, under its wire key, with text."""
+    from fairlib.core.tool_input_schema import input_json_schema
 
-# Tools whose every dispatch runs in an isolated child.
-ISOLATED_CASES = {"shell"}
+    tool = case.make()
+    assert isinstance(tool, AbstractTool)
+    schema = tool.input_schema
+    key = input_json_schema(schema)["required"][0]
+    return dataclasses.replace(
+        case,
+        example_input={key: text},
+        failing_input={key: failing_text},
+    )
 
-# Tools that run in the parent and hand model text to an isolated child
-# through the manager: on a host that cannot confine a child they refuse,
+
+# Tools that run in the parent and hand model text to an isolated run
+# through the call's workspace, and the workspace suite's probe, which runs in
+# an isolated child itself: on a host that cannot confine a child they refuse,
 # typed, and their case has nothing to check.
-ISOLATED_CHILD_CALLERS = {"code_execution"}
+ISOLATED_CHILD_CALLERS = {
+    "code_execution",
+    "run_python",
+    "shell",
+    "workspace_suite_dumpable_probe",
+}
 
 
-@pytest.mark.parametrize("key", sorted(CASES))
-def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
+# What a sample cannot show: its observation is no longer than the truncation
+# marker, so there is nothing to cut with it (the remember tool says only that
+# it kept the fact, the workspace suite's tools only that they were called).
+CANNOT_SHOW = {
+    key: {"observation_backstop"}
+    for key in (
+        "advanced_calculus",
+        "glob",
+        "input_selftest",
+        "mcp_adapter",
+        "remember",
+        "run_python",
+        "simple_calculator",
+        "sandbox_selftest",
+        "worker_agent",
+        "workspace_suite_bounded_tool",
+        "workspace_suite_dumpable_probe",
+        "workspace_suite_tool",
+    )
+}
+
+
+def _prepared_case(key: str, tmp_path: Path, monkeypatch) -> ToolCase:
+    """The case for key, with what its tool needs on this host set up."""
     if key in ISOLATED_CHILD_CALLERS and not _HOST_SUPPORT.verified:
         pytest.skip("the isolated level is not available: " + _HOST_SUPPORT.reason)
     monkeypatch.chdir(tmp_path)
@@ -394,17 +635,30 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
         monkeypatch.setattr(
             config_mod.settings.limits.shell, "max_timeout_seconds", _SHELL_MAX_TIMEOUT
         )
-    report = check_tool_conformance(case)
-    assert report.ok, report.render()
-    skipped = {f.check for f in report.skipped}
-    # A tool that runs in an isolated child is checked only where the host
-    # can confine one; elsewhere its behavioral checks skip with the reason.
-    unconfinable = set() if _HOST_SUPPORT.verified else ISOLATED_CASES
-    assert "returns_output_schema" not in skipped or key in unconfinable, (
-        report.render()
-    )
-    exempt = unconfinable | NO_FAILING_INPUT
-    assert "typed_failure" not in skipped or key in exempt, report.render()
+    return case
+
+
+@pytest.mark.parametrize("key", sorted(CASES))
+def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
+    case = _prepared_case(key, tmp_path, monkeypatch)
+    report = asyncio.run(asyncio.wait_for(check_conformance(case), 600))
+    assert not report.failures, report.render()
+    unobserved = {f.check for f in report.not_observed}
+    assert unobserved == CANNOT_SHOW.get(key, set()), report.render()
+    # A tool whose runs go to a workspace has each one paired with its event;
+    # one in the agent's process runs nothing there.
+    tool = case.make()
+    assert isinstance(tool, AbstractTool)
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    route = ToolExecutor(registry, case.security_manager).route_for(tool.name)
+    row = "each_workspace_run_emits_one_event"
+    finding = next(f for f in report.findings if f.check == row)
+    if route.kind in (ToolRouteKind.EXEC, ToolRouteKind.CHILD):
+        assert finding.status is CheckStatus.PASSED, report.render()
+        assert f"on the {route.kind.value} route" in finding.detail, finding.detail
+    else:
+        assert finding.status is CheckStatus.NOT_APPLICABLE, report.render()
 
 
 def _shipped_tool_classes():
@@ -448,8 +702,139 @@ def _shipped_tool_classes():
 def test_every_shipped_tool_has_a_case(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     covered = {
-        f"{type(case.tool).__module__}.{type(case.tool).__qualname__}"
-        for case in (CASES[key](tmp_path) for key in CASES)
+        f"{type(tool).__module__}.{type(tool).__qualname__}"
+        for tool in (CASES[key](tmp_path).make() for key in CASES)
     }
     missing = sorted(_shipped_tool_classes() - covered)
     assert not missing, f"shipped tools without a conformance case: {missing}"
+
+
+# The taint each shipped tool's class declares for its results. Only a tool
+# whose results hold nothing but the model's own text and what it computed
+# declares CLEAN; one that shows file, command, page, record or another
+# agent's text keeps the default.
+_OUTPUT_TAINT = {
+    "advanced_calculus": Taint.CLEAN,
+    "authorizer_suite_delegate": Taint.UNTRUSTED,
+    "authorizer_suite_echo": Taint.UNTRUSTED,
+    "authorizer_suite_write": Taint.UNTRUSTED,
+    "conformance_calls": Taint.UNTRUSTED,
+    "workspace_suite_bounded_tool": Taint.UNTRUSTED,
+    "workspace_suite_dumpable_probe": Taint.UNTRUSTED,
+    "workspace_suite_tool": Taint.UNTRUSTED,
+    "code_execution": Taint.UNTRUSTED,
+    "edit_file": Taint.UNTRUSTED,
+    "glob": Taint.UNTRUSTED,
+    "grade_code": Taint.UNTRUSTED,
+    "grade_code_local": Taint.UNTRUSTED,
+    "grade_essay": Taint.UNTRUSTED,
+    "grade_essay_local": Taint.UNTRUSTED,
+    "grep": Taint.UNTRUSTED,
+    "input_selftest": Taint.UNTRUSTED,
+    "list_dir": Taint.UNTRUSTED,
+    "mcp_adapter": Taint.UNTRUSTED,
+    "minimal_tool": Taint.UNTRUSTED,
+    "rag_query": Taint.UNTRUSTED,
+    "recall": Taint.UNTRUSTED,
+    "remember": Taint.CLEAN,
+    "read_file": Taint.UNTRUSTED,
+    "replace_file": Taint.CLEAN,
+    "run_python": Taint.UNTRUSTED,
+    "simple_calculator": Taint.CLEAN,
+    "sandbox_selftest": Taint.UNTRUSTED,
+    "shell": Taint.UNTRUSTED,
+    "worker_agent": Taint.UNTRUSTED,
+    "write_file": Taint.CLEAN,
+}
+
+
+def test_every_shipped_tool_declares_its_output_taint_by_name(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert set(_OUTPUT_TAINT) == set(CASES)
+    declared = {key: output_taint_of(CASES[key](tmp_path).make()) for key in CASES}
+    assert declared == _OUTPUT_TAINT
+
+
+def test_the_clean_file_tools_declare_it_on_their_own_classes():
+    """edit_file shares their base and shows file text, so the base keeps the default."""
+    for tool in (WriteFileTool, ReplaceFileTool):
+        assert tool.__dict__["output_taint"] is Taint.CLEAN
+    assert "output_taint" not in EditFileTool.__dict__
+    assert inspect.getattr_static(EditFileTool, "output_taint") is Taint.UNTRUSTED
+
+
+def test_every_shipped_output_schema_is_exported_from_fairlib(tmp_path, monkeypatch):
+    """An adopter narrows a shipped tool's output by a name fairlib exports."""
+    import fairlib
+
+    monkeypatch.chdir(tmp_path)
+    unexported = {}
+    for key in sorted(CASES):
+        schema = CASES[key](tmp_path).make().output_schema
+        name = schema.__name__
+        if getattr(fairlib, name, None) is not schema or name not in fairlib.__all__:
+            unexported[key] = f"{schema.__module__}.{schema.__qualname__}"
+    assert not unexported, f"output schemas fairlib does not export: {unexported}"
+
+
+@pytest.mark.parametrize("key", sorted(CASES))
+def test_the_route_answer_and_the_dispatch_agree(key, tmp_path, monkeypatch):
+    """ToolExecutor.route_for names the path the dispatch of the example takes."""
+    case = _prepared_case(key, tmp_path, monkeypatch)
+    tool = case.make()
+    assert isinstance(tool, AbstractTool)
+    seen = {"acall": 0, "child": 0, "driver": 0}
+    in_process = type(tool).acall
+    in_a_child = SecurityManager.arun_tool_bounded
+    exec_of = ManagedWorkspace.exec
+    entry_of = ManagedWorkspace.run_entry_point
+
+    async def acall(self, tool_input, context):
+        seen["acall"] += 1
+        return await in_process(self, tool_input, context)
+
+    async def arun_tool_bounded(self, *args, **kwargs):
+        seen["child"] += 1
+        return await in_a_child(self, *args, **kwargs)
+
+    async def exec(self, *args, **kwargs):
+        seen["driver"] += 1
+        return await exec_of(self, *args, **kwargs)
+
+    async def run_entry_point(self, *args, **kwargs):
+        seen["driver"] += 1
+        return await entry_of(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(tool), "acall", acall)
+    monkeypatch.setattr(SecurityManager, "arun_tool_bounded", arun_tool_bounded)
+    monkeypatch.setattr(ManagedWorkspace, "exec", exec)
+    monkeypatch.setattr(ManagedWorkspace, "run_entry_point", run_entry_point)
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    executor = ToolExecutor(registry, case.security_manager)
+    route = executor.route_for(tool.name)
+
+    async def dispatched():
+        async with executor.run():
+            if case.reset is not None:
+                case.reset()
+            (result,) = await executor.aexecute_batch(
+                [Action(tool_name=tool.name, tool_input=case.example_input)]
+            )
+            return result
+
+    result = asyncio.run(asyncio.wait_for(dispatched(), 300))
+    shown = f"{route} {seen} {result.error}"
+    if route.kind is ToolRouteKind.REFUSED or route.reason:
+        assert not result.succeeded, shown
+    else:
+        assert result.succeeded, shown
+    if route.kind is ToolRouteKind.REFUSED:
+        assert seen == {"acall": 0, "child": 0, "driver": 0}, shown
+    elif route.kind is ToolRouteKind.CHILD:
+        assert seen["acall"] == 0 and seen["child"] == 1, shown
+    elif route.kind is ToolRouteKind.EXEC:
+        assert seen["acall"] == 1 and seen["child"] == 0, shown
+        assert seen["driver"] >= 1, shown
+    else:
+        assert seen == {"acall": 1, "child": 0, "driver": 0}, shown

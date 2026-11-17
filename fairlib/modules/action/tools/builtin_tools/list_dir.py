@@ -1,4 +1,4 @@
-# action/tools/builtin_tools/list_dir.py
+# fairlib/modules/action/tools/builtin_tools/list_dir.py
 
 """
 The list-directory tool.
@@ -14,8 +14,8 @@ from typing import Annotated, List
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.tools import ToolOutput
-from fairlib.modules.action.tools.builtin_tools._rooted_file_tool import (
+from fairlib.core.types import ToolCallContext, ToolOutput
+from fairlib.modules.action.tools._rooted import (
     RootedFileTool,
     checked_relative_path,
 )
@@ -70,7 +70,9 @@ class ListDirTool(RootedFileTool):
     input_schema = ListDirInput
     output_schema = DirListing
 
-    async def acall(self, tool_input: ListDirInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ListDirInput, context: ToolCallContext
+    ) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if not target.exists():
             raise self._missing("Directory", tool_input.path)

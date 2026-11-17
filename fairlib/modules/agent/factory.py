@@ -11,7 +11,9 @@ section.
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -22,7 +24,6 @@ from fairlib.core.agent_config import (
     CONFIG_RECURSION_MSG,
     AgentConfigDocument,
     AgentSpec,
-    DefaultModelOverlay,
     ModelSection,
     MultiAgentConfigDocument,
     PlannerRecord,
@@ -30,31 +31,39 @@ from fairlib.core.agent_config import (
     ResolvedSettings,
     StreamingRecord,
     ToolDispatchRecord,
-    _wrap_validation_error,
     new_snapshot_id,
     new_snapshot_metadata,
     parse_agent_document,
     parse_config_file_text,
     parse_multi_agent_document,
     validate_config_version,
+    wrap_validation_error,
 )
-from fairlib.core.budget import CostBudget, require_cost_budget
+from fairlib.core.budget import CostBudget
+from fairlib.core.chat_model import ChatModel, checked_chat_model
+from fairlib.core.construction import checked_binding, constructed, named_signature
 from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.events import PromptsReloadedEvent
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
-from fairlib.core.interfaces.tools import AbstractToolRegistry
-from fairlib.core.limits import exception_text, limit, type_name
+from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.workspace import AbstractWorkspace
+from fairlib.core.limits import (
+    bounded,
+    checked,
+    exception_text,
+    limit,
+    type_name,
+)
 from fairlib.core.log import get_logger
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.prompts import PromptBuilder
 from fairlib.core.prompts.models import PromptCapture, PromptContent, PromptsSection
-from fairlib.core.security_context import _bag_of
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    SafeCalculatorTool,
+from fairlib.core.security_context import bag_of
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import (
     SimpleAgent,
     require_shared_llm,
@@ -62,9 +71,8 @@ from fairlib.modules.agent.simple_agent import (
 )
 from fairlib.modules.agent.worker_manager import build_worker_manager
 from fairlib.modules.agent.worker_tool import WorkerAgentTool
-from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.react_planner import ReActPlanner
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
+from fairlib.modules.security.local_workspace import LocalWorkspace
 
 logger = get_logger(__name__)
 
@@ -72,8 +80,58 @@ _ALLOWED_OUTPUT_FORMATS = frozenset({"json", "yaml"})
 _DEFAULT_PLANNER_TYPE = "ReActPlanner"
 _DEFAULT_MAX_STEPS = 10
 _BUILTIN_PLANNER_CLASSES: Dict[str, type] = {"ReActPlanner": ReActPlanner}
-_BUILTIN_TOOL_CLASSES: Dict[str, type] = {"SafeCalculatorTool": SafeCalculatorTool}
 _MANAGER_PLANNER_TYPE = ReActPlanner.__name__
+
+
+def _built_by_name(what: str, rule: str, cls: Any, *args: Any, **kwargs: Any) -> Any:
+    """Build a class a document names, what names it and rule what it must take.
+
+    A class that cannot take the arguments is refused before it runs, and a failure
+    inside its constructor is read by constructed.
+    """
+    checked_binding(named_signature(cls, what), what, rule, *args, **kwargs)
+    return constructed(lambda: cls(*args, **kwargs), f"Constructing {what}")
+
+
+def _advanced_calculus_tool_class() -> type:
+    """AdvancedCalculusTool, imported when a config file names it.
+
+    SymPy is the math extra, so the factory imports without it and only a
+    file that names this tool raises MissingExtraError.
+    """
+    from fairlib.modules.action.tools.advanced_calculus_tool import (
+        AdvancedCalculusTool,
+    )
+
+    return AdvancedCalculusTool
+
+
+_BUILTIN_TOOL_LOADERS: Dict[str, Callable[[], type]] = {
+    "SimpleCalculatorTool": lambda: SimpleCalculatorTool,
+    "AdvancedCalculusTool": _advanced_calculus_tool_class,
+}
+
+
+class _BuiltinToolClasses(Mapping[str, type]):
+    """The default tool_classes: every shipped tool that builds with no arguments.
+
+    A saved file records each tool by its class name and load builds it with
+    no arguments, so these are the shipped tools a file can name. A class is
+    imported when it is looked up, so a tool that needs an optional extra
+    costs nothing until a file names it.
+    """
+
+    def __getitem__(self, name: str) -> type:
+        return _BUILTIN_TOOL_LOADERS[name]()
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(_BUILTIN_TOOL_LOADERS)
+
+    def __len__(self) -> int:
+        return len(_BUILTIN_TOOL_LOADERS)
+
+    def __contains__(self, name: object) -> bool:
+        return name in _BUILTIN_TOOL_LOADERS
 
 
 def _within_step_ceiling(value: int, key: str) -> int:
@@ -152,22 +210,12 @@ def _resolved_settings_from_capture(capture: PromptCapture) -> ResolvedSettings:
     try:
         from fairlib.core.config import settings
 
-        default_model = settings.default_model
-        model_entry = settings.models.get(default_model)
-        overlay = DefaultModelOverlay(default_model=default_model)
-        if model_entry is not None:
-            overlay = DefaultModelOverlay(
-                default_model=default_model,
-                provider=model_entry.provider,
-                model_name=model_entry.model_name,
-            )
         return ResolvedSettings(
             streaming=StreamingRecord(enabled=capture.stream_enabled),
             tool_dispatch=ToolDispatchRecord(
                 parallel_read_only=settings.tool_dispatch.parallel_read_only,
                 max_parallel_tools=settings.tool_dispatch.max_parallel_tools,
             ),
-            default_model=overlay,
             prompts=_prompts_record_from_capture(capture),
             planner=_planner_record_from_capture(capture),
         )
@@ -192,7 +240,7 @@ def _exportable_worker(name: str, tool: WorkerAgentTool) -> SimpleAgent:
     return worker
 
 
-def _export_tool_registry(agent: SimpleAgent) -> AbstractToolRegistry:
+def _export_tool_registry(agent: SimpleAgent) -> ToolRegistry:
     """Return the executor registry after verifying planner alignment."""
     require_shared_tool_registry(agent.planner, agent.tool_executor)
     return agent.tool_executor.tool_registry
@@ -201,28 +249,52 @@ def _export_tool_registry(agent: SimpleAgent) -> AbstractToolRegistry:
 class AgentFactory:
     """Export and load agent configurations with injectable tool and planner maps.
 
+    A saved file records each tool by its class name, and load builds it as
+    cls() from tool_classes, a map from each name a file may give to its
+    class. A map passed in replaces the default, which holds every shipped
+    tool that builds with no arguments: SimpleCalculatorTool and
+    AdvancedCalculusTool (the math extra).
+
     Load constructs a planner class from planner_classes as
-    cls(llm, tool_registry), adding reply_format= and max_actions_per_turn=
-    only when the document records them. An export records the count when
-    the planner's max_actions_per_turn states one, and the reply format when
-    its capture reports one, so a class that states either takes it back as
-    a keyword of the same name, and a class that states neither is
-    constructed with the llm and the registry alone. A class that states a
-    count its constructor does not take is refused at load with
-    ConfigurationError.
+    cls(llm, tool_registry), adding the document's planner_keywords, and
+    max_actions_per_turn= only when the document records a count. An export
+    records the count when the planner's max_actions_per_turn states one,
+    and the planner_keywords its capture reports, so a class takes each back
+    as a keyword of the same name, and a class that states neither is
+    constructed with the llm and the registry alone.
+
+    A tool or planner class that cannot take what load passes it is refused at
+    load with ConfigurationError before it runs, a class that states a count its
+    constructor does not take among them. A raw failure inside its constructor is
+    a ConfigurationError too; a FairlibError keeps its type, and an ImportError
+    passes, since a missing extra must say what to install.
     """
 
     def __init__(
         self,
-        llm: AbstractChatModel | None = None,
+        llm: ChatModel | None = None,
         *,
         tool_classes: Dict[str, type] | None = None,
         planner_classes: Dict[str, type] | None = None,
+        workspace: AbstractWorkspace | None = None,
     ) -> None:
-        """Store an optional LLM and injectable tool/planner class maps."""
-        self.llm = llm
-        self.tool_classes = (
-            dict(_BUILTIN_TOOL_CLASSES) if tool_classes is None else tool_classes
+        """Store an optional model, injectable tool/planner class maps and a workspace.
+
+        workspace is where the runs of a loaded agent's security manager go; None
+        means a LocalWorkspace, built when an agent is loaded.
+
+        Raises:
+            ConfigurationError: When llm is neither a ChatModel nor None, or
+                workspace is neither an AbstractWorkspace nor None.
+        """
+        self.llm = None if llm is None else checked_chat_model(llm, "AgentFactory")
+        if workspace is not None:
+            owner = "AgentFactory.workspace"
+            checked(workspace, AbstractWorkspace, owner, " None is accepted.")
+        self._workspace = workspace
+        self._settings_budget: Optional[CostBudget] = None
+        self.tool_classes: Mapping[str, type] = (
+            _BuiltinToolClasses() if tool_classes is None else tool_classes
         )
         self.planner_classes = (
             dict(_BUILTIN_PLANNER_CLASSES)
@@ -231,11 +303,13 @@ class AgentFactory:
         )
 
     @classmethod
-    def read_document(cls, path: str) -> AgentConfigDocument | MultiAgentConfigDocument:
-        """Parse and validate a config file once."""
+    async def read_document(
+        cls, path: str
+    ) -> AgentConfigDocument | MultiAgentConfigDocument:
+        """Parse and validate a config file once, read off the event loop."""
         filepath = Path(path)
         try:
-            text = filepath.read_text(encoding="utf-8")
+            text = await asyncio.to_thread(filepath.read_text, encoding="utf-8")
         except FileNotFoundError:
             raise
         except UnicodeDecodeError as exc:
@@ -262,7 +336,11 @@ class AgentFactory:
             raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
 
     def export(self, agent: SimpleAgent) -> AgentConfigDocument:
-        """Extract a typed config document from a running agent."""
+        """Extract a typed config document from a running agent.
+
+        The document holds the registered tools only, for an export reads
+        outside a run and a tool source's tools are visible only inside one.
+        """
         self._reject_fan_out_manager_export(agent)
         try:
             return self._export_agent_node(agent, stack=(), include_nested_workers=True)
@@ -281,7 +359,7 @@ class AgentFactory:
                 )
 
     def export_multi(self, manager: SimpleAgent) -> MultiAgentConfigDocument:
-        """Extract a fan-out manager configuration."""
+        """Extract a fan-out manager configuration, its registered tools only (see export)."""
         manager_registry = _export_tool_registry(manager)
         worker_tools = [
             (name, tool)
@@ -301,7 +379,6 @@ class AgentFactory:
                     stack=(),
                     include_nested_workers=True,
                     description=tool.description,
-                    is_worker=True,
                 )
             manager_doc = self._export_agent_node(
                 manager,
@@ -311,7 +388,7 @@ class AgentFactory:
             )
             manager_doc.workers = workers
             return MultiAgentConfigDocument(
-                version="1.3",
+                version="1.7",
                 type="multi_agent",
                 manager=manager_doc,
                 max_delegation_steps=manager.max_steps,
@@ -320,31 +397,35 @@ class AgentFactory:
         except RecursionError as exc:
             raise ConfigurationError(CONFIG_RECURSION_MSG) from exc
 
-    def save(
+    async def save(
         self,
         agent: SimpleAgent,
         path: str,
         *,
         output_format: str | None = None,
     ) -> AgentConfigDocument:
-        """Save an agent config to JSON or YAML."""
+        """Save an agent config to JSON or YAML, written off the event loop."""
         doc = self.export(agent)
-        self._write_document(doc, path, output_format=output_format)
+        await asyncio.to_thread(
+            self._write_document, doc, path, output_format=output_format
+        )
         return doc
 
-    def save_multi(
+    async def save_multi(
         self,
         manager: SimpleAgent,
         path: str,
         *,
         output_format: str | None = None,
     ) -> MultiAgentConfigDocument:
-        """Save a multi-agent config to JSON or YAML."""
+        """Save a multi-agent config to JSON or YAML, written off the event loop."""
         doc = self.export_multi(manager)
-        self._write_document(doc, path, output_format=output_format)
+        await asyncio.to_thread(
+            self._write_document, doc, path, output_format=output_format
+        )
         return doc
 
-    def _require_llm(self) -> AbstractChatModel:
+    def _require_llm(self) -> ChatModel:
         """Return the factory LLM or raise when load operations need one."""
         if self.llm is None:
             raise ConfigurationError(
@@ -352,18 +433,18 @@ class AgentFactory:
             )
         return self.llm
 
-    def load(self, path: str) -> SimpleAgent:
+    async def load(self, path: str) -> SimpleAgent:
         """Load a single-agent config file."""
-        doc = self.read_document(path)
+        doc = await self.read_document(path)
         if isinstance(doc, MultiAgentConfigDocument):
             raise ConfigurationError(
                 "Config file has type 'multi_agent'; use load_multi() instead of load()."
             )
         return self.from_document(doc)
 
-    def load_multi(self, path: str) -> SimpleAgent:
+    async def load_multi(self, path: str) -> SimpleAgent:
         """Load a multi-agent config file."""
-        doc = self.read_document(path)
+        doc = await self.read_document(path)
         if not isinstance(doc, MultiAgentConfigDocument):
             raise ConfigurationError(
                 "Config file is not a multi-agent document; use load() instead."
@@ -385,14 +466,6 @@ class AgentFactory:
         """
         manager_spec = doc.manager.agent
         if (
-            "stateless" in manager_spec.model_fields_set
-            and manager_spec.stateless is not None
-        ):
-            raise ConfigurationError(
-                "manager.agent.stateless cannot be honored; omit the field "
-                "(managers are always stateful)."
-            )
-        if (
             manager_spec.planner_type is not None
             and manager_spec.planner_type != _MANAGER_PLANNER_TYPE
         ):
@@ -400,15 +473,15 @@ class AgentFactory:
                 f"manager.agent.planner_type must be {_MANAGER_PLANNER_TYPE!r}; "
                 f"got {manager_spec.planner_type!r}."
             )
-        if (
-            manager_spec.reply_format is not None
-            and manager_spec.reply_format is not ReplyFormat.JSON_ACTION
-        ):
+        # A manager's planner reads its batch of delegations as JSON actions,
+        # so the one keyword its record may hold names that format.
+        manager_keywords = {"reply_format": ReplyFormat.JSON_ACTION.value}
+        if manager_spec.planner_keywords not in ({}, manager_keywords):
             raise ConfigurationError(
-                "manager.agent.reply_format must be "
-                f"{ReplyFormat.JSON_ACTION.value!r}, the format a manager's "
-                f"batch of delegations is read in; got "
-                f"{manager_spec.reply_format.value!r}."
+                "manager.agent.planner_keywords must be empty or "
+                f"{manager_keywords!r}, the format a manager's batch of "
+                "delegations is read in; got "
+                f"{bounded(repr(manager_spec.planner_keywords), 200)}."
             )
         if (
             "max_steps" in manager_spec.model_fields_set
@@ -440,20 +513,20 @@ class AgentFactory:
             # The settings bag, when security.grants sets one, is the bag the
             # workers attenuate under; the manager's executor checks each
             # worker's tool name against it on every delegation.
-            capability_bag=_bag_of(worker_security),
+            capability_bag=bag_of(worker_security),
             budget=worker_budget,
             max_actions_per_turn=manager_spec.max_actions_per_turn,
         )
         _apply_planner_switches(manager.planner, doc.manager.prompts.content)
         return manager
 
-    def load_prompts_into(self, agent: SimpleAgent, path: str) -> None:
+    async def load_prompts_into(self, agent: SimpleAgent, path: str) -> None:
         """Hot-reload prompt content from a config file into a running agent.
 
         The agent's role_description reads the planner's role, so a
         role_definition the file gives is the agent's role from then on.
         """
-        doc = self.read_document(path)
+        doc = await self.read_document(path)
         if isinstance(doc, MultiAgentConfigDocument):
             raise ConfigurationError(
                 "Config file has type 'multi_agent'; hot-reload manager prompts "
@@ -480,9 +553,8 @@ class AgentFactory:
         include_nested_workers: bool,
         description: str | None = None,
         for_multi_agent_manager: bool = False,
-        is_worker: bool = False,
     ) -> AgentConfigDocument:
-        """Serialize one agent node, optionally forcing worker-stateless export."""
+        """Serialize one agent node, or a fan-out manager's when for_multi_agent_manager."""
         agent_id = id(agent)
         if agent_id in stack:
             raise ConfigurationError(
@@ -510,14 +582,12 @@ class AgentFactory:
             if for_multi_agent_manager:
                 agent_spec = AgentSpec(tools=tools, max_actions_per_turn=count)
             else:
-                effective_stateless = True if is_worker else bool(agent.stateless)
                 agent_spec = AgentSpec(
                     planner_type=planner.__class__.__name__,
-                    reply_format=capture.reply_format,
+                    planner_keywords=dict(capture.planner_keywords),
                     max_actions_per_turn=count,
                     tools=tools,
                     max_steps=agent.max_steps,
-                    stateless=effective_stateless,
                 )
             require_shared_llm(agent.planner, agent.llm)
             try:
@@ -547,10 +617,9 @@ class AgentFactory:
                             stack=stack,
                             include_nested_workers=True,
                             description=tool.description,
-                            is_worker=True,
                         )
             return AgentConfigDocument(
-                version="1.3",
+                version="1.7",
                 type="agent",
                 snapshot_id=new_snapshot_id(),
                 description=description,
@@ -562,7 +631,7 @@ class AgentFactory:
                 workers=workers,
             )
         except ValidationError as exc:
-            raise _wrap_validation_error(
+            raise wrap_validation_error(
                 exc, prefix="Invalid agent config export: "
             ) from exc
 
@@ -571,7 +640,7 @@ class AgentFactory:
         doc: AgentConfigDocument,
         *,
         budget: Optional[CostBudget] = None,
-        security: Optional[BasicSecurityManager] = None,
+        security: Optional[SecurityManager] = None,
     ) -> SimpleAgent:
         """Construct a SimpleAgent (and nested workers) from one document.
 
@@ -601,7 +670,7 @@ class AgentFactory:
             worker = self._build_from_document(
                 worker_doc,
                 budget=budget,
-                security=security.with_capability_bag(_bag_of(security)),
+                security=security.with_capability_bag(bag_of(security)),
             )
             tool_registry.register_tool(
                 self._wrap_worker_tool(worker_name, worker, worker_doc)
@@ -612,11 +681,7 @@ class AgentFactory:
             llm=self._require_llm(),
             planner=planner,
             tool_executor=ToolExecutor(tool_registry, security_manager=security),
-            memory=WorkingMemory(),
             max_steps=max_steps,
-            stateless=agent_spec.stateless
-            if agent_spec.stateless is not None
-            else False,
             budget=budget,
         )
         return agent
@@ -624,32 +689,35 @@ class AgentFactory:
     def _resolve_cost_budget(
         self, budget: Optional[CostBudget]
     ) -> Optional[CostBudget]:
-        """Reuse a model-bound budget; skip binding when settings gate nothing."""
+        """The budget given, else this factory's settings-built one, built once.
+
+        Every build of one factory shares that budget, so a manager, its workers
+        and later builds spend against one session ceiling. None when settings
+        gate nothing.
+        """
         if budget is not None:
             return budget
-        llm = self._require_llm()
-        # The model's bound budget is read through the chat-model contract
-        # and checked by its real type, so only a CostBudget is reused.
-        bound = require_cost_budget(llm.cost_budget)
-        if bound is not None:
-            return bound
-        candidate = CostBudget.from_settings()
-        if candidate.is_unbounded():
-            return None
-        return candidate
+        if self._settings_budget is None:
+            candidate = CostBudget.from_settings()
+            if candidate.is_unbounded():
+                return None
+            self._settings_budget = candidate
+        return self._settings_budget
 
-    def _build_security_manager(self) -> BasicSecurityManager:
-        """Attach a BasicSecurityManager from AppSettings (egress + EXTERNAL)."""
+    def _build_security_manager(self) -> SecurityManager:
+        """Attach a SecurityManager from AppSettings (egress + EXTERNAL), on the factory's workspace."""
         from fairlib.core.config import settings
 
-        return BasicSecurityManager.from_settings(settings)
+        return SecurityManager.from_settings(
+            settings, LocalWorkspace() if self._workspace is None else self._workspace
+        )
 
     def _build_worker_tools(
         self,
         workers: Dict[str, AgentConfigDocument],
         *,
         budget: Optional[CostBudget] = None,
-        security: Optional[BasicSecurityManager] = None,
+        security: Optional[SecurityManager] = None,
     ) -> list[WorkerAgentTool]:
         """Build WorkerAgentTool wrappers for every nested worker document."""
         shared_budget = self._resolve_cost_budget(budget)
@@ -674,16 +742,7 @@ class AgentFactory:
         worker: SimpleAgent,
         worker_doc: AgentConfigDocument,
     ) -> WorkerAgentTool:
-        """Force worker-stateless and wrap a loaded worker as a tool."""
-        explicit_false = (
-            "stateless" in worker_doc.agent.model_fields_set
-            and worker_doc.agent.stateless is False
-        )
-        self._force_worker_stateless(
-            worker_name,
-            worker,
-            explicit_false=explicit_false,
-        )
+        """Wrap a loaded worker as a tool, described by its document or its role."""
         description = worker_doc.description
         if description is None:
             description = worker.role_description
@@ -706,13 +765,13 @@ class AgentFactory:
                     f"Duplicate tool {tool_name!r} in agent config."
                 )
             seen.add(tool_name)
-            try:
-                registry.register_tool(self.tool_classes[tool_name]())
-            except TypeError as exc:
-                raise ConfigurationError(
-                    f"Cannot construct tool {tool_name!r} from tool_classes: "
-                    f"{exception_text(exc)}"
-                ) from exc
+            registry.register_tool(
+                _built_by_name(
+                    f"tool {tool_name!r} from tool_classes",
+                    "a tool class named in a config file is built as cls()",
+                    self.tool_classes[tool_name],
+                )
+            )
         return registry
 
     def _build_planner(
@@ -720,8 +779,8 @@ class AgentFactory:
     ) -> AbstractPlanner:
         """Construct a planner from the injectable planner_classes map.
 
-        The class takes the llm and the registry, plus reply_format and
-        max_actions_per_turn only when spec records them.
+        The class takes the llm and the registry, plus spec's planner_keywords
+        and max_actions_per_turn when spec records a count.
         """
         if planner_type not in self.planner_classes:
             raise ConfigurationError(
@@ -729,33 +788,19 @@ class AgentFactory:
                 f"{sorted(self.planner_classes)}."
             )
         llm = self._require_llm()
-        cls = self.planner_classes[planner_type]
-        recorded: Dict[str, Any] = {}
-        if spec.reply_format is not None:
-            recorded["reply_format"] = spec.reply_format
+        recorded: Dict[str, Any] = dict(spec.planner_keywords)
         if spec.max_actions_per_turn is not None:
             recorded["max_actions_per_turn"] = spec.max_actions_per_turn
-        try:
-            return cls(llm, tool_registry, **recorded)
-        except TypeError as exc:
-            raise ConfigurationError(
-                f"Cannot construct planner {planner_type!r}: {exception_text(exc)}"
-            ) from exc
-
-    def _force_worker_stateless(
-        self,
-        worker_name: str,
-        worker: SimpleAgent,
-        *,
-        explicit_false: bool = False,
-    ) -> None:
-        """Ensure nested workers run stateless; warn when config said otherwise."""
-        if explicit_false:
-            logger.warning(
-                "Worker %r had stateless=False in config; forcing stateless=True",
-                worker_name,
-            )
-        worker.stateless = True
+        return _built_by_name(
+            f"planner {planner_type!r}",
+            "a planner class named in a config file is built as "
+            "cls(llm, tool_registry), with the file's planner_keywords and "
+            "max_actions_per_turn= when the file records a count",
+            self.planner_classes[planner_type],
+            llm,
+            tool_registry,
+            **recorded,
+        )
 
     def _write_document(
         self,
@@ -811,57 +856,53 @@ class AgentFactory:
         return "json"
 
 
-def extract_config(agent: SimpleAgent) -> Dict[str, Any]:
-    """Extract complete configuration from a running agent."""
-    return AgentFactory().export(agent).model_dump(mode="json")
-
-
-def extract_multi_agent_config(manager: SimpleAgent) -> Dict[str, Any]:
-    """Extract complete configuration from a fan-out manager."""
-    return AgentFactory().export_multi(manager).model_dump(mode="json")
-
-
-def save_agent_config(
+async def save_agent_config(
     agent: SimpleAgent,
     path: str,
     *,
     output_format: str | None = None,
-) -> Dict[str, Any]:
-    """Save an agent's complete configuration to a JSON or YAML file."""
-    doc = AgentFactory().save(agent, path, output_format=output_format)
-    return doc.model_dump(mode="json")
+) -> None:
+    """Save an agent's complete configuration to a JSON or YAML file.
+
+    AgentFactory.export gives the document itself, and
+    AgentFactory.read_document reads a saved file back.
+    """
+    await AgentFactory().save(agent, path, output_format=output_format)
 
 
-def save_multi_agent_config(
+async def save_multi_agent_config(
     manager: SimpleAgent,
     path: str,
     *,
     output_format: str | None = None,
-) -> Dict[str, Any]:
-    """Save a fan-out manager's complete configuration."""
-    doc = AgentFactory().save_multi(manager, path, output_format=output_format)
-    return doc.model_dump(mode="json")
+) -> None:
+    """Save a fan-out manager's complete configuration to a JSON or YAML file.
+
+    AgentFactory.export_multi gives the document itself, and
+    AgentFactory.read_document reads a saved file back.
+    """
+    await AgentFactory().save_multi(manager, path, output_format=output_format)
 
 
-def load_agent(path: str, llm: AbstractChatModel) -> SimpleAgent:
+async def load_agent(path: str, llm: ChatModel) -> SimpleAgent:
     """Load an agent configuration and return a fully constructed agent."""
-    return AgentFactory(llm).load(path)
+    return await AgentFactory(checked_chat_model(llm, "load_agent")).load(path)
 
 
-def load_prompts_into_agent(path: str, agent: SimpleAgent) -> None:
+async def load_prompts_into_agent(path: str, agent: SimpleAgent) -> None:
     """Load prompts from a config file into an existing agent."""
-    AgentFactory().load_prompts_into(agent, path)
+    await AgentFactory().load_prompts_into(agent, path)
 
 
-def load_multi_agent(path: str, llm: AbstractChatModel) -> SimpleAgent:
+async def load_multi_agent(path: str, llm: ChatModel) -> SimpleAgent:
     """Load a multi-agent configuration and return a fan-out manager."""
-    return AgentFactory(llm).load_multi(path)
+    return await AgentFactory(checked_chat_model(llm, "load_multi_agent")).load_multi(
+        path
+    )
 
 
 __all__ = [
     "AgentFactory",
-    "extract_config",
-    "extract_multi_agent_config",
     "save_agent_config",
     "save_multi_agent_config",
     "load_agent",

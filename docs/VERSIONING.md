@@ -31,7 +31,7 @@ The promise covers exactly these:
 - every name in `fairlib.__all__`, with its signature and type annotations
   (the package ships `py.typed`). Every public name, interfaces included, is
   imported from the top level (`from fairlib import SimpleAgent`,
-  `from fairlib import AbstractWorkQueue`). A name whose module needs an
+  `from fairlib import AbstractJobStore`). A name whose module needs an
   extra resolves once that extra is installed, so `from fairlib import *`,
   which resolves every name, needs `fair-llm[all]`; on a smaller install it
   raises `MissingExtraError` naming the extra;
