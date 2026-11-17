@@ -151,7 +151,6 @@ from fairlib.core.tool_executor import (
 )
 from fairlib.core.tool_observations import (
     repeated_call_note,
-    synthetic_tool_observation,
     withheld_context,
     withheld_tool_observation,
 )
@@ -656,15 +655,18 @@ class SimpleAgent(AbstractAgent):
             ),
             "limits.agent.max_actions_per_turn_ceiling",
         )
-        # The agent binds its bus into the planner and executor here; it never
-        # binds its model, which may serve other agents, since a model call made
-        # in its run publishes on its bus. The planner is checked here and
-        # bound after the executor and the budget, once every construction
-        # check has passed, so a refused construction leaves it unbound; the
-        # tool_executor setter runs the executor's checks and binds it.
+        # The agent binds its bus into the planner, the executor, the budget
+        # and the log. It never binds its model, which may serve other agents,
+        # since a model call made in its run publishes on its bus. Every
+        # construction check runs first and the binds run last, so a refused
+        # construction leaves each of them unbound.
         self._planner_count, self._max_actions_per_turn = self._checked_planner(planner)
         self._planner = planner
-        self._take_log(SessionLog() if session_log is None else session_log)
+        log = checked(
+            SessionLog() if session_log is None else session_log,
+            SessionLog,
+            "SimpleAgent.session_log",
+        )
         self.compactor: Optional[Compactor] = (
             None if compactor is None else checked(compactor, Compactor, "SimpleAgent")
         )
@@ -679,17 +681,11 @@ class SimpleAgent(AbstractAgent):
         self._checkpoints = False
         self._context_providers = _checked_context_providers(context_providers)
         self.max_steps = max_steps
-        self.tool_executor = tool_executor  # pyright: ignore[reportIncompatibleVariableOverride]
-        self.role_description = role_description  # pyright: ignore[reportIncompatibleVariableOverride]
-
-        # The budget is checked first and only then attached to the bus, so a
-        # refused budget never subscribes. arun puts it in force for each run.
+        executor = self._checked_executor(tool_executor)
+        # arun puts the budget in force for each run. EXTERNAL ceilings come
+        # from limits.budget.max_external_calls or the security manager
+        # constructor; spend budgets do not invent one.
         self.budget = require_cost_budget(budget)
-        if self.budget is not None:
-            self.budget.attach(self.events)
-            # EXTERNAL ceilings come from limits.budget.max_external_calls or
-            # the security manager constructor; spend budgets do not invent one.
-        planner.bind_event_bus(self.events)
 
         # The loop guard catches a call repeated with the same result anywhere
         # in the run. Whether a trip stops the run is settings policy.
@@ -735,6 +731,15 @@ class SimpleAgent(AbstractAgent):
         self._perception = perception
         self._action_verifier = action_verifier
         self._lifecycle_hooks = checked_hooks(lifecycle_hooks)
+        # The role is the last check. It writes the planner's role, which
+        # binds nothing.
+        self.role_description = role_description  # pyright: ignore[reportIncompatibleVariableOverride]
+
+        self._take_log(log)
+        self._bind_executor(executor)
+        if self.budget is not None:
+            self.budget.attach(self.events)
+        planner.bind_event_bus(self.events)
 
     @property
     def session_log(self) -> SessionLog:
@@ -861,7 +866,7 @@ class SimpleAgent(AbstractAgent):
         return self._tool_executor
 
     @tool_executor.setter
-    def tool_executor(self, executor: Optional[ToolExecutor]) -> None:
+    def tool_executor(self, executor: Optional[ToolExecutor]) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
         """Install an executor, at construction or later, under the construction checks.
 
         None installs a ToolExecutor over the planner's registry, or over a
@@ -872,6 +877,13 @@ class SimpleAgent(AbstractAgent):
         changes, so a refused assignment leaves the current executor in place. An
         accepted executor is bound to this agent's bus, and so is its
         security manager.
+        """
+        self._bind_executor(self._checked_executor(executor))
+
+    def _checked_executor(self, executor: Optional[ToolExecutor]) -> ToolExecutor:
+        """The executor the tool_executor setter installs for executor, after its checks.
+
+        It changes nothing.
         """
         if executor is None:
             with _planner_read(self.planner, "tool_registry"):
@@ -894,7 +906,11 @@ class SimpleAgent(AbstractAgent):
                 "executor each)."
             )
         require_shared_tool_registry(self.planner, executor)
-        if exec_bus is not self.events:
+        return executor
+
+    def _bind_executor(self, executor: ToolExecutor) -> None:
+        """Bind a checked executor and its security manager to this agent's bus, and install it."""
+        if executor.event_bus is not self.events:
             executor.bind_event_bus(self.events)
         security = executor.security_manager
         if security is not None:
@@ -2018,8 +2034,7 @@ class SimpleAgent(AbstractAgent):
         if refusal is not None and not resuming:
             raise refusal
         # One ToolCallScreeningOutcome per settled call in turn order: a
-        # refused input is a failure that never dispatched, and a missing
-        # observation is a synthesized failure. A call waiting for a
+        # refused input is a failure that never dispatched. A call waiting for a
         # person's input, one the batch did not start after it, or a refused
         # one, has not settled, so no screen, hook or verifier reads it.
         dispatch_result_by_index = dict(zip(dispatch_indices, results))
@@ -2053,25 +2068,6 @@ class SimpleAgent(AbstractAgent):
                 )
                 continue
             result = dispatch_result_by_index[idx]
-            if result.observation is None:
-                error = result.error or ToolInvocationError(
-                    synthetic_tool_observation(
-                        result.tool_name,
-                        "batch result missing observation",
-                    ),
-                    tool_name=result.tool_name,
-                )
-                result = dataclasses.replace(
-                    result,
-                    observation=error.failure_text(),
-                    succeeded=False,
-                    error=error,
-                    output=None,
-                )
-            elif not isinstance(result.observation, str):
-                result = dataclasses.replace(
-                    result, observation=str(result.observation)
-                )
             # The post-tool hook and the verifier read the input that ran,
             # which is the Action's own input unless an authorizer rewrote it.
             outcomes.append(

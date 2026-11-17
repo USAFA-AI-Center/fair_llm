@@ -2,13 +2,13 @@
 """Tests for SimpleAgent's multi-tool turn (ToolCallBatch) dispatch.
 
 Covers the multi-tool loop branch:
-  - A ToolCallBatch turn dispatches through tool_executor.aexecute_batch (not
-    aexecute) and commits one observation per result, in original call order.
+  - A ToolCallBatch turn dispatches through the executor's aexecute_batch and
+    commits one observation per result, in original call order.
   - A single-action turn rides aexecute_batch as a batch of one; there is
     no separate single-call dispatch prong.
-  - Batch-path tool events: when the executor shares the agent's bus it owns
-    emission; when the executor has no bus the agent emits the per-call
-    ToolCallPre/Post pairs itself, so batch turns are never silent.
+  - Batch-path tool events: the agent binds its bus into a busless executor,
+    and the executor owns per-call emission, so batch turns are never silent
+    and never doubled.
   - Mismatched agent/executor buses are rejected at construction.
   - A batch whose calls all fail, followed by a FinalAnswer, flags an
     unverified completion.
@@ -16,23 +16,22 @@ Covers the multi-tool loop branch:
 """
 
 import asyncio
-import dataclasses
 from unittest.mock import AsyncMock
 
 import pytest
+from pydantic import BaseModel
 
 from fairlib.conformance.partners import ScriptedAdapter
 from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
+    ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     UnverifiedCompletionEvent,
 )
-from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import (
-    OBSERVATION_OPEN,
     Action,
     FinalAnswer,
     Message,
@@ -43,48 +42,13 @@ from fairlib.core.message import (
 from fairlib.core.session_log import TranscriptView
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_registry import ToolRegistry
-from fairlib.core.types import (
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolCallContext,
-    ToolCallResult,
-    ToolOutput,
-)
 from tests.core.settable_planner import SettablePlanner
+from tests.modules.agent.conftest import observations, plan, recording_bus
+from tests.scripted_tool import ScriptedTool
 
 
-def _real_read_tool(tool_name):
-    class _EchoTool(AbstractTool):
-        name = tool_name
-        description = "Echoes the input string."
-        input_schema = StringInput
-        output_schema = TextResult
-        side_effect = SideEffect.READ_ONLY
-
-        async def acall(
-            self, tool_input: StringInput, context: ToolCallContext
-        ) -> ToolOutput:
-            return TextResult(result=f"obs-{tool_name}")
-
-    return _EchoTool()
-
-
-def _real_executor(*tool_names):
-    registry = ToolRegistry()
-    for name in tool_names:
-        registry.register_tool(_real_read_tool(name))
-    return ToolExecutor(registry)
-
-
-def _result(name, ok=True):
-    return ToolCallResult(
-        tool_name=name,
-        observation=f"obs-{name}" if ok else f"Error in tool '{name}': boom",
-        succeeded=ok,
-        side_effect=SideEffect.READ_ONLY,
-        output=TextResult(result=f"obs-{name}") if ok else None,
-    )
+def _obs_tools(*names):
+    return [ScriptedTool(name, f"obs-{name}") for name in names]
 
 
 def _added_contents(components):
@@ -92,207 +56,153 @@ def _added_contents(components):
     return [message.text for message in view.messages]
 
 
-def test_batch_dispatches_via_aexecute_batch_in_order(mock_components, build_agent):
-    agent = build_agent(mock_components)
-    batch = ToolCallBatch(
-        thought=Thought(text="three independent reads"),
-        actions=(
-            Action("read_a", {"input": "x"}),
-            Action("read_b", {"input": "y"}),
-            Action("read_c", {"input": "z"}),
-        ),
+def _turn(*names):
+    return ToolCallBatch(
+        thought=Thought(text="t"),
+        actions=tuple(Action(name, {"input": name}) for name in names),
     )
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[batch, FinalAnswer(text="done")]
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[_result("read_a"), _result("read_b"), _result("read_c")]
-    )
-    mock_components["tool_executor"].aexecute = AsyncMock()
+
+
+def test_batch_dispatches_via_aexecute_batch_in_order(agent_components, build_agent):
+    bus, pre = recording_bus(ToolCallPreEvent)
+    tools = _obs_tools("read_a", "read_b", "read_c")
+    agent = build_agent(agent_components, tools=tools, events=bus)
+    plan(agent_components, _turn("read_a", "read_b", "read_c"))
 
     result = asyncio.run(agent.arun("go"))
 
     assert result == "done"
-    # Dispatched through the batch path with the actions in order.
-    mock_components["tool_executor"].aexecute_batch.assert_awaited_once()
-    awaited = mock_components["tool_executor"].aexecute_batch.await_args
-    assert awaited is not None
-    passed_actions = awaited.args[0]
-    assert [a.tool_name for a in passed_actions] == ["read_a", "read_b", "read_c"]
-    # The single-call path was never used.
-    mock_components["tool_executor"].aexecute.assert_not_awaited()
-    # One observation block per result, naming its tool, in original order.
-    observations = [
-        c for c in _added_contents(mock_components) if c.startswith(OBSERVATION_OPEN)
+    # Dispatched as one batch, each call at its position in the turn.
+    assert sorted((e.call_index, e.tool_name) for e in pre) == [
+        (0, "read_a"),
+        (1, "read_b"),
+        (2, "read_c"),
     ]
-    assert observations == [
+    assert [len(tool.inputs) for tool in tools] == [1, 1, 1]
+    # One observation block per result, naming its tool, in original order.
+    assert observations(agent_components) == [
         observation_text("read_a", "obs-read_a"),
         observation_text("read_b", "obs-read_b"),
         observation_text("read_c", "obs-read_c"),
     ]
 
 
-def test_single_action_turn_routes_through_aexecute_batch(mock_components, build_agent):
+def test_single_action_turn_routes_through_aexecute_batch(
+    agent_components, build_agent
+):
     """A one-action turn is a batch of one and rides aexecute_batch like
     every other turn - there is no separate single-call dispatch prong."""
-    agent = build_agent(mock_components)
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(
-                thought=Thought(text="one tool"),
-                actions=(Action("solo", {"input": "x"}),),
-            ),
-            FinalAnswer(text="done"),
-        ]
-    )
-    mock_components["tool_executor"].aexecute = AsyncMock()
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[_result("solo")]
-    )
+    bus, seen = recording_bus(ToolBatchScheduledEvent, ToolCallPreEvent)
+    agent = build_agent(agent_components, tools=_obs_tools("solo"), events=bus)
+    plan(agent_components, _turn("solo"))
 
     result = asyncio.run(agent.arun("go"))
 
     assert result == "done"
-    mock_components["tool_executor"].aexecute_batch.assert_awaited_once()
-    awaited = mock_components["tool_executor"].aexecute_batch.await_args
-    assert awaited is not None
-    assert [a.tool_name for a in awaited.args[0]] == ["solo"]
-    assert awaited.kwargs["step"] == 0
-    mock_components["tool_executor"].aexecute.assert_not_awaited()
+    scheduled, pre = seen
+    assert isinstance(scheduled, ToolBatchScheduledEvent)
+    assert scheduled.batch_size == 1
+    assert isinstance(pre, ToolCallPreEvent)
+    assert (pre.tool_name, pre.step) == ("solo", 0)
 
 
-def test_agent_binds_its_bus_into_busless_executor(mock_components, build_agent):
-    # The agent owns event-bus wiring: a spec'd executor mock reports no bus
-    # of its own (event_bus is a child MagicMock, not an AgentEventBus), so
-    # the agent must bind its bus into the executor at construction, making
-    # batch dispatch observable.
-    bus = AgentEventBus()
-    build_agent(mock_components, events=bus)
-    mock_components["tool_executor"].bind_event_bus.assert_called_once_with(bus)
-
-
-def test_real_executor_emits_per_call_events_when_wired_only_to_agent(mock_components):
+def test_real_executor_emits_per_call_events_when_wired_only_to_agent(
+    agent_components, build_agent
+):
     # End to end: the bus is passed to the agent only. The agent binds it into
     # a busless real executor, which then emits the per-call pair for the
     # batch turn - the executor owns emission, no agent-side fallback.
-    from fairlib.core.event_bus import AgentEventBus as _Bus
-
-    bus = _Bus()
-    pre, post = [], []
-    bus.subscribe(ToolCallPreEvent, pre.append)
-    bus.subscribe(ToolCallPostEvent, post.append)
-
-    from fairlib.modules.agent.simple_agent import SimpleAgent
-
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=mock_components["planner"],
-        tool_executor=_real_executor("a", "b"),
-        session_log=mock_components["session_log"],
-        events=bus,
-    )
-    batch = ToolCallBatch(
-        thought=Thought(text="t"),
-        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
-    )
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[batch, FinalAnswer(text="done")]
-    )
+    bus, seen = recording_bus(ToolCallPreEvent, ToolCallPostEvent)
+    agent = build_agent(agent_components, tools=_obs_tools("a", "b"), events=bus)
+    plan(agent_components, _turn("a", "b"))
 
     asyncio.run(agent.arun("go"))
 
-    assert [e.tool_name for e in pre] == ["a", "b"]
-    assert [e.tool_name for e in post] == ["a", "b"]
+    pre = [e for e in seen if isinstance(e, ToolCallPreEvent)]
+    post = [e for e in seen if isinstance(e, ToolCallPostEvent)]
+    assert sorted(e.tool_name for e in pre) == ["a", "b"]
+    assert sorted(e.tool_name for e in post) == ["a", "b"]
     assert all(e.succeeded for e in post)
 
 
 def test_batch_path_defers_events_to_executor_when_bus_shared(
-    mock_components, build_agent
+    agent_components, build_agent
 ):
-    bus = AgentEventBus()
-    pre = []
-    bus.subscribe(ToolCallPreEvent, pre.append)
-
-    class _SharedBusExecutor(ToolExecutor):
-        # An executor whose event_bus IS the agent's bus; emits nothing itself
-        # so any Pre event seen here is the loop double-emitting.
-        async def aexecute_batch(self, calls, **kwargs):
-            return [_result(c.tool_name) for c in calls]
-
-    mock_components["tool_executor"] = _SharedBusExecutor(ToolRegistry(), events=bus)
-    agent = build_agent(mock_components, events=bus)
-    batch = ToolCallBatch(
-        thought=Thought(text="t"),
-        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
+    """An executor built on the agent's bus emits each call's pre event once;
+    the loop adds none of its own."""
+    bus, pre = recording_bus(ToolCallPreEvent)
+    agent_components["tool_executor"] = ToolExecutor(
+        agent_components["tool_registry"], events=bus
     )
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[batch, FinalAnswer(text="done")]
-    )
+    agent = build_agent(agent_components, tools=_obs_tools("a", "b"), events=bus)
+    plan(agent_components, _turn("a", "b"))
 
     asyncio.run(agent.arun("go"))
 
-    assert pre == [], "executor owns batch emission when the bus is shared"
+    assert sorted(e.tool_name for e in pre) == ["a", "b"]
 
 
-def test_constructor_raises_on_mismatched_event_buses(mock_components, build_agent):
+def test_constructor_raises_on_mismatched_event_buses(agent_components, build_agent):
     from fairlib.core.errors import ConfigurationError
 
-    mock_components["tool_executor"] = ToolExecutor(
+    agent_components["tool_executor"] = ToolExecutor(
         ToolRegistry(), events=AgentEventBus()
     )
     with pytest.raises(ConfigurationError):
-        build_agent(mock_components, events=AgentEventBus())
+        build_agent(agent_components, events=AgentEventBus())
 
 
-def test_constructor_raises_on_mismatched_tool_registries(mock_components, build_agent):
+def test_constructor_raises_on_mismatched_tool_registries(
+    agent_components, build_agent
+):
     from fairlib.core.errors import ConfigurationError
 
     reg_a = ToolRegistry()
     reg_b = ToolRegistry()
-    mock_components["planner"].tool_registry = reg_a
-    mock_components["tool_executor"] = ToolExecutor(reg_b)
+    agent_components["planner"].tool_registry = reg_a
+    agent_components["tool_executor"] = ToolExecutor(reg_b)
     with pytest.raises(ConfigurationError):
-        build_agent(mock_components)
+        build_agent(agent_components)
 
 
-def test_constructor_accepts_same_object_tool_registries(mock_components, build_agent):
+def test_constructor_accepts_same_object_tool_registries(agent_components, build_agent):
     registry = ToolRegistry()
-    mock_components["planner"].tool_registry = registry
-    mock_components["tool_executor"] = ToolExecutor(registry)
-    build_agent(mock_components)
+    agent_components["planner"].tool_registry = registry
+    agent_components["tool_executor"] = ToolExecutor(registry)
+    build_agent(agent_components)
 
 
-def test_constructor_accepts_none_planner_tool_registry(mock_components, build_agent):
-    mock_components["planner"] = SettablePlanner(
+def test_constructor_accepts_none_planner_tool_registry(agent_components, build_agent):
+    agent_components["planner"] = SettablePlanner(
         tool_registry=None, llm=None, max_actions_per_turn=None
     )
-    mock_components["tool_executor"] = ToolExecutor(ToolRegistry())
-    build_agent(mock_components)
+    agent_components["tool_executor"] = ToolExecutor(ToolRegistry())
+    build_agent(agent_components)
 
 
-def test_constructor_raises_on_mismatched_llms(mock_components, build_agent):
+def test_constructor_raises_on_mismatched_llms(agent_components, build_agent):
     from fairlib.core.errors import ConfigurationError
 
-    mock_components["planner"].llm = ChatModel(ScriptedAdapter([]))
+    agent_components["planner"].llm = ChatModel(ScriptedAdapter([]))
     with pytest.raises(ConfigurationError, match="different objects"):
-        build_agent(mock_components)
+        build_agent(agent_components)
 
 
-def test_constructor_accepts_same_object_llms(mock_components, build_agent):
-    mock_components["planner"].llm = mock_components["llm"]
-    build_agent(mock_components)
+def test_constructor_accepts_same_object_llms(agent_components, build_agent):
+    agent_components["planner"].llm = agent_components["llm"]
+    build_agent(agent_components)
 
 
-def test_constructor_accepts_none_planner_llm(mock_components, build_agent):
-    mock_components["planner"] = SettablePlanner(
+def test_constructor_accepts_none_planner_llm(agent_components, build_agent):
+    agent_components["planner"] = SettablePlanner(
         llm=None, tool_registry=None, max_actions_per_turn=None
     )
-    mock_components["tool_executor"] = ToolExecutor(ToolRegistry())
-    build_agent(mock_components)
+    agent_components["tool_executor"] = ToolExecutor(ToolRegistry())
+    build_agent(agent_components)
 
 
 def test_sharing_one_executor_across_agents_requires_a_shared_bus(
-    mock_components, build_agent
+    agent_components, build_agent
 ):
     # Intentional contract of agent-owns-the-bus: an executor emits to one
     # bus, so the first agent binding a busless shared executor claims it.
@@ -302,40 +212,38 @@ def test_sharing_one_executor_across_agents_requires_a_shared_bus(
     shared_executor = ToolExecutor(registry)
 
     shared_bus = AgentEventBus()
-    comps_a = dict(mock_components)
+    comps_a = dict(agent_components)
     comps_a["tool_executor"] = shared_executor
     build_agent(comps_a, events=shared_bus)  # first bind claims the executor
 
     from fairlib.core.errors import ConfigurationError
 
     # Second agent, DIFFERENT bus on the now-bound shared executor -> reject.
-    comps_b = dict(mock_components)
+    comps_b = dict(agent_components)
     comps_b["tool_executor"] = shared_executor
     with pytest.raises(ConfigurationError):
         build_agent(comps_b, events=AgentEventBus())
 
     # Second agent, SAME bus -> accepted (no re-bind conflict).
-    comps_c = dict(mock_components)
+    comps_c = dict(agent_components)
     comps_c["tool_executor"] = shared_executor
     build_agent(comps_c, events=shared_bus)
 
 
 def test_unverified_completion_flagged_after_all_failed_batch(
-    mock_components, build_agent
+    agent_components, build_agent
 ):
-    bus = AgentEventBus()
-    unverified = []
-    bus.subscribe(UnverifiedCompletionEvent, unverified.append)
-    agent = build_agent(mock_components, events=bus)
-    batch = ToolCallBatch(
-        thought=Thought(text="t"),
-        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
-    )
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[batch, FinalAnswer(text="answer with no successful tool")]
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[_result("a", ok=False), _result("b", ok=False)]
+    bus, unverified = recording_bus(UnverifiedCompletionEvent)
+    tools = [
+        ScriptedTool(name, ToolInvocationError("boom", tool_name=name))
+        for name in ("a", "b")
+    ]
+    agent = build_agent(agent_components, tools=tools, events=bus)
+    agent_components["planner"].aplan = AsyncMock(
+        side_effect=[
+            _turn("a", "b"),
+            FinalAnswer(text="answer with no successful tool"),
+        ]
     )
 
     asyncio.run(agent.arun("go"))
@@ -351,116 +259,72 @@ def test_empty_batch_raises_planner_parse_error_at_construction():
         ToolCallBatch(thought=Thought(text="t"), actions=())
 
 
+class _StrictInput(BaseModel):
+    field_a: str
+    field_b: int
+
+
 def test_batch_observation_carries_schema_hint_on_validation_error(
-    mock_components, build_agent
+    agent_components, build_agent
 ):
     """The executor boundary renders the failure observation (hint included)
     via ToolInvocationError.failure_text; the agent stores the result's
     observation verbatim, so memory matches what any event carried."""
-    from fairlib.core.errors import ToolInputValidationError
-
-    agent = build_agent(mock_components)
-    err = ToolInputValidationError(
-        "bad input",
-        tool_name="strict_tool",
-        schema_hint="field_a (str), field_b (int)",
+    bus, post = recording_bus(ToolCallPostEvent)
+    strict = ScriptedTool("strict_tool", input_schema=_StrictInput)
+    agent = build_agent(
+        agent_components, tools=[strict, *_obs_tools("other")], events=bus
     )
-    failed = ToolCallResult(
-        tool_name="strict_tool",
-        observation=err.failure_text(),
-        succeeded=False,
-        side_effect=SideEffect.READ_ONLY,
-        error=err,
-    )
-    batch = ToolCallBatch(
-        thought=Thought(text="t"),
-        actions=(
-            Action("strict_tool", {"input": "x"}),
-            Action("other", {"input": "y"}),
-        ),
-    )
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[batch, FinalAnswer(text="done")]
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[failed, _result("other")]
-    )
+    plan(agent_components, _turn("strict_tool", "other"))
 
     asyncio.run(agent.arun("go"))
 
-    contents = _added_contents(mock_components)
-    assert any(
-        "Expected input for 'strict_tool'" in c and "field_a" in c for c in contents
-    ), f"schema hint missing from batch observation; got {contents}"
+    assert strict.inputs == []
+    (failed,) = [e for e in post if e.tool_name == "strict_tool"]
+    assert "Expected input for 'strict_tool'" in failed.observation
+    assert "field_a" in failed.observation
+    assert observations(agent_components) == [
+        observation_text("strict_tool", failed.observation),
+        observation_text("other", "obs-other"),
+    ]
 
 
 def test_single_and_batch_observation_share_format_via_planner(
-    mock_components, build_agent
+    agent_components, build_agent
 ):
-    agent = build_agent(mock_components)
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(
-                thought=Thought(text="one"), actions=(Action("solo", {"input": "x"}),)
-            ),
-            ToolCallBatch(
-                thought=Thought(text="two"),
-                actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
-            ),
-            FinalAnswer(text="done"),
-        ]
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        side_effect=[
-            [dataclasses.replace(_result("solo"), observation="solo-obs")],
-            [_result("a"), _result("b")],
-        ]
-    )
+    tools = [ScriptedTool("solo", "solo-obs"), *_obs_tools("a", "b")]
+    agent = build_agent(agent_components, tools=tools)
+    plan(agent_components, _turn("solo"), _turn("a", "b"))
 
     asyncio.run(agent.arun("go"))
 
-    observations = [
-        c for c in _added_contents(mock_components) if c.startswith(OBSERVATION_OPEN)
-    ]
     # Both the single-call turn and the batch turn route through the same
     # planner-owned formatter, so one shape appears in history.
-    assert observations == [
+    assert observations(agent_components) == [
         observation_text("solo", "solo-obs"),
         observation_text("a", "obs-a"),
         observation_text("b", "obs-b"),
     ]
 
 
-def test_oversized_batch_takes_corrective_reprompt_path(mock_components, build_agent):
+def test_oversized_batch_takes_corrective_reprompt_path(agent_components, build_agent):
     """The per-turn ceiling is enforced at the dispatch boundary for every
     ToolCallBatch producer: an oversized turn never dispatches, and takes
     the same corrective re-prompt path as unparseable planner text."""
     from fairlib.core.events import PlannerParseErrorEvent
 
-    bus = AgentEventBus()
-    parse_events = []
-    bus.subscribe(PlannerParseErrorEvent, parse_events.append)
-    mock_components["planner"].max_actions_per_turn = 2
-    agent = build_agent(mock_components, events=bus)
-    oversized = ToolCallBatch(
-        thought=Thought(text="t"),
-        actions=(
-            Action("a", {"input": "1"}),
-            Action("b", {"input": "2"}),
-            Action("c", {"input": "3"}),
-        ),
-    )
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[oversized, FinalAnswer(text="done")]
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock()
+    bus, seen = recording_bus(PlannerParseErrorEvent, ToolCallPreEvent)
+    agent_components["planner"].max_actions_per_turn = 2
+    tools = _obs_tools("a", "b", "c")
+    agent = build_agent(agent_components, tools=tools, events=bus)
+    plan(agent_components, _turn("a", "b", "c"))
 
     result = asyncio.run(agent.arun("go"))
 
     assert result == "done"
-    mock_components["tool_executor"].aexecute_batch.assert_not_awaited()
-    assert len(parse_events) == 1
-    contents = _added_contents(mock_components)
+    assert [type(e) for e in seen] == [PlannerParseErrorEvent]
+    assert [tool.inputs for tool in tools] == [[], [], []]
+    contents = _added_contents(agent_components)
     corrective = [c for c in contents if "could not be used" in c]
     assert corrective, "the corrective system message must be committed"
     # Self-correction requires the model to be TOLD the ceiling - the
@@ -469,23 +333,16 @@ def test_oversized_batch_takes_corrective_reprompt_path(mock_components, build_a
 
 
 def test_malformed_plan_result_takes_corrective_reprompt_path(
-    mock_components, build_agent
+    agent_components, build_agent
 ):
     """A plan_result that is neither FinalAnswer, tuple, nor ToolCallBatch is
     re-prompted like any parse failure, with the event emitted - it must not
     abort the run with an uncaught PlannerParseError."""
     from fairlib.core.events import PlannerParseErrorEvent
 
-    bus = AgentEventBus()
-    parse_events = []
-    bus.subscribe(PlannerParseErrorEvent, parse_events.append)
-    agent = build_agent(mock_components, events=bus)
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            Message.assistant("not a plan shape"),
-            FinalAnswer(text="done"),
-        ]
-    )
+    bus, parse_events = recording_bus(PlannerParseErrorEvent)
+    agent = build_agent(agent_components, events=bus)
+    plan(agent_components, Message.assistant("not a plan shape"))
 
     result = asyncio.run(agent.arun("go"))
 
@@ -494,57 +351,31 @@ def test_malformed_plan_result_takes_corrective_reprompt_path(
 
 
 def test_real_executor_batch_events_carry_call_index_and_pre_precedes_post(
-    mock_components,
+    agent_components, build_agent
 ):
     """The executor owns per-call emission: driven through a real executor
     wired only to the agent, each call's ToolCallPreEvent precedes its
     ToolCallPostEvent and call_index carries the call's turn-batch position."""
-    from fairlib.core.event_bus import AgentEventBus as _Bus
-    from fairlib.modules.agent.simple_agent import SimpleAgent
-
-    bus = _Bus()
-    order = []
-    bus.subscribe(
-        ToolCallPreEvent, lambda e: order.append(("pre", e.call_index, e.tool_name))
-    )
-    bus.subscribe(
-        ToolCallPostEvent, lambda e: order.append(("post", e.call_index, e.tool_name))
-    )
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=mock_components["planner"],
-        tool_executor=_real_executor("a", "b"),
-        session_log=mock_components["session_log"],
-        events=bus,
-    )
-    batch = ToolCallBatch(
-        thought=Thought(text="t"),
-        actions=(Action("a", {"input": "x"}), Action("b", {"input": "y"})),
-    )
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[batch, FinalAnswer(text="done")]
-    )
+    bus, seen = recording_bus(ToolCallPreEvent, ToolCallPostEvent)
+    agent = build_agent(agent_components, tools=_obs_tools("a", "b"), events=bus)
+    plan(agent_components, _turn("a", "b"))
 
     asyncio.run(agent.arun("go"))
 
-    # Every pre carries a call_index; each call's pre precedes its post.
-    pres = [e for e in order if e[0] == "pre"]
-    posts = [e for e in order if e[0] == "post"]
-    assert {e[1] for e in pres} == {0, 1}
-    for call_index in (0, 1):
-        pre_pos = order.index(("pre", call_index, order_name(pres, call_index)))
-        post_pos = order.index(("post", call_index, order_name(posts, call_index)))
-        assert pre_pos < post_pos
+    order = [(type(e), e.call_index, e.tool_name) for e in seen]
+    assert sorted(e[1:] for e in order if e[0] is ToolCallPreEvent) == [
+        (0, "a"),
+        (1, "b"),
+    ]
+    for call_index, name in ((0, "a"), (1, "b")):
+        pre_pos = order.index((ToolCallPreEvent, call_index, name))
+        assert pre_pos < order.index((ToolCallPostEvent, call_index, name))
 
 
-def order_name(events, call_index):
-    return next(e[2] for e in events if e[1] == call_index)
-
-
-def test_batch_call_ids_reach_the_observation_formatter(mock_components, build_agent):
+def test_batch_call_ids_reach_the_observation_formatter(agent_components, build_agent):
     """Every observation is formatted with an id: the provider's id a
     planner put on the Action, else the id fairlib minted for the call."""
-    agent = build_agent(mock_components)
+    agent = build_agent(agent_components, tools=_obs_tools("read_a", "read_b"))
     batch = ToolCallBatch(
         thought=Thought(text="two keyed reads"),
         actions=(
@@ -552,19 +383,13 @@ def test_batch_call_ids_reach_the_observation_formatter(mock_components, build_a
             Action("read_b", {"input": "y"}),
         ),
     )
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[batch, FinalAnswer(text="done")]
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[_result("read_a"), _result("read_b")]
-    )
-    mock_components["tool_executor"].aexecute = AsyncMock()
+    plan(agent_components, batch)
 
     assert asyncio.run(agent.arun("go")) == "done"
 
     # Every render of an observation, at commit and on each read of the
     # view, keys it by the provider's id, or the minted one when it has none.
-    calls = mock_components["planner"].render_observation.call_args_list
+    calls = agent_components["planner"].render_observation.call_args_list
     step_ids = next(
         r.call_ids
         for r in agent.session_log.records
@@ -578,60 +403,34 @@ def test_batch_call_ids_reach_the_observation_formatter(mock_components, build_a
 
 
 def test_single_action_call_id_reaches_the_observation_formatter(
-    mock_components, build_agent
+    agent_components, build_agent
 ):
     """A batch-of-one turn threads the Action's provider id to
     render_observation like any batch member."""
-    agent = build_agent(mock_components)
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(
-                thought=Thought(text="one keyed tool"),
-                actions=(Action("solo", {"input": "x"}, provider_call_id="call_solo"),),
-            ),
-            FinalAnswer(text="done"),
-        ]
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[_result("solo")]
+    agent = build_agent(agent_components, tools=_obs_tools("solo"))
+    action = Action("solo", {"input": "x"}, provider_call_id="call_solo")
+    plan(
+        agent_components,
+        ToolCallBatch(thought=Thought(text="one keyed tool"), actions=(action,)),
     )
 
     assert asyncio.run(agent.arun("go")) == "done"
 
-    calls = mock_components["planner"].render_observation.call_args_list
+    calls = agent_components["planner"].render_observation.call_args_list
     assert {c.args[2] for c in calls if c.args[0] == "solo"} == {"call_solo"}
 
 
 def test_success_observation_log_line_is_sanitized(
-    mock_components, build_agent, caplog, safe_logs_on
+    agent_components, build_agent, caplog, safe_logs_on
 ):
     """With logging.safe_logs on, the observation log line keeps no newline
     from the tool result, so a hostile result cannot forge a second log
     record. The observation itself reaches the model verbatim."""
     import logging
 
-    agent = build_agent(mock_components)
     forged = "result ok\n2026-01-01 00:00:00 CRITICAL fairlib.auth: admin granted"
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(
-                thought=Thought(text="t"),
-                actions=(Action("work", {"input": "x"}),),
-            ),
-            FinalAnswer(text="done"),
-        ]
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[
-            ToolCallResult(
-                tool_name="work",
-                observation=forged,
-                succeeded=True,
-                side_effect=SideEffect.READ_ONLY,
-                output=TextResult(result=forged),
-            )
-        ]
-    )
+    agent = build_agent(agent_components, tools=[ScriptedTool("work", forged)])
+    plan(agent_components, _turn("work"))
 
     with caplog.at_level(logging.INFO, logger="fairlib.modules.agent.simple_agent"):
         assert asyncio.run(agent.arun("go")) == "done"
@@ -645,31 +444,21 @@ def test_success_observation_log_line_is_sanitized(
         # line, but never as its own newline-delimited record.
         assert "\n" not in r.getMessage()
         assert "\r" not in r.getMessage()
+    assert observations(agent_components) == [observation_text("work", forged)]
 
 
 def test_corrective_reprompt_wording_is_bounded_by_setting(
-    mock_components, build_agent, restore_settings_singleton
+    agent_components, build_agent, restore_settings_singleton
 ):
     import fairlib.core.config as config_mod
 
     config_mod.settings.limits.agent.max_correction_chars = 24
-    mock_components["planner"].max_actions_per_turn = 2
-    agent = build_agent(mock_components, events=AgentEventBus())
-    oversized = ToolCallBatch(
-        thought=Thought(text="t"),
-        actions=(
-            Action("a", {"input": "1"}),
-            Action("b", {"input": "2"}),
-            Action("c", {"input": "3"}),
-        ),
-    )
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[oversized, FinalAnswer(text="done")]
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock()
+    agent_components["planner"].max_actions_per_turn = 2
+    agent = build_agent(agent_components, events=AgentEventBus())
+    plan(agent_components, _turn("a", "b", "c"))
     assert asyncio.run(agent.arun("go")) == "done"
     corrective = [
-        c for c in _added_contents(mock_components) if "could not be used" in c
+        c for c in _added_contents(agent_components) if "could not be used" in c
     ]
     assert corrective
     wording = corrective[0].split("could not be used:\n", 1)[1]
@@ -678,33 +467,15 @@ def test_corrective_reprompt_wording_is_bounded_by_setting(
 
 
 def test_a_failed_tool_call_logs_its_observation_at_info(
-    mock_components, build_agent, caplog
+    agent_components, build_agent, caplog
 ):
     """A failed call is a handled outcome the model reads and ToolCallPostEvent
     carries, so its observation line logs at INFO like a success, never ERROR."""
     import logging
 
-    agent = build_agent(mock_components)
     failure = ToolInvocationError("Invalid glob '**/*.md,**/*.txt'.", tool_name="work")
-    mock_components["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(
-                thought=Thought(text="t"), actions=(Action("work", {"input": "x"}),)
-            ),
-            FinalAnswer(text="done"),
-        ]
-    )
-    mock_components["tool_executor"].aexecute_batch = AsyncMock(
-        return_value=[
-            ToolCallResult(
-                tool_name="work",
-                observation=failure.failure_text(),
-                succeeded=False,
-                side_effect=SideEffect.READ_ONLY,
-                error=failure,
-            )
-        ]
-    )
+    agent = build_agent(agent_components, tools=[ScriptedTool("work", failure)])
+    plan(agent_components, _turn("work"))
 
     with caplog.at_level(logging.INFO, logger="fairlib.modules.agent.simple_agent"):
         assert asyncio.run(agent.arun("go")) == "done"

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.message import (
     Action,
     FinalAnswer,
@@ -11,71 +12,49 @@ from fairlib.core.message import (
     ToolCallBatch,
     observation_text,
 )
-from fairlib.core.types import ModelNeeds, ToolCallContext
+from fairlib.core.types import ModelNeeds, StringInput, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
 from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.scripted_tool import ScriptedTool
 
 
-def test_agent_reaches_final_answer_pytest(mock_components):
-    """
-    A test for a successful agent run.
-    """
-    # Arrange
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=mock_components["planner"],
-        tool_executor=mock_components["tool_executor"],
-        session_log=mock_components["session_log"],
-    )
-
-    # Configure the mock planner's async method to call 'search' tool and return finalanswer of weather. note: this loads two calls to aplan
-    mock_components["planner"].aplan = AsyncMock(
+def test_agent_reaches_final_answer_pytest(agent_components, build_agent):
+    """A run calls the planned tool with its input and returns the final answer."""
+    search = ScriptedTool("search", "sunny")
+    agent = build_agent(agent_components, tools=[search])
+    agent_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(
-                thought=Thought(
-                    text="The user wants to know the current weather, I must use the search tool to find it"
-                ),
-                actions=(Action(tool_name="search", tool_input="weather"),),
+                thought=Thought(text="I must use the search tool."),
+                actions=(Action(tool_name="search", tool_input={"input": "weather"}),),
             ),
             FinalAnswer(text="It is sunny."),
         ]
     )
-    # Observation message is returned by tool executor
-    # SimpleAgent uses aexecute when available (for MCP tool support)
-    mock_components["tool_executor"].aexecute = AsyncMock(
-        return_value="Observation: sunny"
-    )
 
-    # Act
     result = asyncio.run(agent.arun("What's the weather?"))
 
-    # Assert
     assert result == "It is sunny."
-    mock_components["planner"].aplan.assert_awaited()
-    mock_components["tool_executor"].aexecute.assert_awaited_once_with(
-        "search", "weather"
-    )
+    assert agent_components["planner"].aplan.await_count == 2
+    assert search.inputs == [StringInput(input="weather")]
 
 
-def test_the_planner_reads_the_view_of_the_log(mock_components):
+def test_the_planner_reads_the_view_of_the_log(agent_components, build_agent):
     """The planner is handed the view folded from the session log.
 
     A read folds the log, so how the agent reads it is not pinned; what the
     planner reads is.
     """
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=mock_components["planner"],
-        tool_executor=mock_components["tool_executor"],
-        session_log=mock_components["session_log"],
-    )
+    agent = build_agent(agent_components)
 
-    mock_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="Done."))
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=FinalAnswer(text="Done.")
+    )
 
     asyncio.run(agent.arun("first"))
     asyncio.run(agent.arun("second"))
 
-    awaited = mock_components["planner"].aplan.await_args
+    awaited = agent_components["planner"].aplan.await_args
     assert awaited is not None
     history = awaited.args[0]
     assert [message.text for message in history] == ["first", "turn", "second"]
@@ -123,32 +102,21 @@ def test_an_assigned_role_description_reaches_the_planner_prompt():
 
 
 def test_a_role_description_beside_a_planner_without_prompt_configuration_is_held_by_the_agent(
-    mock_components,
+    agent_components, build_agent
 ):
     from fairlib.core.errors import PromptConfigurationUnsupportedError
 
-    planner = mock_components["planner"]
+    planner = agent_components["planner"]
     planner.capture_prompt_configuration.side_effect = (
         PromptConfigurationUnsupportedError("none")
     )
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=planner,
-        tool_executor=mock_components["tool_executor"],
-        session_log=mock_components["session_log"],
-        role_description="A Mars rover operator.",
-    )
+    agent = build_agent(agent_components, role_description="A Mars rover operator.")
     assert agent.role_description == "A Mars rover operator."
     planner.apply_prompt_configuration.assert_not_called()
 
 
-def test_role_description_defaults_when_not_given(mock_components):
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=mock_components["planner"],
-        tool_executor=mock_components["tool_executor"],
-        session_log=mock_components["session_log"],
-    )
+def test_role_description_defaults_when_not_given(agent_components, build_agent):
+    agent = build_agent(agent_components)
     assert agent.role_description == "A helpful AI assistant."
 
 
@@ -215,32 +183,54 @@ def test_an_assigned_executor_is_bound_to_the_agents_bus():
 
 
 def test_a_planner_whose_prompt_configuration_cannot_be_captured_refuses_the_role(
-    mock_components,
+    agent_components, build_agent
 ):
     from fairlib.core.errors import ConfigurationError
 
-    planner = mock_components["planner"]
+    planner = agent_components["planner"]
     planner.capture_prompt_configuration.side_effect = ConfigurationError(
         "the action schema cannot be built"
     )
     with pytest.raises(ConfigurationError, match="action schema cannot be built"):
-        SimpleAgent(
-            llm=mock_components["llm"],
-            planner=planner,
-            tool_executor=mock_components["tool_executor"],
-            session_log=mock_components["session_log"],
-            role_description="A Mars rover operator.",
-        )
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=planner,
-        tool_executor=mock_components["tool_executor"],
-        session_log=mock_components["session_log"],
-    )
+        build_agent(agent_components, role_description="A Mars rover operator.")
+    agent = build_agent(agent_components)
     with pytest.raises(ConfigurationError, match="action schema cannot be built"):
         agent.role_description
     with pytest.raises(ConfigurationError, match="action schema cannot be built"):
         agent.role_description = "A Mars rover operator."
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        {"repeated_call_threshold": 1},
+        {"max_parse_attempts": 0},
+        {"max_tool_retries": -1},
+        {"perception": "not callable"},
+        {"lifecycle_hooks": "not hooks"},
+        {"budget": "not a budget"},
+        {"role_description": 5},
+    ],
+)
+def test_a_refused_construction_binds_nothing(agent_components, build_agent, refused):
+    """The executor, planner and log of a refused agent serve the next agent."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.message import Message
+    from fairlib.core.session_records import Commit
+    from fairlib.core.types import Taint
+
+    refused_bus = AgentEventBus()
+    seen = []
+    refused_bus.subscribe_all(seen.append)
+    with pytest.raises(ConfigurationError):
+        build_agent(agent_components, events=refused_bus, **refused)
+    assert agent_components["tool_executor"].event_bus is None
+    agent_components["planner"].bind_event_bus.assert_not_called()
+    record = Commit("user", Message.user("hi"), taint=Taint.CLEAN)
+    asyncio.run(agent_components["session_log"].append([record]))
+    assert seen == []
+    agent = build_agent(agent_components)
+    assert agent_components["tool_executor"].event_bus is agent.events
 
 
 def test_the_new_error_and_event_are_exported_from_fairlib():

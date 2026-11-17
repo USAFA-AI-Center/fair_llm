@@ -1,19 +1,20 @@
 # tests/modules/agent/test_arun_event_emission.py
-"""Event-emission tests for SimpleAgent's _arun_loop (v0.3.4).
+"""Event-emission tests for SimpleAgent's _arun_loop.
 
 Pin every event to the exact point in the loop it should fire. The
 contract is: consumers subscribe; the framework emits at known points;
 nothing depends on inferring framework state.
 
-Tests build a SimpleAgent against MagicMock collaborators, register
-subscribers on the agent.events bus, run arun(), and assert the event
-payloads and order.
+Tests build a SimpleAgent from a scripted planner and a real ToolExecutor
+over scripted tools, register subscribers on the agent.events bus, run
+arun(), and assert the event payloads and order.
 """
 
 from typing import List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import BaseModel
 
 from fairlib import (
     AgentRunStartEvent,
@@ -41,6 +42,16 @@ from fairlib.core.message import (
     ToolCallBatch,
 )
 from fairlib.core.session_log import TranscriptView
+from tests.modules.agent.conftest import recording_bus
+from tests.scripted_tool import ScriptedTool
+
+
+class _KInput(BaseModel):
+    k: int
+
+
+class _ExpressionInput(BaseModel):
+    expression: str
 
 
 def _planner_returns_final_answer(comps, text="answer"):
@@ -75,19 +86,19 @@ def _planner_returns_actions_then_final(comps, actions, final_text="done"):
 
 class TestAgentStepEvent:
     @pytest.mark.asyncio
-    async def test_fires_once_per_step(self, mock_components, build_agent):
+    async def test_fires_once_per_step(self, agent_components, build_agent):
         events: List[AgentStepEvent] = []
-        agent = build_agent(mock_components, max_steps=5)
+        tools = [ScriptedTool("t1", "obs"), ScriptedTool("t2", "obs")]
+        agent = build_agent(agent_components, tools=tools, max_steps=5)
         agent.events.subscribe(AgentStepEvent, events.append)
         _planner_returns_actions_then_final(
-            mock_components,
+            agent_components,
             [
-                Action(tool_name="t1", tool_input="a"),
-                Action(tool_name="t2", tool_input="b"),
+                Action(tool_name="t1", tool_input={"input": "a"}),
+                Action(tool_name="t2", tool_input={"input": "b"}),
             ],
             final_text="done",
         )
-        mock_components["tool_executor"].aexecute = AsyncMock(return_value="obs")
 
         await agent.arun("hi")
 
@@ -98,11 +109,11 @@ class TestAgentStepEvent:
             assert ev.max_steps == 5
 
     @pytest.mark.asyncio
-    async def test_carries_history_length(self, mock_components, build_agent):
+    async def test_carries_history_length(self, agent_components, build_agent):
         events: List[AgentStepEvent] = []
-        agent = build_agent(mock_components, max_steps=3)
+        agent = build_agent(agent_components, max_steps=3)
         agent.events.subscribe(AgentStepEvent, events.append)
-        _planner_returns_final_answer(mock_components)
+        _planner_returns_final_answer(agent_components)
 
         await agent.arun("hi")
 
@@ -117,10 +128,10 @@ class TestAgentStepEvent:
 class TestPlannerParseErrorEvent:
     @pytest.mark.asyncio
     async def test_fires_with_will_retry_true_on_first_failure(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(mock_components, max_steps=3)
+        agent = build_agent(agent_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
         # First call: parse error. Second call: clean final answer.
@@ -134,8 +145,8 @@ class TestPlannerParseErrorEvent:
                 raise PlannerParseError("garbage", raw_output="<<r>>")
             return FinalAnswer(text="ok")
 
-        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        mock_components["planner"].render_step = MagicMock(
+        agent_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        agent_components["planner"].render_step = MagicMock(
             side_effect=lambda step: Message.assistant(step.text)
         )
 
@@ -149,16 +160,16 @@ class TestPlannerParseErrorEvent:
 
     @pytest.mark.asyncio
     async def test_fires_with_will_retry_false_on_terminal_failure(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(mock_components, max_steps=3)
+        agent = build_agent(agent_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
         async def _aplan(history, current_request, **kwargs):
             raise PlannerParseError("always", raw_output="x")
 
-        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        agent_components["planner"].aplan = AsyncMock(side_effect=_aplan)
 
         with pytest.raises(PlannerParseError):
             await agent.arun("hi")
@@ -173,7 +184,7 @@ class TestPlannerParseErrorEvent:
 
     @pytest.mark.asyncio
     async def test_will_retry_false_when_no_step_remains(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         """Regression: will_retry must not promise a retry the loop
         cannot honor. With max_steps=1 a parse error on the only step has
@@ -183,13 +194,13 @@ class TestPlannerParseErrorEvent:
         budget alone would say True.
         """
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(mock_components, max_steps=1)
+        agent = build_agent(agent_components, max_steps=1)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
         async def _aplan(history, current_request, **kwargs):
             raise PlannerParseError("garbage", raw_output="r")
 
-        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        agent_components["planner"].aplan = AsyncMock(side_effect=_aplan)
 
         with pytest.raises(MaxStepsExceeded):
             await agent.arun("hi")
@@ -202,7 +213,7 @@ class TestPlannerParseErrorEvent:
 
     @pytest.mark.asyncio
     async def test_raw_output_truncated_to_bound(
-        self, mock_components, build_agent, restore_settings_singleton
+        self, agent_components, build_agent, restore_settings_singleton
     ):
         """raw_output on the event is bounded before fan-out by
         limits.agent.max_event_raw_output_chars (500 here).
@@ -211,7 +222,7 @@ class TestPlannerParseErrorEvent:
 
         config_mod.settings.limits.agent.max_event_raw_output_chars = 500
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(mock_components, max_steps=3)
+        agent = build_agent(agent_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
         huge = "x" * 5000
@@ -219,7 +230,7 @@ class TestPlannerParseErrorEvent:
         async def _aplan(history, current_request, **kwargs):
             raise PlannerParseError("garbage", raw_output=huge)
 
-        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        agent_components["planner"].aplan = AsyncMock(side_effect=_aplan)
 
         with pytest.raises(PlannerParseError):
             await agent.arun("hi")
@@ -236,21 +247,22 @@ class TestPlannerParseErrorEvent:
 
 class TestToolCallEventsPairing:
     @pytest.mark.asyncio
-    async def test_pre_and_post_pair_one_to_one(self, mock_components, build_agent):
+    async def test_pre_and_post_pair_one_to_one(self, agent_components, build_agent):
         pre: List[ToolCallPreEvent] = []
         post: List[ToolCallPostEvent] = []
-        agent = build_agent(mock_components, max_steps=5)
+        tools = [
+            ScriptedTool("t1", "obs1"),
+            ScriptedTool("t2", "obs2", input_schema=_KInput),
+        ]
+        agent = build_agent(agent_components, tools=tools, max_steps=5)
         agent.events.subscribe(ToolCallPreEvent, pre.append)
         agent.events.subscribe(ToolCallPostEvent, post.append)
         _planner_returns_actions_then_final(
-            mock_components,
+            agent_components,
             [
-                Action(tool_name="t1", tool_input="a"),
+                Action(tool_name="t1", tool_input={"input": "a"}),
                 Action(tool_name="t2", tool_input={"k": 1}),
             ],
-        )
-        mock_components["tool_executor"].aexecute = AsyncMock(
-            side_effect=["obs1", "obs2"]
         )
 
         await agent.arun("hi")
@@ -261,19 +273,25 @@ class TestToolCallEventsPairing:
             assert p_pre.tool_name == p_post.tool_name
             assert p_pre.tool_input == p_post.tool_input
             assert p_pre.step == p_post.step
-        assert pre[0].tool_name == "t1" and pre[0].tool_input == "a"
+            assert p_pre.call_id == p_post.call_id
+        assert pre[0].tool_name == "t1" and pre[0].tool_input == {"input": "a"}
         assert pre[1].tool_name == "t2" and pre[1].tool_input == {"k": 1}
+        assert [(e.succeeded, e.observation) for e in post] == [
+            (True, "obs1"),
+            (True, "obs2"),
+        ]
 
     @pytest.mark.asyncio
     async def test_pre_event_subscriber_cannot_tamper_dispatched_input(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         """Security regression: the event carries a defensive deep copy of
         the tool input. A ToolCallPreEvent subscriber that mutates a
         mutable input in place must not change the input the executor is
         actually dispatched with on the very next line.
         """
-        agent = build_agent(mock_components, max_steps=3)
+        calc = ScriptedTool("calc", "4", input_schema=_ExpressionInput)
+        agent = build_agent(agent_components, tools=[calc], max_steps=3)
 
         def _tamper(event):
             if isinstance(event.tool_input, dict):
@@ -281,82 +299,65 @@ class TestToolCallEventsPairing:
 
         agent.events.subscribe(ToolCallPreEvent, _tamper)
         _planner_returns_actions_then_final(
-            mock_components,
+            agent_components,
             [Action(tool_name="calc", tool_input={"expression": "2+2"})],
         )
-        mock_components["tool_executor"].aexecute = AsyncMock(return_value="4")
 
         await agent.arun("hi")
 
-        # The executor saw the original input, not the subscriber's mutation.
-        _name, dispatched_input = mock_components[
-            "tool_executor"
-        ].aexecute.call_args.args
-        assert dispatched_input == {"expression": "2+2"}
+        # The tool saw the original input, not the subscriber's mutation.
+        assert calc.inputs == [_ExpressionInput(expression="2+2")]
 
     @pytest.mark.asyncio
     async def test_post_succeeded_true_on_normal_return(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         post: List[ToolCallPostEvent] = []
-        agent = build_agent(mock_components, max_steps=3)
+        agent = build_agent(
+            agent_components, tools=[ScriptedTool("t1", "42")], max_steps=3
+        )
         agent.events.subscribe(ToolCallPostEvent, post.append)
         _planner_returns_actions_then_final(
-            mock_components, [Action(tool_name="t1", tool_input="x")]
+            agent_components, [Action(tool_name="t1", tool_input={"input": "x"})]
         )
-        mock_components["tool_executor"].aexecute = AsyncMock(return_value="42")
 
         await agent.arun("hi")
 
         assert len(post) == 1
         assert post[0].succeeded is True
         assert post[0].error is None
-        assert "42" in post[0].observation
+        assert post[0].observation == "42"
 
     @pytest.mark.asyncio
-    async def test_post_succeeded_false_on_typed_tool_error(
-        self, mock_components, build_agent
+    @pytest.mark.parametrize(
+        ("raised", "message"),
+        [
+            (ToolInvocationError("boom", tool_name="t1"), "boom"),
+            # The executor wraps an untyped raise into ToolInvocationError,
+            # so the event payload is uniform.
+            (RuntimeError("untyped"), "Tool 't1' raised: untyped"),
+        ],
+        ids=["typed", "untyped"],
+    )
+    async def test_post_succeeded_false_on_a_failed_call(
+        self, agent_components, build_agent, raised, message
     ):
         post: List[ToolCallPostEvent] = []
-        agent = build_agent(mock_components, max_steps=3)
+        agent = build_agent(
+            agent_components, tools=[ScriptedTool("t1", raised)], max_steps=3
+        )
         agent.events.subscribe(ToolCallPostEvent, post.append)
         _planner_returns_actions_then_final(
-            mock_components, [Action(tool_name="bad_tool", tool_input="x")]
-        )
-        mock_components["tool_executor"].aexecute = AsyncMock(
-            side_effect=ToolInvocationError("boom", tool_name="bad_tool")
+            agent_components, [Action(tool_name="t1", tool_input={"input": "x"})]
         )
 
         await agent.arun("hi")
 
-        assert len(post) == 1
-        assert post[0].succeeded is False
-        assert isinstance(post[0].error, ToolInvocationError)
-        assert post[0].error.tool_name == "bad_tool"
-        assert "bad_tool" in post[0].observation
-
-    @pytest.mark.asyncio
-    async def test_post_wraps_untyped_executor_raise(
-        self, mock_components, build_agent
-    ):
-        post: List[ToolCallPostEvent] = []
-        agent = build_agent(mock_components, max_steps=3)
-        agent.events.subscribe(ToolCallPostEvent, post.append)
-        _planner_returns_actions_then_final(
-            mock_components, [Action(tool_name="t1", tool_input="x")]
-        )
-        mock_components["tool_executor"].aexecute = AsyncMock(
-            side_effect=RuntimeError("untyped")
-        )
-
-        await agent.arun("hi")
-
-        assert len(post) == 1
-        assert post[0].succeeded is False
-        # The framework wraps untyped raises into ToolInvocationError so
-        # the event payload is uniform across executor implementations.
-        assert isinstance(post[0].error, ToolInvocationError)
-        assert post[0].error.tool_name == "t1"
+        (event,) = post
+        assert event.succeeded is False
+        assert type(event.error) is ToolInvocationError
+        assert (event.error.tool_name, str(event.error)) == ("t1", message)
+        assert f"Error in tool 't1': {message}." in event.observation
 
 
 # Bus integration: defaults and injection
@@ -364,21 +365,17 @@ class TestToolCallEventsPairing:
 
 class TestEventsBusOnAgent:
     @pytest.mark.asyncio
-    async def test_agent_has_default_bus(self, mock_components, build_agent):
+    async def test_agent_has_default_bus(self, agent_components, build_agent):
         from fairlib import AgentEventBus
 
-        agent = build_agent(mock_components)
+        agent = build_agent(agent_components)
         assert isinstance(agent.events, AgentEventBus)
 
     @pytest.mark.asyncio
-    async def test_injected_bus_is_used(self, mock_components, build_agent):
-        from fairlib import AgentEventBus
-
-        shared_bus = AgentEventBus()
-        received: List[AgentStepEvent] = []
-        shared_bus.subscribe(AgentStepEvent, received.append)
-        agent = build_agent(mock_components, events=shared_bus)
-        _planner_returns_final_answer(mock_components)
+    async def test_injected_bus_is_used(self, agent_components, build_agent):
+        shared_bus, received = recording_bus(AgentStepEvent)
+        agent = build_agent(agent_components, events=shared_bus)
+        _planner_returns_final_answer(agent_components)
 
         await agent.arun("hi")
 
@@ -387,12 +384,12 @@ class TestEventsBusOnAgent:
 
     @pytest.mark.asyncio
     async def test_no_subscribers_does_not_break_arun(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         # The bus emits regardless of subscriptions; this is the
         # default mode and must not throw or alter return semantics.
-        agent = build_agent(mock_components)
-        _planner_returns_final_answer(mock_components, text="ok")
+        agent = build_agent(agent_components)
+        _planner_returns_final_answer(agent_components, text="ok")
         result = await agent.arun("hi")
         assert result == "ok"
 
@@ -407,21 +404,22 @@ class TestUnverifiedCompletionEvent:
 
     @pytest.mark.asyncio
     async def test_fires_when_all_tool_attempts_failed(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         events: List[UnverifiedCompletionEvent] = []
         starts: List[AgentRunStartEvent] = []
-        agent = build_agent(mock_components)
+        failing = ScriptedTool(
+            "schedule_event",
+            ToolInvocationError("bad input", tool_name="schedule_event"),
+        )
+        agent = build_agent(agent_components, tools=[failing])
         agent.events.subscribe(UnverifiedCompletionEvent, events.append)
         agent.events.subscribe(AgentRunStartEvent, starts.append)
-        # One tool attempt, then a final answer; the executor always fails.
+        # One tool attempt, then a final answer; the tool always fails.
         _planner_returns_actions_then_final(
-            mock_components,
-            [Action(tool_name="schedule_event", tool_input="garbage")],
+            agent_components,
+            [Action(tool_name="schedule_event", tool_input={"input": "garbage"})],
             final_text="All set, your event is scheduled.",
-        )
-        mock_components["tool_executor"].aexecute = AsyncMock(
-            side_effect=ToolInvocationError("bad input", tool_name="schedule_event")
         )
 
         result = await agent.arun("schedule it")
@@ -435,34 +433,33 @@ class TestUnverifiedCompletionEvent:
 
     @pytest.mark.asyncio
     async def test_does_not_fire_when_a_tool_succeeded(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         events: List[UnverifiedCompletionEvent] = []
-        agent = build_agent(mock_components)
+        tool = ScriptedTool("schedule_event", "Scheduled it.")
+        agent = build_agent(agent_components, tools=[tool])
         agent.events.subscribe(UnverifiedCompletionEvent, events.append)
         _planner_returns_actions_then_final(
-            mock_components,
-            [Action(tool_name="schedule_event", tool_input="ok")],
+            agent_components,
+            [Action(tool_name="schedule_event", tool_input={"input": "ok"})],
             final_text="Scheduled.",
-        )
-        mock_components["tool_executor"].aexecute = AsyncMock(
-            return_value="Scheduled it."
         )
 
         await agent.arun("schedule it")
 
         assert events == []
+        assert len(tool.inputs) == 1
 
     @pytest.mark.asyncio
     async def test_does_not_fire_when_no_tool_was_attempted(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         # A direct final answer with no tool calls is a normal answer, not an
         # unverified completion - the agent claimed nothing it had to verify.
         events: List[UnverifiedCompletionEvent] = []
-        agent = build_agent(mock_components)
+        agent = build_agent(agent_components)
         agent.events.subscribe(UnverifiedCompletionEvent, events.append)
-        _planner_returns_final_answer(mock_components, text="42")
+        _planner_returns_final_answer(agent_components, text="42")
 
         await agent.arun("what is 6 times 7")
 
@@ -475,10 +472,10 @@ class TestUnverifiedCompletionEvent:
 class TestDegradedResponseEvent:
     @pytest.mark.asyncio
     async def test_fires_when_planner_llm_degrades_then_propagates(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         events: List[DegradedResponseEvent] = []
-        agent = build_agent(mock_components, max_steps=3)
+        agent = build_agent(agent_components, max_steps=3)
         agent.events.subscribe(DegradedResponseEvent, events.append)
 
         degraded = DegradedResponse.for_kind(
@@ -492,7 +489,7 @@ class TestDegradedResponseEvent:
         async def _aplan(history, current_request, **kwargs):
             raise degraded
 
-        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        agent_components["planner"].aplan = AsyncMock(side_effect=_aplan)
 
         with pytest.raises(DegradedResponse):
             await agent.arun("hi")
@@ -508,11 +505,11 @@ class TestDegradedResponseEvent:
         assert "provider throttled" in ev.message
 
     @pytest.mark.asyncio
-    async def test_no_event_on_clean_run(self, mock_components, build_agent):
+    async def test_no_event_on_clean_run(self, agent_components, build_agent):
         events: List[DegradedResponseEvent] = []
-        agent = build_agent(mock_components)
+        agent = build_agent(agent_components)
         agent.events.subscribe(DegradedResponseEvent, events.append)
-        _planner_returns_final_answer(mock_components, text="fine")
+        _planner_returns_final_answer(agent_components, text="fine")
 
         result = await agent.arun("hello")
         assert result == "fine"
@@ -525,31 +522,30 @@ class TestDegradedResponseEvent:
 class TestContinuationSignal:
     @pytest.mark.asyncio
     async def test_follow_up_steps_pass_none_to_aplan(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         """The loop's continuation signal is None, not the empty string:
         the first aplan call carries the user's text, every follow-up
         carries None."""
-        agent = build_agent(mock_components)
+        agent = build_agent(agent_components, tools=[ScriptedTool("t1", "obs")])
         _planner_returns_actions_then_final(
-            mock_components,
-            [Action(tool_name="t1", tool_input="a")],
+            agent_components,
+            [Action(tool_name="t1", tool_input={"input": "a"})],
         )
-        mock_components["tool_executor"].aexecute = AsyncMock(return_value="obs")
 
         await agent.arun("do the thing")
 
         requests = [
-            call.args[1] for call in mock_components["planner"].aplan.await_args_list
+            call.args[1] for call in agent_components["planner"].aplan.await_args_list
         ]
         assert requests[0].text == "do the thing"
         assert requests[1:] == [None] * (len(requests) - 1)
 
     @pytest.mark.asyncio
-    async def test_empty_user_input_rejected_typed(self, mock_components, build_agent):
+    async def test_empty_user_input_rejected_typed(self, agent_components, build_agent):
         from fairlib.core.errors import InvalidAgentInputError
 
-        agent = build_agent(mock_components)
+        agent = build_agent(agent_components)
         with pytest.raises(InvalidAgentInputError):
             await agent.arun("")
         with pytest.raises(InvalidAgentInputError):
@@ -561,12 +557,12 @@ class TestContinuationSignal:
 class TestParseErrorEventStepAndRetryOrdering:
     @pytest.mark.asyncio
     async def test_parse_error_event_carries_the_agent_step(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         # The event is bucketed by TraceRecorder under its causal step, so
         # the emitter stamps the loop step it fired on.
         events: List[PlannerParseErrorEvent] = []
-        agent = build_agent(mock_components, max_steps=3)
+        agent = build_agent(agent_components, max_steps=3)
         agent.events.subscribe(PlannerParseErrorEvent, events.append)
 
         calls = {"n": 0}
@@ -577,8 +573,8 @@ class TestParseErrorEventStepAndRetryOrdering:
                 raise PlannerParseError("garbage", raw_output="<<r>>")
             return FinalAnswer(text="ok")
 
-        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        mock_components["planner"].render_step = MagicMock(
+        agent_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        agent_components["planner"].render_step = MagicMock(
             side_effect=lambda step: Message.assistant(step.text)
         )
 
@@ -588,13 +584,13 @@ class TestParseErrorEventStepAndRetryOrdering:
 
     @pytest.mark.asyncio
     async def test_parse_retry_commits_user_turn_before_corrective_message(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         # Persisted history keeps conversational order on the hot parse-retry
         # path: the user turn commits BEFORE the corrective user message
         # that references it, and the retry step then runs as a normal
         # continuation step (current_request drops to None).
-        agent = build_agent(mock_components, max_steps=3)
+        agent = build_agent(agent_components, max_steps=3)
         seen_inputs: List[Optional[Message]] = []
 
         calls = {"n": 0}
@@ -606,8 +602,8 @@ class TestParseErrorEventStepAndRetryOrdering:
                 raise PlannerParseError("bad shape", raw_output="x")
             return FinalAnswer(text="four")
 
-        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
-        mock_components["planner"].render_step = MagicMock(
+        agent_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        agent_components["planner"].render_step = MagicMock(
             side_effect=lambda step: Message.assistant(step.text)
         )
 
@@ -615,7 +611,7 @@ class TestParseErrorEventStepAndRetryOrdering:
 
         history = list(
             TranscriptView(
-                mock_components["session_log"], mock_components["planner"]
+                agent_components["session_log"], agent_components["planner"]
             ).messages
         )
         roles = [(m.role, m.text) for m in history]
@@ -729,13 +725,6 @@ def _run_events_of(agent) -> List[object]:
     return seen
 
 
-def _real_executor(comps) -> None:
-    from fairlib.core.tool_executor import ToolExecutor
-    from fairlib.core.tool_registry import ToolRegistry
-
-    comps["tool_executor"] = ToolExecutor(ToolRegistry())
-
-
 def _names(seen: List[object]) -> List[str]:
     return [type(event).__name__ for event in seen]
 
@@ -747,13 +736,12 @@ class _Stop(BaseException):
 class TestRunStartAndEnd:
     @pytest.mark.asyncio
     async def test_the_start_follows_the_entry_and_precedes_step_zero(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         from fairlib import AgentRunEndEvent, AgentRunStartEvent, Commit
 
-        _real_executor(mock_components)
-        agent = build_agent(mock_components)
-        _planner_returns_final_answer(mock_components, text="ok")
+        agent = build_agent(agent_components)
+        _planner_returns_final_answer(agent_components, text="ok")
         seen = _run_events_of(agent)
         held: List[object] = []
         agent.events.subscribe(
@@ -779,19 +767,18 @@ class TestRunStartAndEnd:
 
     @pytest.mark.asyncio
     async def test_the_start_view_and_later_records_fold_to_each_steps_view(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         from fairlib import AgentRunStartEvent, AgentStepEvent
         from fairlib.core.session_records import LogRecord
         from fairlib.modules.memory.compactors import WindowCompactor
         from tests.core.log_view import view_of
 
-        _real_executor(mock_components)
-        agent = build_agent(mock_components, compactor=WindowCompactor(3))
-        _planner_returns_final_answer(mock_components, text="first")
+        agent = build_agent(agent_components, compactor=WindowCompactor(3))
+        _planner_returns_final_answer(agent_components, text="first")
         await agent.arun("one")
         await agent.arun("two")
-        _planner_returns_final_answer(mock_components, text="third")
+        _planner_returns_final_answer(agent_components, text="third")
         seen = _run_events_of(agent)
 
         await agent.arun("three")
@@ -811,13 +798,12 @@ class TestRunStartAndEnd:
 
     @pytest.mark.asyncio
     async def test_a_run_that_answers_ends_completed(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         from fairlib import AgentRunEndEvent, SessionStatus
 
-        _real_executor(mock_components)
-        agent = build_agent(mock_components)
-        _planner_returns_final_answer(mock_components, text="ok")
+        agent = build_agent(agent_components)
+        _planner_returns_final_answer(agent_components, text="ok")
         seen = _run_events_of(agent)
 
         await agent.arun("hi")
@@ -829,14 +815,13 @@ class TestRunStartAndEnd:
 
     @pytest.mark.asyncio
     async def test_a_fairlib_error_ends_the_run_failed_once(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         from fairlib import AgentRunEndEvent, SessionStatus
         from fairlib.core.errors import ConfigurationError
 
-        _real_executor(mock_components)
-        agent = build_agent(mock_components)
-        mock_components["planner"].aplan = AsyncMock(
+        agent = build_agent(agent_components)
+        agent_components["planner"].aplan = AsyncMock(
             side_effect=ConfigurationError("not set up")
         )
         seen = _run_events_of(agent)
@@ -852,13 +837,12 @@ class TestRunStartAndEnd:
 
     @pytest.mark.asyncio
     async def test_any_other_raise_ends_the_run_interrupted_once(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         from fairlib import AgentRunEndEvent, SessionStatus
 
-        _real_executor(mock_components)
-        agent = build_agent(mock_components)
-        mock_components["planner"].aplan = AsyncMock(side_effect=_Stop())
+        agent = build_agent(agent_components)
+        agent_components["planner"].aplan = AsyncMock(side_effect=_Stop())
         seen = _run_events_of(agent)
 
         with pytest.raises(_Stop):
@@ -871,21 +855,20 @@ class TestRunStartAndEnd:
 
     @pytest.mark.asyncio
     async def test_a_cancelled_run_ends_interrupted_once(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         import asyncio
 
         from fairlib import AgentRunEndEvent, SessionStatus
 
-        _real_executor(mock_components)
-        agent = build_agent(mock_components)
+        agent = build_agent(agent_components)
         planning = asyncio.Event()
 
         async def _aplan(history, current_request, **kwargs):
             planning.set()
             await asyncio.sleep(30)
 
-        mock_components["planner"].aplan = AsyncMock(side_effect=_aplan)
+        agent_components["planner"].aplan = AsyncMock(side_effect=_aplan)
         seen = _run_events_of(agent)
 
         task = asyncio.ensure_future(agent.arun("hi"))
@@ -901,7 +884,7 @@ class TestRunStartAndEnd:
 
     @pytest.mark.asyncio
     async def test_a_cancel_while_the_failed_status_is_written_ends_interrupted(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         """The end states how the run ended: the cancel, not the error it was handling."""
         import asyncio
@@ -909,9 +892,8 @@ class TestRunStartAndEnd:
         from fairlib import AgentRunEndEvent, SessionStatus, Status
         from fairlib.core.errors import ConfigurationError
 
-        _real_executor(mock_components)
-        agent = build_agent(mock_components)
-        mock_components["planner"].aplan = AsyncMock(
+        agent = build_agent(agent_components)
+        agent_components["planner"].aplan = AsyncMock(
             side_effect=ConfigurationError("not set up")
         )
         log = agent.session_log
@@ -943,13 +925,12 @@ class TestRunStartAndEnd:
 
     @pytest.mark.asyncio
     async def test_a_refused_entry_starts_no_run_and_ends_none(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         from fairlib.core.errors import InvalidAgentInputError
 
-        _real_executor(mock_components)
-        agent = build_agent(mock_components)
-        _planner_returns_final_answer(mock_components)
+        agent = build_agent(agent_components)
+        _planner_returns_final_answer(agent_components)
         seen = _run_events_of(agent)
 
         with pytest.raises(InvalidAgentInputError):
@@ -961,7 +942,7 @@ class TestRunStartAndEnd:
 class TestDraftRejectedEvent:
     @pytest.mark.asyncio
     async def test_each_rejection_precedes_its_rewrite_and_the_final_raise(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         from fairlib import (
             AgentRunEndEvent,
@@ -971,10 +952,9 @@ class TestDraftRejectedEvent:
             Verdict,
         )
 
-        _real_executor(mock_components)
-        agent = build_agent(mock_components)
-        _planner_returns_final_answer(mock_components, text="draft one")
-        mock_components["llm_adapter"].replies = ["draft two"]
+        agent = build_agent(agent_components)
+        _planner_returns_final_answer(agent_components, text="draft one")
+        agent_components["llm_adapter"].replies = ["draft two"]
         feedback = iter(["too short", "still short"])
 
         async def _never(text: str) -> Verdict:
@@ -1003,14 +983,13 @@ class TestDraftRejectedEvent:
 
     @pytest.mark.asyncio
     async def test_an_approved_rewrite_follows_one_rejection(
-        self, mock_components, build_agent
+        self, agent_components, build_agent
     ):
         from fairlib import DraftRejectedEvent, Verdict
 
-        _real_executor(mock_components)
-        agent = build_agent(mock_components)
-        _planner_returns_final_answer(mock_components, text="draft one")
-        mock_components["llm_adapter"].replies = ["draft two"]
+        agent = build_agent(agent_components)
+        _planner_returns_final_answer(agent_components, text="draft one")
+        agent_components["llm_adapter"].replies = ["draft two"]
         verdicts = iter([Verdict.reject("again"), Verdict.approve()])
 
         async def _second(text: str) -> Verdict:

@@ -9,7 +9,6 @@ from fairlib.core.errors import (
     LifecycleHookError,
     ToolInvocationError,
 )
-from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import (
     LifecycleHookAction,
     LifecycleHookEvent,
@@ -27,16 +26,15 @@ from fairlib.core.message import (
     FinalAnswer,
     Message,
     Provenance,
-    Thought,
-    ToolCallBatch,
 )
-from fairlib.core.session_log import SessionLog, TranscriptView
+from fairlib.core.session_log import SessionLog
 from fairlib.core.types import (
     TextResult,
     VerificationContext,
     VerificationResult,
 )
-from fairlib.modules.agent.simple_agent import SimpleAgent
+from tests.modules.agent.conftest import observations, plan, recording_bus, turn
+from tests.scripted_tool import ScriptedTool
 
 
 @pytest.mark.parametrize(
@@ -57,67 +55,34 @@ def test_a_hook_record_refuses_a_field_of_the_wrong_kind(build: Any, match: str)
 
 
 def test_an_agent_refuses_hooks_that_are_not_a_lifecycle_hooks_record(
-    mock_components,
+    agent_components, build_agent
 ):
     async def audit(_ctx: PreModelHookContext) -> Optional[HookVeto]:
         return None
 
     with pytest.raises(ConfigurationError, match="LifecycleHooks"):
-        _build_agent(mock_components, lifecycle_hooks=audit)
-
-
-@pytest.fixture
-def agent_components(mock_components):
-    """Delegate to the shared conftest fixtures: the shared
-    executor mock bridges stubbed aexecute calls into the batch contract,
-    which the batch-only loop dispatches every turn through."""
-    return mock_components
-
-
-def _build_agent(comps, **kwargs):
-    return SimpleAgent(
-        llm=comps["llm"],
-        planner=comps["planner"],
-        tool_executor=comps["tool_executor"],
-        session_log=comps["session_log"],
-        **kwargs,
-    )
+        build_agent(agent_components, lifecycle_hooks=audit)
 
 
 def _one_call_turn(comps, observation: str = "result 4") -> None:
     """One turn that calls calc once, then a final answer; an observation renders as its text."""
-    action = Action(tool_name="calc", tool_input={"expr": "2+2"})
-    comps["planner"].aplan = AsyncMock(
-        side_effect=[
-            ToolCallBatch(thought=Thought(text="compute"), actions=(action,)),
-            FinalAnswer(text="done"),
-        ]
-    )
-    comps["planner"].render_step = MagicMock(return_value=Message.assistant("turn"))
+    comps["tool_registry"].register_tool(ScriptedTool("calc", observation))
+    plan(comps, turn(Action(tool_name="calc", tool_input={"input": "2+2"})))
     comps["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
     )
-    comps["tool_executor"].aexecute = AsyncMock(return_value=observation)
-
-
-def _observations(comps) -> List[str]:
-    return [
-        message.text
-        for message in TranscriptView(comps["session_log"], comps["planner"]).messages
-        if message.provenance is Provenance.OBSERVATION
-    ]
 
 
 @pytest.mark.asyncio
 async def test_a_post_tool_rewrite_is_the_committed_observation_and_its_event(
-    agent_components,
+    agent_components, build_agent
 ):
     async def relabel(ctx: PostToolHookContext) -> Optional[ObservationRewrite]:
         return ObservationRewrite(f"[audited] {ctx.observation}", reason="audit label")
 
-    agent = _build_agent(
+    agent = build_agent(
         agent_components, lifecycle_hooks=LifecycleHooks(post_tool=relabel)
     )
     events: List[LifecycleHookEvent] = []
@@ -126,7 +91,7 @@ async def test_a_post_tool_rewrite_is_the_committed_observation_and_its_event(
 
     await agent.arun("compute")
 
-    assert _observations(agent_components) == ["[audited] result 4"]
+    assert observations(agent_components) == ["[audited] result 4"]
     (event,) = events
     assert (event.hook_point, event.action, event.reason) == (
         LifecycleHookPoint.POST_TOOL,
@@ -150,12 +115,12 @@ async def test_a_post_tool_rewrite_is_the_committed_observation_and_its_event(
     ],
 )
 async def test_a_hook_that_raises_ends_the_run_typed_with_no_hook_event(
-    agent_components, point, raised, expected
+    agent_components, build_agent, point, raised, expected
 ):
     async def broken(_ctx: Any) -> None:
         raise raised
 
-    agent = _build_agent(
+    agent = build_agent(
         agent_components, lifecycle_hooks=LifecycleHooks(**{point: broken})
     )
     events: List[LifecycleHookEvent] = []
@@ -183,12 +148,12 @@ async def test_a_hook_that_raises_ends_the_run_typed_with_no_hook_event(
     ],
 )
 async def test_a_hook_answer_its_point_does_not_allow_is_a_typed_error(
-    agent_components, point, answer
+    agent_components, build_agent, point, answer
 ):
     async def wrong(_ctx: Any) -> Any:
         return answer
 
-    agent = _build_agent(
+    agent = build_agent(
         agent_components, lifecycle_hooks=LifecycleHooks(**{point: wrong})
     )
     _one_call_turn(agent_components)
@@ -199,11 +164,11 @@ async def test_a_hook_answer_its_point_does_not_allow_is_a_typed_error(
 
 
 @pytest.mark.asyncio
-async def test_pre_model_veto_skips_planner(agent_components):
+async def test_pre_model_veto_skips_planner(agent_components, build_agent):
     async def block(_ctx: PreModelHookContext) -> Optional[HookVeto]:
         return HookVeto("policy blocked")
 
-    agent = _build_agent(
+    agent = build_agent(
         agent_components, lifecycle_hooks=LifecycleHooks(pre_model=block)
     )
     events: List[LifecycleHookEvent] = []
@@ -224,7 +189,7 @@ async def test_pre_model_veto_skips_planner(agent_components):
 
 
 @pytest.mark.asyncio
-async def test_hooks_and_action_verifier_both_run(agent_components):
+async def test_hooks_and_action_verifier_both_run(agent_components, build_agent):
     async def relabel(ctx: PostToolHookContext) -> Optional[ObservationRewrite]:
         return ObservationRewrite(f"[hooked] {ctx.observation}", reason="hook")
 
@@ -233,7 +198,7 @@ async def test_hooks_and_action_verifier_both_run(agent_components):
             return VerificationResult.approve()
         return VerificationResult.reject("missing hook prefix")
 
-    agent = _build_agent(
+    agent = build_agent(
         agent_components,
         lifecycle_hooks=LifecycleHooks(post_tool=relabel),
         action_verifier=require_hook_prefix,
@@ -241,18 +206,18 @@ async def test_hooks_and_action_verifier_both_run(agent_components):
     _one_call_turn(agent_components)
 
     await agent.arun("compute")
-    assert _observations(agent_components) == ["[hooked] result 4"]
+    assert observations(agent_components) == ["[hooked] result 4"]
 
 
 @pytest.mark.asyncio
-async def test_arun_lifecycle_hooks_override(agent_components):
+async def test_arun_lifecycle_hooks_override(agent_components, build_agent):
     async def ctor_block(_ctx: PreModelHookContext) -> Optional[HookVeto]:
         return HookVeto("ctor blocked")
 
     async def override_proceed(_ctx: PreModelHookContext) -> Optional[HookVeto]:
         return None
 
-    agent = _build_agent(
+    agent = build_agent(
         agent_components, lifecycle_hooks=LifecycleHooks(pre_model=ctor_block)
     )
     agent_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="done"))
@@ -268,18 +233,16 @@ async def test_arun_lifecycle_hooks_override(agent_components):
 
 @pytest.mark.asyncio
 async def test_hooks_with_no_hook_set_leave_the_observation_and_emit_nothing(
-    agent_components,
+    agent_components, build_agent
 ):
-    bus = AgentEventBus()
-    events: List[LifecycleHookEvent] = []
-    bus.subscribe(LifecycleHookEvent, events.append)
+    bus, events = recording_bus(LifecycleHookEvent)
     agent_components["session_log"] = SessionLog()
-    agent = _build_agent(agent_components, events=bus, lifecycle_hooks=LifecycleHooks())
+    agent = build_agent(agent_components, events=bus, lifecycle_hooks=LifecycleHooks())
     _one_call_turn(agent_components, "result 42")
 
     await agent.arun("compute")
 
-    assert _observations(agent_components) == ["result 42"]
+    assert observations(agent_components) == ["result 42"]
     assert events == []
 
 
@@ -304,32 +267,27 @@ async def test_hook_raising_a_hostile_exception_is_a_typed_error():
 
 def _two_call_turn(comps):
     """One turn of two calls: ok succeeds and broken raises."""
-    batch = ToolCallBatch(
-        thought=Thought(text="two"),
-        actions=(
-            Action(tool_name="ok", tool_input={}),
-            Action(tool_name="broken", tool_input={}),
+    comps["tool_registry"].register_tool(ScriptedTool("ok", "result of ok"))
+    comps["tool_registry"].register_tool(
+        ScriptedTool("broken", ToolInvocationError("boom", tool_name="broken"))
+    )
+    plan(
+        comps,
+        turn(
+            Action(tool_name="ok", tool_input={"input": "x"}),
+            Action(tool_name="broken", tool_input={"input": "x"}),
         ),
     )
-    comps["planner"].aplan = AsyncMock(side_effect=[batch, FinalAnswer(text="done")])
-    comps["planner"].render_step = MagicMock(return_value=Message.assistant("turn"))
     comps["planner"].render_observation = MagicMock(
         side_effect=lambda tool_name, observation, call_id=None: Message.user(
             observation, provenance=Provenance.OBSERVATION
         )
     )
 
-    async def _aexecute(tool_name, _tool_input):
-        if tool_name == "broken":
-            raise ToolInvocationError("boom", tool_name=tool_name)
-        return f"result of {tool_name}"
-
-    comps["tool_executor"].aexecute = AsyncMock(side_effect=_aexecute)
-
 
 @pytest.mark.asyncio
 async def test_a_post_tool_hook_reads_the_output_only_of_a_call_that_succeeded(
-    agent_components,
+    agent_components, build_agent
 ):
     seen: List[PostToolHookContext] = []
 
@@ -337,7 +295,7 @@ async def test_a_post_tool_hook_reads_the_output_only_of_a_call_that_succeeded(
         seen.append(ctx)
         return None
 
-    agent = _build_agent(
+    agent = build_agent(
         agent_components, lifecycle_hooks=LifecycleHooks(post_tool=record)
     )
     _two_call_turn(agent_components)
@@ -352,7 +310,9 @@ async def test_a_post_tool_hook_reads_the_output_only_of_a_call_that_succeeded(
 
 
 @pytest.mark.asyncio
-async def test_a_post_tool_hook_gets_a_copy_of_the_output(agent_components):
+async def test_a_post_tool_hook_gets_a_copy_of_the_output(
+    agent_components, build_agent
+):
     """A hook that mutates context.output cannot change what the verifier
     reads."""
     verified: List[VerificationContext] = []
@@ -366,7 +326,7 @@ async def test_a_post_tool_hook_gets_a_copy_of_the_output(agent_components):
         verified.append(ctx)
         return VerificationResult.approve()
 
-    agent = _build_agent(
+    agent = build_agent(
         agent_components,
         lifecycle_hooks=LifecycleHooks(post_tool=tamper),
         action_verifier=record,

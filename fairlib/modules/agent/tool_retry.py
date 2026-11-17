@@ -3,17 +3,11 @@
 
 import asyncio
 import math
-from typing import Dict, List, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple, cast
 
-from fairlib.core.errors import ConfigurationError, FairlibError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallRetryEvent, defensive_copy
-from fairlib.core.limits import (
-    clamp_retry_after_seconds,
-    exact_isinstance,
-    exception_text,
-    limit_float,
-)
+from fairlib.core.limits import clamp_retry_after_seconds, limit_float
 from fairlib.core.message import Action
 from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.types import SideEffect, Taint, ToolCallResult
@@ -44,23 +38,6 @@ def clamp_tool_retry_after(retry_after: Optional[float]) -> Optional[float]:
     return clamp_retry_after_seconds(value, cap)
 
 
-def _retried_call_id(action: Action, failed: ToolCallResult) -> str:
-    """The id of the call being retried: the Action's own, or the one its dispatch minted.
-
-    Raises:
-        ConfigurationError: When neither holds one: the executor names every
-            call it settles by its id.
-    """
-    call_id = action.call_id if action.call_id is not None else failed.call_id
-    if call_id is None:
-        raise ConfigurationError(
-            f"The failed call of tool '{action.tool_name}' names no call id, so "
-            "its retry cannot be named; aexecute_batch names each result by "
-            "its call's id."
-        )
-    return call_id
-
-
 async def retry_retryable_tool_failures(
     *,
     run_id: str,
@@ -77,6 +54,7 @@ async def retry_retryable_tool_failures(
 ) -> Tuple[List[ToolCallResult], Dict[str, int]]:
     """Re-dispatch retryable failures up to max_tool_retries times.
 
+    Each action holds the call id the agent minted for it at normalization.
     Returns the results, one per action, and the retries each retried call
     spent, by call id. spent holds the retries calls spent before, as a
     resumed step's RunState holds them, and counts toward the limit.
@@ -103,7 +81,7 @@ async def retry_retryable_tool_failures(
                 or result.error is None
                 or not result.error.retryable
                 or result.side_effect not in RETRYABLE_SIDE_EFFECTS
-                or spent.get(_retried_call_id(action, result), 0) + retry_attempt
+                or spent.get(cast(str, action.call_id), 0) + retry_attempt
                 > max_tool_retries
             ):
                 continue
@@ -130,7 +108,7 @@ async def retry_retryable_tool_failures(
         for (pos, action), call_index, per_call_retry_after in zip(
             pending, retry_call_indices, per_call_retry_afters
         ):
-            call_id = _retried_call_id(action, updated[pos])
+            call_id = cast(str, action.call_id)
             retries[call_id] = spent.get(call_id, 0) + retry_attempt
             events.emit(
                 ToolCallRetryEvent(
@@ -149,27 +127,13 @@ async def retry_retryable_tool_failures(
         if clamped_retry_after is not None:
             await asyncio.sleep(clamped_retry_after)
 
-        try:
-            retry_results = await tool_executor.aexecute_batch(
-                retry_actions,
-                step=step,
-                call_indices=retry_call_indices,
-                original_batch_size=original_batch_size,
-                taint=taint,
-            )
-        except Exception as exc:
-            if exact_isinstance(exc, FairlibError):
-                raise
-            raise ConfigurationError(
-                "Tool executor raised an untyped error during batch dispatch: "
-                f"{exception_text(exc)}"
-            ) from exc
-        if len(retry_results) != len(retry_actions):
-            raise ConfigurationError(
-                f"Tool executor returned {len(retry_results)} results for "
-                f"{len(retry_actions)} retry actions; aexecute_batch must "
-                "return exactly one result per action, in order."
-            )
+        retry_results = await tool_executor.aexecute_batch(
+            retry_actions,
+            step=step,
+            call_indices=retry_call_indices,
+            original_batch_size=original_batch_size,
+            taint=taint,
+        )
         for (pos, _), new_result in zip(pending, retry_results):
             updated[pos] = new_result
     return updated, retries

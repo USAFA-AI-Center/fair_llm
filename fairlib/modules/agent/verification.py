@@ -1,13 +1,9 @@
 # fairlib/modules/agent/verification.py
 """Post-action verification of one tool observation."""
 
-from typing import Tuple
+from typing import Tuple, cast
 
-from fairlib.core.errors import (
-    ActionVerificationError,
-    ConfigurationError,
-    FairlibError,
-)
+from fairlib.core.errors import ActionVerificationError, FairlibError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ActionVerificationEvent, defensive_copy
 from fairlib.core.interfaces.action_verifier import ActionVerifier
@@ -18,7 +14,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.tool_observations import rejected_tool_observation
-from fairlib.core.types import VerificationContext, VerificationResult
+from fairlib.core.types import ToolOutput, VerificationContext, VerificationResult
 from fairlib.modules.agent.screening import (
     ToolCallScreeningOutcome,
     bound_feedback,
@@ -47,19 +43,14 @@ async def verify_observation(
     observation = outcome.observation
     if not outcome.succeeded:
         return observation, False
-    output = copied_output(outcome.output)
-    if output is None:
-        raise ConfigurationError(
-            f"The succeeded outcome of tool '{outcome.tool_name}' on step "
-            f"{step} carries no ToolOutput to verify."
-        )
-
     context = VerificationContext(
         step=step,
         tool_name=outcome.tool_name,
         tool_input=defensive_copy(outcome.tool_input),
         observation=observation,
-        output=output,
+        # A succeeded outcome carries its output: ToolCallResult checks the
+        # pairing at construction.
+        output=cast(ToolOutput, copied_output(outcome.output)),
         call_id=outcome.call_id,
     )
     result = await _safe_action_verify(action_verifier, context, step=step)

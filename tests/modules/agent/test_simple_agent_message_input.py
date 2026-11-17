@@ -22,10 +22,10 @@ def _set_planner_final(comps, text="OK"):
 
 
 def test_arun_accepts_message_and_preserves_importance_and_metadata(
-    mock_components, build_agent
+    agent_components, build_agent
 ):
-    agent = build_agent(mock_components)
-    _set_planner_final(mock_components)
+    agent = build_agent(agent_components)
+    _set_planner_final(agent_components)
 
     pinned_msg = Message.user(
         "My final answer is 6x + 2",
@@ -39,7 +39,7 @@ def test_arun_accepts_message_and_preserves_importance_and_metadata(
     add_calls = [
         message
         for message in TranscriptView(
-            mock_components["session_log"], mock_components["planner"]
+            agent_components["session_log"], agent_components["planner"]
         ).messages
     ]
     user_msgs = [m for m in add_calls if m.role == "user"]
@@ -51,17 +51,17 @@ def test_arun_accepts_message_and_preserves_importance_and_metadata(
 
 
 def test_arun_passes_the_stored_user_message_to_the_planner_as_its_request(
-    mock_components, build_agent
+    agent_components, build_agent
 ):
-    agent = build_agent(mock_components)
+    agent = build_agent(agent_components)
     captured = {}
 
     async def fake_aplan(history, current_request, **kwargs):
         captured["current_request"] = current_request
         return FinalAnswer(text="OK")
 
-    mock_components["planner"].aplan = AsyncMock(side_effect=fake_aplan)
-    mock_components["planner"].render_step = MagicMock(
+    agent_components["planner"].aplan = AsyncMock(side_effect=fake_aplan)
+    agent_components["planner"].render_step = MagicMock(
         return_value=Message.assistant("OK")
     )
 
@@ -73,9 +73,9 @@ def test_arun_passes_the_stored_user_message_to_the_planner_as_its_request(
     assert captured["current_request"].importance == "pinned"
 
 
-def test_arun_string_input_remains_supported(mock_components, build_agent):
-    agent = build_agent(mock_components)
-    _set_planner_final(mock_components)
+def test_arun_string_input_remains_supported(agent_components, build_agent):
+    agent = build_agent(agent_components)
+    _set_planner_final(agent_components)
 
     result = asyncio.run(agent.arun("plain string input"))
     assert result == "OK"
@@ -83,7 +83,7 @@ def test_arun_string_input_remains_supported(mock_components, build_agent):
     add_calls = [
         message
         for message in TranscriptView(
-            mock_components["session_log"], mock_components["planner"]
+            agent_components["session_log"], agent_components["planner"]
         ).messages
     ]
     user_msgs = [m for m in add_calls if m.role == "user"]
@@ -95,10 +95,10 @@ def test_arun_string_input_remains_supported(mock_components, build_agent):
 
 
 def test_arun_message_with_normal_importance_passes_through(
-    mock_components, build_agent
+    agent_components, build_agent
 ):
-    agent = build_agent(mock_components)
-    _set_planner_final(mock_components)
+    agent = build_agent(agent_components)
+    _set_planner_final(agent_components)
 
     msg = Message.user("hi", metadata={"trace_id": "abc"})
     asyncio.run(agent.arun(msg))
@@ -106,7 +106,7 @@ def test_arun_message_with_normal_importance_passes_through(
     add_calls = [
         message
         for message in TranscriptView(
-            mock_components["session_log"], mock_components["planner"]
+            agent_components["session_log"], agent_components["planner"]
         ).messages
     ]
     user_msgs = [m for m in add_calls if m.role == "user"]
@@ -114,9 +114,9 @@ def test_arun_message_with_normal_importance_passes_through(
     assert user_msgs[0].metadata == {"trace_id": "abc"}
 
 
-def test_arun_rejects_non_user_role_message(mock_components, build_agent):
-    agent = build_agent(mock_components)
-    _set_planner_final(mock_components)
+def test_arun_rejects_non_user_role_message(agent_components, build_agent):
+    agent = build_agent(agent_components)
+    _set_planner_final(agent_components)
 
     bad = Message.assistant("i am not a user turn")
     with pytest.raises(InvalidAgentInputError, match="role"):
