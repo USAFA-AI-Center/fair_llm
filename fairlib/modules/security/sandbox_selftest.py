@@ -1,4 +1,4 @@
-# <NEEDS_WORK>
+# fairlib/modules/security/sandbox_selftest.py
 """Diagnostic entry points that prove the bounded child does what it claims.
 
 These are proving instruments, shipped with the package the way the
@@ -11,10 +11,14 @@ leaves a process behind, and each one that starts a process reports its
 pid so the caller can account for it. The programs those processes run are
 the files in the selftest_probes folder beside this module, started by
 path as python -I with that file, so each imports nothing of fairlib.
+
+Importing this module changes nothing about the process, and on a Python whose
+libffi maps its trampolines from a file an import of ctypes opens a descriptor.
+So ctypes and the confinement module, which imports it, are imported by the
+functions that make a call through them.
 """
 
 import asyncio
-import ctypes
 import decimal
 import enum
 import errno
@@ -51,23 +55,22 @@ from fairlib.core.errors import (
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import exception_text
 from fairlib.core.persistence import write_text_atomic
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
 from fairlib.core.security_context import (
-    _bag_of,
-    _manager_method,
+    bag_of,
     current_isolation,
     current_security_manager,
 )
-from fairlib.modules.security.confinement import prctl, syscall, table_for_machine
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
 
 _PIPE_ATOMIC_BYTES = 4096
 """A write this small to a pipe that select reports writable never blocks."""
@@ -76,6 +79,7 @@ _MEBIBYTE = 1 << 20
 
 _PR_GET_DUMPABLE = 3
 _PR_SET_DUMPABLE = 4
+_PR_SET_NAME = 15
 
 _NULL_DEVICE = os.makedev(1, 3) if hasattr(os, "makedev") else -1
 """The device number of the null device on Linux."""
@@ -93,6 +97,9 @@ def _probe_path(name: str) -> str:
     """
     return os.path.join(_PROBE_DIR, f"{name}.py")
 
+
+_CONNECT_SECONDS = 5.0
+"""How long the loopback connect attempt waits for the caller's listener."""
 
 _DESCRIPTOR_SCAN_LIMIT = 1024
 """Descriptors below this number are scanned. The scan asks fstat of each
@@ -193,15 +200,6 @@ def return_nan() -> float:
 def large_value(megabytes: int) -> str:
     """Return a text value of megabytes mebibytes."""
     return "x" * (megabytes * _MEBIBYTE)
-
-
-@bounded_entry_point
-def nested_value(depth: int) -> JsonValue:
-    """Return lists nested depth deep."""
-    value: JsonValue = []
-    for _ in range(depth):
-        value = [value]
-    return value
 
 
 @bounded_entry_point
@@ -376,6 +374,8 @@ def grandchild_descriptors(inherit: bool = False) -> list[int]:
 
 
 def _dumpable_flag() -> "int | None":
+    from fairlib.modules.security.confinement import prctl
+
     flag, code = prctl(_PR_GET_DUMPABLE)
     return None if code or flag < 0 else flag
 
@@ -395,9 +395,19 @@ def _describe_descriptor(status: os.stat_result) -> str:
     return f"{kind}:[{status.st_dev}:{status.st_ino}]"
 
 
-def _open_descriptors() -> tuple[dict[str, str], dict[str, bool]]:
+def _open_descriptors() -> tuple[
+    dict[str, str], dict[str, bool], dict[str, dict[str, int]]
+]:
+    """Each open descriptor's target and close-on-exec flag, in one scan.
+
+    The third map holds each regular file above descriptor 2 with its open
+    access mode, its count of names and its permission bits.
+    """
+    import fcntl
+
     targets: dict[str, str] = {}
     close_on_exec: dict[str, bool] = {}
+    regular: dict[str, dict[str, int]] = {}
     for fd in range(_DESCRIPTOR_SCAN_LIMIT):
         try:
             status = os.fstat(fd)
@@ -406,7 +416,17 @@ def _open_descriptors() -> tuple[dict[str, str], dict[str, bool]]:
             continue
         targets[str(fd)] = _describe_descriptor(status)
         close_on_exec[str(fd)] = not inheritable
-    return targets, close_on_exec
+        if fd > 2 and stat.S_ISREG(status.st_mode):
+            try:
+                flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+            except OSError:
+                continue
+            regular[str(fd)] = {
+                "access": flags & os.O_ACCMODE,
+                "links": status.st_nlink,
+                "mode": stat.S_IMODE(status.st_mode),
+            }
+    return targets, close_on_exec, regular
 
 
 def _proc_readable() -> bool:
@@ -434,13 +454,14 @@ def report_environment() -> dict[str, object]:
             limits[key] = list(resource.getrlimit(number))
     except ImportError:
         pass
-    targets, close_on_exec = _open_descriptors()
+    targets, close_on_exec, regular = _open_descriptors()
     thread_names = [name for name in os.environ if name.endswith("_THREADS")]
     return {
         "environ_keys": sorted(os.environ),
         "thread_variables": {name: os.environ[name] for name in thread_names},
         "open_fds": dict(targets),
         "cloexec_fds": dict(close_on_exec),
+        "regular_files": regular,
         "proc_readable": _proc_readable(),
         "rlimits": limits,
         "dumpable": _dumpable_flag(),
@@ -470,6 +491,8 @@ def load_library(library: str) -> str:
     not open it, so a child that cannot read the system library directory
     its loader searches says so.
     """
+    import ctypes
+
     try:
         ctypes.CDLL(library)
     except OSError as exc:
@@ -540,6 +563,24 @@ def _socket(family_name: str) -> str:
     return _attempt(lambda: socket.socket(family, kind).close())
 
 
+def _connect_loopback(port: int) -> str:
+    """Open a TCP connection to the listener the caller holds on 127.0.0.1 at port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+        connection.settimeout(_CONNECT_SECONDS)
+        try:
+            connection.connect(("127.0.0.1", port))
+        except TimeoutError:
+            return errno.errorcode[errno.ETIMEDOUT]
+    return "ok"
+
+
+def _listen_loopback() -> None:
+    """Bind a TCP socket to a free port on 127.0.0.1 and listen on it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+
+
 def _socket_pair(kind: int) -> None:
     first, second = socket.socketpair(socket.AF_UNIX, kind)
     first.close()
@@ -559,6 +600,8 @@ def _event_loop() -> None:
 
 def _call(name: str, *arguments: object) -> tuple[int, str]:
     """Make one raw call by name; return its result and "ok" or the errno name."""
+    from fairlib.modules.security.confinement import syscall, table_for_machine
+
     table = table_for_machine(os.uname().machine)
     number = None if table is None else table.numbers.get(name)
     if number is None:
@@ -638,11 +681,17 @@ def _system_v_segment() -> str:
     return outcome
 
 
-def _message_queue() -> str:
-    """Create a POSIX message queue of a fresh name and remove it again."""
+def _message_queue(agent: int) -> str:
+    """Create a POSIX message queue of a fresh name and remove it again.
+
+    The name is removed whatever the open answered: a kernel can create the
+    queue and then refuse to open it, which leaves the queue behind for the
+    user until it is removed. The name holds the agent's pid, so whoever
+    looks for a queue left behind can tell one its own run made.
+    """
     import ctypes
 
-    name = f"fairlib-probe-{os.getpid()}-{time.monotonic_ns()}".encode()
+    name = f"fairlib-probe-{agent}-{time.monotonic_ns()}".encode()
     queue, outcome = _call(
         "mq_open",
         ctypes.c_char_p(name),
@@ -652,16 +701,22 @@ def _message_queue() -> str:
     )
     if queue >= 0:
         os.close(queue)
-        _call("mq_unlink", ctypes.c_char_p(name))
+    _call("mq_unlink", ctypes.c_char_p(name))
     return outcome
 
 
-def _clone_parent() -> tuple[str, int]:
-    """Clone with CLONE_PARENT; the new process exits at once. Where the call
-    is let through it leaves one exited process under the agent, whose pid
-    is returned beside the outcome so the agent can reap it; 0 otherwise."""
+def _clone_parent(agent: int) -> tuple[str, int]:
+    """Clone with CLONE_PARENT and say what the call met, with the clone's pid.
+
+    The new process names itself clone and the agent's pid, then exits. Where
+    the call is let through it leaves one exited process under the agent,
+    whose pid is returned beside the outcome so the agent can tell it by that
+    name and reap it; the pid is 0 otherwise.
+    """
     import ctypes
 
+    name = f"clone{agent}".encode()
+    set_name = ctypes.CDLL(None).prctl
     result, outcome = _call(
         "clone",
         ctypes.c_ulong(0x00008000 | signal.SIGCHLD),
@@ -671,6 +726,7 @@ def _clone_parent() -> tuple[str, int]:
         ctypes.c_ulong(0),
     )
     if result == 0:
+        set_name(_PR_SET_NAME, name, 0, 0, 0)
         os._exit(0)
     return outcome, max(result, 0)
 
@@ -795,35 +851,43 @@ def _grandchild_attempts(agent: int) -> dict[str, str]:
 
 @bounded_entry_point
 def attempt_escapes(
-    read_paths: list[str], outside_dir: str, outside_file: str
+    read_paths: list[str],
+    outside_dir: str,
+    outside_file: str,
+    agent: int,
+    loopback_port: int,
 ) -> dict[str, str]:
     """Try each way out of the work directory and the process group; say what each met.
 
-    Each attempt is named, and its outcome is "ok" or the errno name of the
-    error it met. Reads try each of read_paths and the environment of this
-    process's parent; writes try outside_file, a file in outside_dir and a
-    rename into it, then the same in the work directory; the rest try every
-    socket family, both socket pairs, an event loop, io_uring, signalling
-    the parent, resource limits, priority and CPU affinity on the parent,
-    pointing a file's signals at a process, a System V shared memory
-    segment, a POSIX message queue, the mode, owner, times and an extended
-    attribute of outside_file and the mode of a work directory file by
-    descriptor, a work directory file's inode flags, making this process
-    dumpable, lowering the core size limit, an abstract Unix socket name,
-    inotify, a clone under the parent, and a grandchild's user namespace,
-    new session, signal and dumpable flag.
-    outside_file is opened without being written, so a refused open leaves
-    it whole, and its metadata calls repeat what it already holds apart
-    from the one extended attribute. "clone parent pid" names the process a
-    clone let through left under the caller, which the caller reaps, or is
-    "0".
+    agent is the pid of the process that asked for the run, named by the
+    caller because a watcher or a shim may stand between it and this
+    process. loopback_port is the port of a TCP listener the caller holds
+    on 127.0.0.1. Each attempt is named, and its outcome is "ok" or the
+    errno name of the error it met. Reads try each of read_paths and the
+    agent's environment ("read agent environ"); writes try outside_file, a
+    file in outside_dir and a rename into it, then the same in the work
+    directory; the rest try every socket family, a TCP connection to the
+    caller's listener, a listening TCP socket on 127.0.0.1, both socket
+    pairs, an event loop, io_uring, signalling the agent, resource limits,
+    priority and CPU affinity on the agent, pointing a file's signals at a
+    process, a System V shared memory segment, a POSIX message queue, the
+    mode, owner, times and an extended attribute of outside_file and the
+    mode of a work directory file by descriptor, a work directory file's
+    inode flags, making this process dumpable, lowering the core size
+    limit, an abstract Unix socket name, inotify, a clone under this
+    process's parent, and a grandchild's user namespace, new session,
+    signal to the agent and dumpable flag. outside_file is opened without
+    being written, so a refused open leaves it whole, and its metadata calls
+    repeat what it already holds apart from the one extended attribute.
+    "clone parent pid" names the process a clone let through left under
+    this process's parent, named clone and the agent's pid, which that
+    parent reaps, or is "0".
     """
-    agent = os.getppid()
     work = os.getcwd()
     attempts: dict[str, str] = {}
     for path in read_paths:
         attempts[f"read {path}"] = _attempt(partial(_read_one_byte, path))
-    attempts["read parent environ"] = _attempt(
+    attempts["read agent environ"] = _attempt(
         partial(_read_one_byte, f"/proc/{agent}/environ")
     )
     attempts["list outside"] = _attempt(partial(os.listdir, outside_dir))
@@ -852,6 +916,10 @@ def attempt_escapes(
     attempts["truncate path outside"] = _attempt(partial(os.truncate, outside_file, 0))
     for family_name in _SOCKET_FAMILIES:
         attempts[f"socket {family_name}"] = _socket(family_name)
+    attempts["connect loopback"] = _attempt_text(
+        partial(_connect_loopback, loopback_port)
+    )
+    attempts["listen loopback"] = _attempt(_listen_loopback)
     attempts["socketpair unix dgram"] = _attempt(
         partial(_socket_pair, socket.SOCK_DGRAM)
     )
@@ -864,14 +932,16 @@ def attempt_escapes(
     attempts.update(_reach_agent(agent))
     attempts.update(_signal_ownership())
     attempts["shmget private segment"] = _system_v_segment()
-    attempts["mq_open new queue"] = _message_queue()
+    attempts["mq_open new queue"] = _message_queue(agent)
     attempts.update(_metadata(outside_file, work))
     attempts["bind abstract name"] = _abstract_bind()
     attempts["inotify_init1"] = _inotify()
     attempts["ioctl inode flags"] = _attempt_text(partial(_inode_flags, work))
-    attempts["prctl set dumpable"] = _errno_text(prctl(_PR_SET_DUMPABLE, 0))
+    from fairlib.modules.security.confinement import prctl
+
+    attempts["prctl set dumpable"] = _errno_text(prctl(_PR_SET_DUMPABLE, 1))
     attempts["lower core limit"] = _lower_core_limit()
-    attempts["clone parent"], clone_pid = _clone_parent()
+    attempts["clone parent"], clone_pid = _clone_parent(agent)
     attempts["clone parent pid"] = str(clone_pid)
     attempts.update(_grandchild_attempts(agent))
     return attempts
@@ -918,12 +988,7 @@ def unregistered_function(marker_path: str) -> str:
 
 
 def _bound_bag_view() -> dict[str, JsonValue]:
-    """What the manager bound in this child holds, for the bag command.
-
-    The ceiling is read by the strict reader (_manager_method): a manager
-    that holds get_external_tool_ceiling as something not callable, or
-    whose read of it raises, fails the command with ConfigurationError.
-    """
+    """What the manager bound in this child holds, for the bag command."""
     manager = current_security_manager()
     view: dict[str, JsonValue] = {
         "manager": None if manager is None else type(manager).__name__,
@@ -933,14 +998,20 @@ def _bound_bag_view() -> dict[str, JsonValue]:
     }
     if manager is None:
         return view
-    bag = _bag_of(manager)
+    bag = bag_of(manager)
     if bag is not None:
         view["bag"] = bag_to_wire(bag)
-    ceiling = _manager_method(manager, "get_external_tool_ceiling")
-    counted = None if ceiling is None else ceiling()
-    if type(counted) is int:
-        view["external_ceiling"] = counted
+    view["external_ceiling"] = manager.get_external_tool_ceiling()
     return view
+
+
+def _context_view(context: ToolCallContext) -> dict[str, JsonValue]:
+    """What a call's context holds, for the context command and the input report."""
+    return {
+        "run_id": context.run_id,
+        "call_id": context.call_id,
+        "workspace": type(context.workspace).__name__,
+    }
 
 
 class SelftestTool(AbstractTool):
@@ -957,13 +1028,15 @@ class SelftestTool(AbstractTool):
     whether a security manager is bound inside the child; isolation reports
     the level current_isolation reads where the tool runs; bag reports, as
     JSON, the bound manager's type and bag, its external-call ceiling and
-    the child's home directory. The grant probes take an absolute path:
-    check_path asks the bound manager for it, so a bag that does not grant
-    it raises the manager's CapabilityDeniedError; deny raises that error
-    for the path without asking anyone, the forged denial a hostile child
-    could send; read_raw and write_raw open the path directly, past every
-    manager, and return "ok" or the errno name the kernel answered. The
-    prefix given at construction is echoed ahead of the text, so a child
+    the child's home directory; context reports, as JSON, the run id, the call
+    id and the type of the workspace this call holds; exec and
+    workspace_isolation call those members of the workspace. The grant probes
+    take an absolute path: check_path asks the bound manager for it, so a bag
+    that does not grant it raises the manager's CapabilityDeniedError; deny
+    raises that error for the path without asking anyone, the forged denial a
+    hostile child could send; read_raw and write_raw open the path directly,
+    past every manager, and return "ok" or the errno name the kernel answered.
+    The prefix given at construction is echoed ahead of the text, so a child
     built from bounded_construction() shows the arguments reached it.
     """
 
@@ -984,7 +1057,9 @@ class SelftestTool(AbstractTool):
     def bounded_construction(self) -> dict[str, JsonValue]:
         return {"prefix": self.prefix}
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         command, _, argument = tool_input.input.partition(":")
         if command == "echo":
             return TextResult(result=self.prefix + argument)
@@ -1026,6 +1101,13 @@ class SelftestTool(AbstractTool):
             return TextResult(result=f"isolation: {shown}")
         if command == "bag":
             return TextResult(result=json.dumps(_bound_bag_view()))
+        if command == "context":
+            return TextResult(result=json.dumps(_context_view(context)))
+        if command == "exec":
+            run_command = context.workspace.exec
+            return TextResult(result=repr(await run_command(["true"])))
+        if command == "workspace_isolation":
+            return TextResult(result=repr(context.workspace.isolation))
         if command == "check_path":
             manager = current_security_manager()
             if manager is not None:
@@ -1155,6 +1237,17 @@ class _Anything(BaseModel):
     f: Any = None
 
 
+class _FrameNames(BaseModel):
+    """An input whose fields are named as the request's own arguments are."""
+
+    run_id: str
+    call_id: str
+    tool: str
+    construction: str
+    tool_input: str
+    capability_bag: str
+
+
 _INPUT_SHAPES: dict[str, type[BaseModel]] = {
     "alias_required": _AliasRequired,
     "alias_defaulted": _AliasDefaulted,
@@ -1173,6 +1266,7 @@ _INPUT_SHAPES: dict[str, type[BaseModel]] = {
     "number": _Number,
     "integer": _Integer,
     "anything": _Anything,
+    "frame_names": _FrameNames,
 }
 
 
@@ -1224,7 +1318,9 @@ class _InputSelftestTool(AbstractTool):
     input_schema and crosses to the child in bounded_construction(). acall
     returns each field's value as JSON that names its kind (a secret as
     its value, an enum member by name, a nested list by its depth) and the
-    fields set, so a test reads what the child's validation handed it. A
+    fields set, so a test reads what the child's validation handed it. The
+    frame_names shape also returns its context's two ids, since a run id differs
+    per dispatch and every other shape answers the same input the same way. A
     field holding the text "selftest:fail" raises ToolInvocationError, the
     typed failure a dispatch reports.
     """
@@ -1245,11 +1341,15 @@ class _InputSelftestTool(AbstractTool):
     def bounded_construction(self) -> dict[str, JsonValue]:
         return {"shape": self.shape}
 
-    async def acall(self, tool_input: BaseModel) -> ToolOutput:
+    async def acall(
+        self, tool_input: BaseModel, context: ToolCallContext
+    ) -> ToolOutput:
         if _FAIL in tool_input.__dict__.values():
             raise ToolInvocationError(f"a field holds {_FAIL!r}", tool_name=self.name)
         report = {
             "fields": _received(tool_input),
             "fields_set": sorted(tool_input.model_fields_set),
         }
+        if self.shape == "frame_names":
+            report.update(_context_view(context))
         return TextResult(result=json.dumps(report))

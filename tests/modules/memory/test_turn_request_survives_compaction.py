@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/memory/test_turn_request_survives_compaction.py
 """The request of the turn in progress survives every compaction verbatim.
 
 A ReAct turn commits the user's request, then one assistant tool call and its
@@ -10,87 +10,61 @@ summarized like any other unpinned message once a later request exists.
 
 import pytest
 
-from fairlib.core.errors import ConfigurationError
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import MemorySummarizedEvent
-from fairlib.core.interfaces.memory import AbstractMemory
+from fairlib.core.events import CompactionFailedEvent, MemorySummarizedEvent
 from fairlib.core.message import (
-    CORRECTION_MARKER_KEY,
-    FRAMEWORK_MARKER_KEYS,
-    OBSERVATION_MARKER_KEY,
-    RE_GROUND_MARKER_KEY,
-    SUMMARY_MARKER_KEY,
     Message,
-    has_marker,
+    Provenance,
+    current_request_index,
 )
-from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.memory.summarization import SummarizingMemory
-
-
-class _FakeLLM:
-    def __init__(self, response_text: str = "Summary of the earlier turns.") -> None:
-        self.response_text = response_text
-        self.calls = 0
-        self.prompts = []
-
-    async def ainvoke(self, prompt):
-        self.calls += 1
-        self.prompts.append(prompt)
-        return Message(role="assistant", content=self.response_text)
+from fairlib.core.model_events import ModelRequest
+from fairlib.core.session_records import Range
+from fairlib.modules.memory._compaction_text import SUMMARY_BANNER_OPEN
+from tests.core.compacting_log import summarizing_log, window_log
+from tests.fake_adapter import FakeAdapter
 
 
 def _user(text: str) -> Message:
-    return Message(role="user", content=text)
+    return Message.user(text)
 
 
 def _call(step: str) -> Message:
-    return Message(role="assistant", content=f"Thought: {step}\nAction: calc")
+    return Message.assistant(f"Thought: {step}\nAction: calc")
 
 
 def _observation(value: str) -> Message:
-    return Message(
-        role="user",
-        content=f"Observation: {value}",
-        metadata={OBSERVATION_MARKER_KEY: True},
-    )
+    return Message.user(f"Observation: {value}", provenance=Provenance.OBSERVATION)
 
 
 def _final(text: str) -> Message:
-    return Message(role="assistant", content=f"Final answer: {text}")
+    return Message.assistant(f"Final answer: {text}")
 
 
 def _correction(text: str) -> Message:
-    return Message(role="user", content=text, metadata={CORRECTION_MARKER_KEY: True})
+    return Message.user(text, provenance=Provenance.CORRECTION)
 
 
 def _genuine_requests(history):
     return [
-        i
-        for i, m in enumerate(history)
-        if m.role == "user" and not any(has_marker(m, k) for k in FRAMEWORK_MARKER_KEYS)
+        i for i, m in enumerate(history) if m.role == "user" and m.provenance is None
     ]
 
 
 class TestCurrentRequestIndex:
     def test_the_latest_user_message_is_the_request(self):
         history = [_user("one"), _final("1"), _user("two"), _call("a")]
-        assert AbstractMemory.current_request_index(history) == 2
+        assert current_request_index(history) == 2
 
     def test_framework_user_messages_are_not_requests(self):
         history = [
             _user("the real request"),
             _call("a"),
-            Message(role="user", content="recap", metadata={SUMMARY_MARKER_KEY: True}),
-            Message(
-                role="user", content="file text", metadata={RE_GROUND_MARKER_KEY: True}
-            ),
-            Message(
-                role="user",
-                content="keyed obs",
-                metadata={OBSERVATION_MARKER_KEY: True},
-            ),
+            Message.user("recap", provenance=Provenance.SUMMARY),
+            Message.user("file text", provenance=Provenance.CONTEXT),
+            Message.user("keyed obs", provenance=Provenance.OBSERVATION),
         ]
-        assert AbstractMemory.current_request_index(history) == 0
+        assert current_request_index(history) == 0
 
     def test_trailing_observations_are_skipped(self):
         history = [
@@ -99,14 +73,14 @@ class TestCurrentRequestIndex:
             _observation("5"),
             _observation("6"),
         ]
-        assert AbstractMemory.current_request_index(history) == 0
+        assert current_request_index(history) == 0
 
     def test_a_correction_is_never_the_request(self):
         history = [
             _user("the request"),
             _correction("Your previous response was cut off."),
         ]
-        assert AbstractMemory.current_request_index(history) == 0
+        assert current_request_index(history) == 0
 
     def test_observations_and_corrections_together_leave_the_request(self):
         history = [
@@ -118,28 +92,21 @@ class TestCurrentRequestIndex:
             _observation("5"),
             _correction("cut off"),
         ]
-        assert AbstractMemory.current_request_index(history) == 2
+        assert current_request_index(history) == 2
 
-    def test_a_truthy_non_bool_marker_does_not_hide_a_request(self):
-        history = [
-            Message(role="user", content="q", metadata={OBSERVATION_MARKER_KEY: 1})
-        ]
-        assert AbstractMemory.current_request_index(history) == 0
+    def test_a_metadata_key_does_not_hide_a_request(self):
+        history = [Message.user("q", metadata={"fairlib.observation": True})]
+        assert current_request_index(history) == 0
 
     def test_no_request_is_none(self):
-        assert AbstractMemory.current_request_index([]) is None
-        assert (
-            AbstractMemory.current_request_index(
-                [Message(role="system", content="setup"), _call("a")]
-            )
-            is None
-        )
+        assert current_request_index([]) is None
+        assert current_request_index([Message.system("setup"), _call("a")]) is None
 
 
 class TestMidTurnCompaction:
     def _memory(self, bus=None, llm=None):
-        return SummarizingMemory(
-            llm or _FakeLLM(),
+        return summarizing_log(
+            llm or ChatModel(FakeAdapter("Summary of the earlier turns.")),
             max_history_length=8,
             messages_to_keep_at_end=3,
             events=bus,
@@ -150,7 +117,8 @@ class TestMidTurnCompaction:
         bus = AgentEventBus()
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
-        llm = _FakeLLM()
+        adapter = FakeAdapter("Summary of the earlier turns.")
+        llm = ChatModel(adapter)
         memory = self._memory(bus, llm)
         first = _user("What is 12.5 * 8?")
         current = _user("What is 7 * 13 - 4?")
@@ -165,9 +133,9 @@ class TestMidTurnCompaction:
             _call("subtract 4"),
             _observation("87"),
         ):
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         requests = _genuine_requests(history)
         assert requests, history
@@ -177,9 +145,12 @@ class TestMidTurnCompaction:
         event = events[0]
         assert first in event.dropped
         assert current not in event.dropped
-        assert current in event.kept
-        assert event.summary.content
-        summarized = llm.prompts[-1][-1].content
+        assert any(
+            SUMMARY_BANNER_OPEN in m.text
+            for m in event.messages
+            if m.provenance is Provenance.SUMMARY
+        )
+        summarized = adapter.requests[-1].messages[-1].text
         assert "What is 7 * 13 - 4?" not in summarized
         assert "What is 12.5 * 8?" in summarized
 
@@ -202,13 +173,13 @@ class TestMidTurnCompaction:
             _call("d"),
             _observation("4"),
         ):
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         position = history.index(current)
         before = history[:position]
-        assert before and all(m.metadata.get(SUMMARY_MARKER_KEY) for m in before)
+        assert before and all(m.provenance is Provenance.SUMMARY for m in before)
         assert history[position + 1].role == "assistant"
         # The summary exchange, the request and the next step alternate roles.
         roles = [m.role for m in history[: position + 2]]
@@ -218,15 +189,15 @@ class TestMidTurnCompaction:
     async def test_a_single_long_turn_keeps_its_request_first(self):
         memory = self._memory()
         request = _user("one long task")
-        memory.add_message(request)
+        await memory.commit(request)
         for step in range(6):
-            memory.add_message(_call(f"step {step}"))
-            memory.add_message(_observation(str(step)))
+            await memory.commit(_call(f"step {step}"))
+            await memory.commit(_observation(str(step)))
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         assert history[0] is request
-        assert len(history) <= memory.max_history_length
+        assert len(history) <= 8
 
     @pytest.mark.asyncio
     async def test_pinned_messages_still_survive(self):
@@ -234,7 +205,7 @@ class TestMidTurnCompaction:
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
         memory = self._memory(bus)
-        pinned = Message(role="user", content="my answer is 42", importance="pinned")
+        pinned = Message.user("my answer is 42", importance="pinned")
         current = _user("check it")
         for message in (
             _user("start"),
@@ -247,9 +218,9 @@ class TestMidTurnCompaction:
             _call("b"),
             _observation("2"),
         ):
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         assert pinned in history
         assert current in history
@@ -258,138 +229,93 @@ class TestMidTurnCompaction:
         assert pinned not in events[0].dropped
         assert events[0].dropped
 
-    def test_the_sync_placeholder_keeps_the_request(self):
-        memory = self._memory()
-        current = _user("current")
-        for message in (
-            _user("old"),
-            _final("old answer"),
-            current,
-            _call("a"),
-            _observation("1"),
-            _call("b"),
-            _observation("2"),
-            _call("c"),
-            _observation("3"),
-        ):
-            memory.add_message(message)
-
-        history = memory.get_history()
-
-        assert current in history
-        assert history[_genuine_requests(history)[-1]] is current
-
-    def test_the_sync_placeholder_of_a_single_long_turn_precedes_its_request(self):
-        """The sync placeholder summarizes nothing: the placeholder pair comes
-        first, then the request verbatim, then the verbatim tail."""
-        memory = self._memory()
-        request = _user("one long task")
-        memory.add_message(request)
-        for step in range(6):
-            memory.add_message(_call(f"step {step}"))
-            memory.add_message(_observation(str(step)))
-
-        history = memory.get_history()
-
-        assert [m.role for m in history[:2]] == ["user", "assistant"]
-        assert history[1].content == "...summary..."
-        assert history[2] is request
-        assert history[3:] == memory.history[-4:]
-
 
 @pytest.mark.asyncio
 async def test_a_sixty_five_turn_session_keeps_the_contract():
     bus = AgentEventBus()
     events = []
     bus.subscribe(MemorySummarizedEvent, events.append)
-    llm = _FakeLLM()
-    memory = SummarizingMemory(
+    llm = ChatModel(FakeAdapter("Summary of the earlier turns."))
+    memory = summarizing_log(
         llm, max_history_length=6, messages_to_keep_at_end=2, events=bus
     )
-    pinned = Message(
-        role="user", content="PINNED: grade on the rubric", importance="pinned"
-    )
-    memory.add_message(pinned)
-    memory.add_message(_final("understood"))
+    pinned = Message.user("PINNED: grade on the rubric", importance="pinned")
+    await memory.commit(pinned)
+    await memory.commit(_final("understood"))
 
     for turn in range(65):
         request = _user(f"question {turn}")
-        memory.add_message(request)
+        await memory.commit(request)
         for step in range(3):
-            memory.add_message(_call(f"turn {turn} step {step}"))
-            memory.add_message(_observation(f"{turn}.{step}"))
-            history = await memory.aget_history()
+            await memory.commit(_call(f"turn {turn} step {step}"))
+            await memory.commit(_observation(f"{turn}.{step}"))
+            history = await memory.read()
             requests = _genuine_requests(history)
             assert history[requests[-1]] is request, (turn, step)
             assert pinned in history, (turn, step)
-        memory.add_message(_final(f"answer {turn}"))
+        await memory.commit(_final(f"answer {turn}"))
 
     assert events
     for event in events:
         assert event.dropped
-        assert event.summary.content
+        assert any(m.provenance is Provenance.SUMMARY for m in event.messages)
         assert pinned not in event.dropped
-    assert len(memory.history) <= memory.max_history_length + 2
+    assert len(memory.view) <= 6 + 2
 
 
-def test_working_memory_trimming_keeps_the_request():
-    memory = WorkingMemory(max_size=4)
+@pytest.mark.asyncio
+async def test_a_window_trim_keeps_the_request():
+    memory = window_log(4)
     request = _user("the task")
-    memory.add_message(_user("old task"))
-    memory.add_message(_final("done"))
-    memory.add_message(request)
+    await memory.commit(_user("old task"))
+    await memory.commit(_final("done"))
+    await memory.commit(request)
     for step in range(4):
-        memory.add_message(_call(str(step)))
-        memory.add_message(_observation(str(step)))
+        await memory.commit(_call(str(step)))
+        await memory.commit(_observation(str(step)))
 
-    history = memory.get_history()
+    history = await memory.read()
 
-    assert len(history) == 4
+    # A trim takes a call with its observation, so the window reads under its size.
+    assert len(history) == 3
     assert history[0] is request
-    assert history[-1].content == "Observation: 3"
+    assert [message.text for message in history[1:]] == [
+        _call("3").text,
+        "Observation: 3",
+    ]
 
 
-@pytest.mark.parametrize("max_size", [1, 0, -1])
-def test_a_working_memory_window_too_small_for_the_request_is_refused(max_size):
-    with pytest.raises(ConfigurationError, match="at least 2"):
-        WorkingMemory(max_size=max_size)
-
-
-@pytest.mark.parametrize("max_size", [2.0, True, "3"])
-def test_a_working_memory_max_size_that_is_not_an_int_is_refused(max_size):
-    with pytest.raises(ConfigurationError, match="must be an int"):
-        WorkingMemory(max_size=max_size)
-
-
-def test_the_smallest_working_memory_window_keeps_the_request_and_the_newest():
-    memory = WorkingMemory(max_size=2)
+@pytest.mark.asyncio
+async def test_the_smallest_window_keeps_the_request_and_the_newest():
+    memory = window_log(2)
     request = _user("the task")
-    memory.add_message(request)
+    await memory.commit(request)
     for step in range(3):
-        memory.add_message(_call(str(step)))
-        memory.add_message(_observation(str(step)))
+        await memory.commit(_call(str(step)))
+        await memory.commit(_observation(str(step)))
 
-    history = memory.get_history()
+    history = await memory.read()
 
+    # The request and the newest call with its observation read over the size.
     assert history[0] is request
-    assert history[1].content == "Observation: 2"
-    assert len(history) == 2
+    assert [message.text for message in history[1:]] == [
+        _call("2").text,
+        "Observation: 2",
+    ]
+    assert len(history) == 3
 
 
-class _NumberedLLM:
+def _numbered_adapter(fail_on: int = 0) -> FakeAdapter:
     """Answers each summarization call with a numbered body, recording the prompts."""
+    from fairlib.core.errors import AdapterError
 
-    def __init__(self, fail_on: int = 0) -> None:
-        self.prompts = []
-        self.fail_on = fail_on
+    def reply(request: ModelRequest) -> object:
+        if len(adapter.requests) == fail_on:
+            return AdapterError("summarizer down", provider="test")
+        return f"BODY-{len(adapter.requests)}"
 
-    async def ainvoke(self, prompt):
-        self.prompts.append(prompt)
-        if len(self.prompts) == self.fail_on:
-            from fairlib.core.errors import AdapterError
-
-            raise AdapterError("summarizer down", provider="test")
-        return Message(role="assistant", content=f"BODY-{len(self.prompts)}")
+    adapter = FakeAdapter(reply)
+    return adapter
 
 
 class TestTheRequestComesBeforeItsOwnSummarizedSteps:
@@ -401,73 +327,84 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         for n in range(1, 5):
             call = _call(f"step {n}")
             if pinned_step and n == 2:
-                call = Message(
-                    role="assistant", content=call.content, importance="pinned"
-                )
+                call = Message.assistant(call.text, importance="pinned")
             steps += [call, _observation(f"result {n}")]
         return q1, a1, q2, steps
 
     def _memory(self, llm, bus=None):
-        return SummarizingMemory(
+        return summarizing_log(
             llm, max_history_length=8, messages_to_keep_at_end=2, events=bus
         )
 
+    @staticmethod
+    async def _commit(memory, messages):
+        """Commit each turn; a pinned call and the observation after it go in as literal turns."""
+        pending = list(messages)
+        while pending:
+            message = pending.pop(0)
+            if message.role == "assistant" and message.importance == "pinned":
+                end = memory.session_log.position
+                literal = (message, pending.pop(0))
+                await memory.session_log.append(
+                    [Range(end, end, "compaction", literal)]
+                )
+            else:
+                await memory.commit(message)
+
     @pytest.mark.asyncio
     async def test_earlier_turns_precede_the_request_and_its_steps_follow_it(self):
-        from fairlib.core.message import SUMMARY_BODY_KEY
-        from fairlib.modules.memory import summarization
+        from fairlib.modules.memory import compactors
 
         bus = AgentEventBus()
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
-        llm = _NumberedLLM()
+        adapter = _numbered_adapter()
+        llm = ChatModel(adapter)
         memory = self._memory(llm, bus)
         q1, a1, q2, steps = self._history()
-        for message in (q1, a1, q2, *steps):
-            memory.add_message(message)
+        await self._commit(memory, (q1, a1, q2, *steps))
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         at = history.index(q2)
         before, after = history[:at], history[at + 1 :]
-        assert [m.content for m in before][0] == summarization._SUMMARY_USER_PROMPT
-        assert all(m.metadata.get(SUMMARY_MARKER_KEY) for m in before)
-        assert "BODY-1" in before[-1].content
+        assert [m.text for m in before][0] == compactors._SUMMARY_USER_PROMPT
+        assert all(m.provenance is Provenance.SUMMARY for m in before)
+        assert "BODY-1" in before[-1].text
         # The request's own summarized steps come after it, framed as steps
         # already taken for it, then the verbatim tail.
         assert after[-2:] == steps[-2:]
         framed = after[:-2]
-        assert framed and all(m.metadata.get(SUMMARY_MARKER_KEY) for m in framed)
-        body = next(m for m in framed if m.metadata.get(SUMMARY_BODY_KEY))
-        assert "BODY-2" in body.content
-        assert "steps already taken" in body.content.lower()
+        assert framed and all(m.provenance is Provenance.SUMMARY for m in framed)
+        body = next(m for m in framed if SUMMARY_BANNER_OPEN in m.text)
+        assert "BODY-2" in body.text
+        assert "steps already taken" in body.text.lower()
         # The request is the user turn before the steps summary, so the
         # summary answers it and the steps acknowledgement continues it.
         assert [m.role for m in framed] == ["assistant", "user"]
         assert framed[0] is body
-        assert framed[1].content == summarization._STEPS_SUMMARY_ACK_PROMPT
+        assert framed[1].text == compactors._STEPS_SUMMARY_ACK_PROMPT
         assert "recap of our earlier conversation" not in " ".join(
-            m.content for m in framed
+            m.text for m in framed
         )
         roles = [m.role for m in history if m.role != "system"]
         assert all(a != b for a, b in zip(roles, roles[1:])), roles
         assert history[_genuine_requests(history)[-1]] is q2
         # Each summary covers only its own part.
-        earlier_text = llm.prompts[0][-1].content
-        steps_text = llm.prompts[1][-1].content
+        earlier_text = adapter.requests[0].messages[-1].text
+        steps_text = adapter.requests[1].messages[-1].text
         assert "Q1" in earlier_text and "result" not in earlier_text
         assert "result 1" in steps_text and "result 3" in steps_text
         assert "Q1" not in steps_text and "Q2" not in steps_text
-        # One event per summary, each with its own dropped messages.
-        assert len(events) == 2
-        assert events[0].dropped == (q1, a1)
-        assert events[1].dropped == tuple(steps[:-2])
-        assert "BODY-1" in events[0].summary.content
-        assert "BODY-2" in events[1].summary.content
-        for event in events:
-            assert q2 not in event.dropped
-            assert q2 in event.kept
-            assert event.summary.metadata.get(SUMMARY_BODY_KEY)
+        # One compaction for the read, dropping the earlier turn and the
+        # summarized steps and holding both summaries.
+        (event,) = events
+        assert all(m in event.dropped for m in (q1, a1, *steps[:-2]))
+        assert q2 not in event.dropped
+        bodies = [m.text for m in event.messages if m.provenance is Provenance.SUMMARY]
+        assert any("BODY-1" in text for text in bodies)
+        assert any("BODY-2" in text for text in bodies)
+        assert sum(SUMMARY_BANNER_OPEN in text for text in bodies) == 2
 
     @pytest.mark.asyncio
     async def test_a_pinned_step_stays_verbatim_between_the_request_and_its_summary(
@@ -476,13 +413,12 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
         bus = AgentEventBus()
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
-        memory = self._memory(_NumberedLLM(), bus)
+        memory = self._memory(ChatModel(_numbered_adapter()), bus)
         q1, a1, q2, steps = self._history(pinned_step=True)
         pinned = steps[2]
-        for message in (q1, a1, q2, *steps):
-            memory.add_message(message)
+        await self._commit(memory, (q1, a1, q2, *steps))
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         assert pinned in history
         recap_body, steps_body = self._summary_bodies(history)
@@ -492,75 +428,77 @@ class TestTheRequestComesBeforeItsOwnSummarizedSteps:
             < history.index(pinned)
             < history.index(steps_body)
         )
-        assert "BODY-1" in recap_body.content
-        assert "BODY-2" in steps_body.content
+        assert "BODY-1" in recap_body.text
+        assert "BODY-2" in steps_body.text
         assert all(pinned not in event.dropped for event in events)
 
     @staticmethod
     def _summary_bodies(history):
-        from fairlib.core.message import SUMMARY_BODY_KEY
-
-        bodies = [m for m in history if m.metadata.get(SUMMARY_BODY_KEY)]
+        bodies = [m for m in history if SUMMARY_BANNER_OPEN in m.text]
         assert len(bodies) == 2
         return bodies[0], bodies[1]
 
     @pytest.mark.asyncio
-    async def test_a_pinned_step_before_the_steps_summary_gets_the_steps_prompt(self):
-        """With no tail, the steps summary is asked for by the steps prompt, not the recap."""
-        from fairlib.modules.memory import summarization
+    async def test_a_pinned_step_keeps_its_observation_before_the_steps_summary(self):
+        """With no tail, the steps summary follows the pinned step's whole group."""
+        from fairlib.modules.memory import compactors
 
-        memory = SummarizingMemory(
-            _NumberedLLM(), max_history_length=8, messages_to_keep_at_end=0
+        memory = summarizing_log(
+            ChatModel(_numbered_adapter()),
+            max_history_length=8,
+            messages_to_keep_at_end=0,
         )
         q1, a1, q2, steps = self._history(pinned_step=True)
         pinned = steps[2]
-        for message in (q1, a1, q2, *steps):
-            memory.add_message(message)
+        await self._commit(memory, (q1, a1, q2, *steps))
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         recap_body, steps_body = self._summary_bodies(history)
         at = history.index(pinned)
         assert history[at - 1] is q2
-        assert history[at + 1].role == "user"
-        assert history[at + 1].content == summarization._STEPS_SUMMARY_USER_PROMPT
-        assert history[at + 2] is steps_body
+        # The pinned step keeps its whole group, its observation included, so
+        # the steps summary follows that observation as the assistant turn.
+        assert history[at + 1] is steps[3]
         assert history[at + 2 :] == [steps_body]
-        assert summarization._STEPS_SUMMARY_LEAD in steps_body.content
-        assert history[0].content == summarization._SUMMARY_USER_PROMPT
+        assert steps_body.role == "assistant"
+        assert compactors._STEPS_SUMMARY_LEAD in steps_body.text
+        assert history[0].text == compactors._SUMMARY_USER_PROMPT
         assert history[1] is recap_body
 
     @pytest.mark.asyncio
     async def test_a_single_long_turn_frames_its_summary_as_steps_taken(self):
-        memory = SummarizingMemory(
-            _NumberedLLM(), max_history_length=8, messages_to_keep_at_end=3
+        memory = summarizing_log(
+            ChatModel(_numbered_adapter()),
+            max_history_length=8,
+            messages_to_keep_at_end=3,
         )
         request = _user("one long task")
-        memory.add_message(request)
+        await memory.commit(request)
         for step in range(6):
-            memory.add_message(_call(f"step {step}"))
-            memory.add_message(_observation(str(step)))
+            await memory.commit(_call(f"step {step}"))
+            await memory.commit(_observation(str(step)))
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         assert history[0] is request
-        assert "steps already taken" in history[1].content.lower()
+        assert "steps already taken" in history[1].text.lower()
 
     @pytest.mark.asyncio
     async def test_a_failed_second_summary_keeps_the_history_verbatim(self):
-        from fairlib.core.events import SummarizationReason
-
         bus = AgentEventBus()
         events = []
         bus.subscribe(MemorySummarizedEvent, events.append)
-        memory = self._memory(_NumberedLLM(fail_on=2), bus)
+        bus.subscribe(CompactionFailedEvent, events.append)
+        memory = self._memory(ChatModel(_numbered_adapter(fail_on=2)), bus)
         q1, a1, q2, steps = self._history()
         full = [q1, a1, q2, *steps]
         for message in full:
-            memory.add_message(message)
+            await memory.commit(message)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         assert history == full
         assert len(events) == 1
-        assert events[0].reason is SummarizationReason.ADAPTER_FAILURE_FALLBACK
+        assert isinstance(events[0], CompactionFailedEvent)
+        assert events[0].error_type == "AdapterError"

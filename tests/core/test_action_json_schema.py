@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/core/test_action_json_schema.py
 """The planner action schema built from a tool catalog (action_json_schema)."""
 
 from typing import List, Optional

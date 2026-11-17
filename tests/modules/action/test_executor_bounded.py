@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/action/test_executor_bounded.py
 """The executor runs a tool in the bounded child when the manager's policy says so; the
 tool writes no sandbox code."""
 
@@ -9,6 +9,7 @@ from typing import Any, Optional
 import pytest
 
 from fairlib.core.errors import (
+    ConfigurationError,
     ResourceBoundExceededError,
     ResourceExhaustedError,
     SandboxUnavailableError,
@@ -16,17 +17,9 @@ from fairlib.core.errors import (
     ToolInvocationError,
 )
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import ToolCallPostEvent
-from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import (
-    VERIFIED_NO_AGENT_SIDE_EGRESS,
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
-from fairlib.core.message import Action
+from fairlib.core.events import BoundedRunEvent, ToolCallPostEvent
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import Action, MediaBlock
 from fairlib.core.sandbox import (
     BOUNDED_TOOL_ENTRY_POINT,
     Bound,
@@ -36,10 +29,21 @@ from fairlib.core.sandbox import (
     IsolationLevel,
     RaisedInChild,
 )
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+)
+from fairlib.modules.security.local_workspace import LocalWorkspace
 from fairlib.modules.security.sandbox_selftest import SelftestTool
+from tests.dispatching import dispatch_batch, dispatch_one
+from tests.media_tool import PNG, Snapshot
 from tests.modules.conftest import _HOST_SUPPORT, linux_only, supported_host_only
 
 
@@ -53,7 +57,9 @@ class _Plain(AbstractTool):
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.calls.append(tool_input.input)
         return TextResult(result=f"in-process {tool_input.input}")
 
@@ -63,7 +69,20 @@ class _Declared(_Plain):
     isolation = IsolationLevel.BOUNDED
 
 
-class _RecordingManager(AbstractSecurityManager):
+class _AnswersOtherwise(TextResult):
+    """An output schema whose own validation answers something that is no ToolOutput."""
+
+    @classmethod
+    def model_validate(cls, obj: Any, **kwargs: Any) -> Any:
+        return {"not": "a ToolOutput"}
+
+
+class _DeclaredAnsweringOtherwise(_Declared):
+    name = "declared_answering_otherwise"
+    output_schema = _AnswersOtherwise
+
+
+class _RecordingManager(SecurityManager):
     """Applies the shared policy and answers a bounded run with a canned result."""
 
     def __init__(
@@ -71,17 +90,22 @@ class _RecordingManager(AbstractSecurityManager):
         result: Optional[BoundedResult] = None,
         raising: Optional[Exception] = None,
     ) -> None:
+        super().__init__(LocalWorkspace())
         self.result = result
         self.raising = raising
         self.requests: list[tuple[str, dict[str, Any], Optional[ComputeBounds]]] = []
         self.tool_names: list[Optional[str]] = []
         self.required: list[Optional[IsolationLevel]] = []
 
-    def validate_input(self, text: str) -> bool:
-        return True
-
     async def arun_bounded(
-        self, entry_point, arguments, *, bounds=None, required=None, tool_name=None
+        self,
+        entry_point,
+        arguments,
+        *,
+        bounds=None,
+        required=None,
+        tool_name=None,
+        events=None,
     ):
         self.tool_names.append(tool_name)
         self.required.append(required)
@@ -111,7 +135,6 @@ def _result(**overrides: Any) -> BoundedResult:
     fields: dict[str, Any] = dict(
         value={"result": "from the child"},
         raised=None,
-        stdout="",
         stderr="",
         truncated=frozenset(),
         isolation=IsolationLevel.BOUNDED,
@@ -122,16 +145,14 @@ def _result(**overrides: Any) -> BoundedResult:
     return BoundedResult(**fields)
 
 
-def _executor(
-    tool: AbstractTool, manager: Optional[AbstractSecurityManager]
-) -> ToolExecutor:
+def _executor(tool: AbstractTool, manager: Optional[SecurityManager]) -> ToolExecutor:
     registry = ToolRegistry()
     registry.register_tool(tool)
     return ToolExecutor(registry, manager)
 
 
 def _run(executor: ToolExecutor, tool_name: str, text: str) -> str:
-    return asyncio.run(executor.aexecute(tool_name, {"input": text}))
+    return asyncio.run(dispatch_one(executor, tool_name, {"input": text}))
 
 
 class TestThePolicyAtDispatch:
@@ -157,8 +178,17 @@ class TestThePolicyAtDispatch:
         compute(wall_seconds=5.0)
         tool = _Declared()
         manager = _RecordingManager(_result())
-        assert _run(_executor(tool, manager), "declared_tool", "x") == "from the child"
+        executor = _executor(tool, manager)
+
+        async def dispatch() -> str:
+            async with executor.run(run_id="the-run"):
+                return await executor.aexecute("declared_tool", {"input": "x"})
+
+        assert asyncio.run(dispatch()) == "from the child"
         assert tool.calls == []
+        [(_, frame, _)] = manager.requests
+        call_id = frame["call_id"]
+        assert type(call_id) is str and call_id
         assert manager.requests == [
             (
                 BOUNDED_TOOL_ENTRY_POINT,
@@ -166,6 +196,8 @@ class TestThePolicyAtDispatch:
                     "tool": f"{__name__}:_Declared",
                     "construction": {},
                     "tool_input": {"input": "x"},
+                    "run_id": "the-run",
+                    "call_id": call_id,
                 },
                 ComputeBounds(wall_seconds=5),
             )
@@ -182,8 +214,11 @@ class TestThePolicyAtDispatch:
     ) -> None:
         compute(wall_seconds=5.0)
         tool = _Declared()
-        with pytest.raises(ToolInvocationError, match="no security manager") as info:
+        with pytest.raises(
+            ToolInvocationError, match="must run in a separate process"
+        ) as info:
             _run(_executor(tool, None), "declared_tool", "x")
+        assert "no security manager" in str(info.value.__cause__)
         assert info.value.tool_name == "declared_tool"
         assert info.value.retryable is False
         assert tool.calls == []
@@ -192,16 +227,6 @@ class TestThePolicyAtDispatch:
         assert (
             _run(_executor(_Declared(), None), "declared_tool", "x") == "in-process x"
         )
-
-    def test_a_manager_without_the_policy_is_treated_as_none(self, compute) -> None:
-        compute(wall_seconds=5.0)
-
-        class _DuckManager:
-            def validate_input(self, text: str) -> bool:
-                return True
-
-        with pytest.raises(ToolInvocationError, match="no security manager"):
-            _run(_executor(_Declared(), _DuckManager()), "declared_tool", "x")  # type: ignore[arg-type]
 
     def test_a_main_module_class_is_refused_before_any_spawn(self, compute) -> None:
         compute(wall_seconds=5.0)
@@ -249,6 +274,15 @@ class TestWhatComesBack:
         with pytest.raises(ToolInvocationError, match="output_schema refuses"):
             _run(_executor(_Declared(), manager), "declared_tool", "x")
 
+    def test_a_schema_that_validates_to_something_else_is_a_tool_failure(
+        self, compute
+    ) -> None:
+        compute(wall_seconds=5.0)
+        manager = _RecordingManager(_result())
+        tool = _DeclaredAnsweringOtherwise()
+        with pytest.raises(ToolInvocationError, match="not a ToolOutput"):
+            _run(_executor(tool, manager), tool.name, "x")
+
     def test_the_output_validated_in_the_parent_reaches_the_result_and_the_event(
         self, compute
     ) -> None:
@@ -261,8 +295,8 @@ class TestWhatComesBack:
         registry.register_tool(_Declared())
         executor = ToolExecutor(registry, manager, events=bus)
         results = asyncio.run(
-            executor.aexecute_batch(
-                [Action(tool_name="declared_tool", tool_input={"input": "x"})]
+            dispatch_batch(
+                executor, [Action(tool_name="declared_tool", tool_input={"input": "x"})]
             )
         )
         assert len(manager.requests) == 1
@@ -277,8 +311,8 @@ class TestWhatComesBack:
         manager = _RecordingManager(_result(value=None, raised=raised))
         executor = _executor(_Declared(), manager)
         results = asyncio.run(
-            executor.aexecute_batch(
-                [Action(tool_name="declared_tool", tool_input={"input": "x"})]
+            dispatch_batch(
+                executor, [Action(tool_name="declared_tool", tool_input={"input": "x"})]
             )
         )
         assert len(results) == 1 and results[0].succeeded is False
@@ -289,19 +323,23 @@ class TestWhatComesBack:
 
 class TestThroughTheRealChild:
     def test_the_adopters_path(self, work_root) -> None:
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=10))
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=10)
+        )
         executor = _executor(SelftestTool(), manager)
         assert _run(executor, "sandbox_selftest_tool", "echo:hello") == "hello"
 
     def test_a_tripped_bound_reaches_the_agent_as_resource_exhausted(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=1))
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=1)
+        )
         executor = _executor(SelftestTool(), manager)
         with pytest.raises(ResourceExhaustedError) as info:
             _run(executor, "sandbox_selftest_tool", "sleep:30")
         assert info.value.bound is Bound.WALL
-        assert "sandbox_selftest_tool" in info.value.render_observation()
+        assert "sandbox_selftest_tool" in info.value.failure_text()
 
     def test_a_tripped_bound_reaches_the_batch_result_and_the_post_event(
         self, work_root
@@ -311,12 +349,14 @@ class TestThroughTheRealChild:
         bus.subscribe(ToolCallPostEvent, posts.append)
         registry = ToolRegistry()
         registry.register_tool(SelftestTool())
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=1))
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=1)
+        )
         executor = ToolExecutor(registry, manager, events=bus)
         call = Action(
             tool_name="sandbox_selftest_tool", tool_input={"input": "sleep:30"}
         )
-        [result] = asyncio.run(executor.aexecute_batch([call]))
+        [result] = asyncio.run(dispatch_batch(executor, [call]))
         assert result.succeeded is False
         error = result.error
         assert type(error) is ResourceExhaustedError
@@ -335,22 +375,24 @@ class TestThroughTheRealChild:
     def test_progress_printed_before_a_trip_reaches_the_observation(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager(
-            compute_bounds=ComputeBounds(cpu_seconds=2, wall_seconds=10)
+        manager = SecurityManager(
+            LocalWorkspace(),
+            compute_bounds=ComputeBounds(cpu_seconds=2, wall_seconds=10),
         )
         executor = _executor(SelftestTool(), manager)
         with pytest.raises(ResourceExhaustedError) as info:
             _run(executor, "sandbox_selftest_tool", "tick:30")
         assert info.value.bound is Bound.CPU
-        assert info.value.stdout is not None
-        assert info.value.stdout.startswith("tick 1\n")
-        assert "tick 1" in info.value.render_observation()
+        assert info.value.stderr is not None
+        assert info.value.stderr.startswith("tick 1\n")
+        assert "tick 1" in info.value.failure_text()
 
     def test_a_file_written_past_its_bound_reaches_the_agent_as_resource_exhausted(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager(
-            compute_bounds=ComputeBounds(file_bytes=4096, wall_seconds=10)
+        manager = SecurityManager(
+            LocalWorkspace(),
+            compute_bounds=ComputeBounds(file_bytes=4096, wall_seconds=10),
         )
         executor = _executor(SelftestTool(), manager)
         with pytest.raises(ResourceExhaustedError) as info:
@@ -362,8 +404,9 @@ class TestThroughTheRealChild:
         class _Undeclared(SelftestTool):
             isolation = None
 
-        manager = BasicSecurityManager(
-            bounded_tools={"sandbox_selftest_tool": ComputeBounds(wall_seconds=10)}
+        manager = SecurityManager(
+            LocalWorkspace(),
+            bounded_tools={"sandbox_selftest_tool": ComputeBounds(wall_seconds=10)},
         )
         # A nested class cannot be rebuilt in the child; the shipped tool is the one
         # the child runs, named through the map instead of its declaration.
@@ -372,6 +415,22 @@ class TestThroughTheRealChild:
             _run(executor, "sandbox_selftest_tool", "manager") == "manager bound: False"
         )
         del _Undeclared
+
+    def test_a_results_media_crosses_the_child_byte_exact(self, work_root) -> None:
+        manager = SecurityManager(
+            LocalWorkspace(),
+            bounded_tools={"snapshot": ComputeBounds(wall_seconds=10)},
+        )
+        bus = AgentEventBus()
+        runs: list[BoundedRunEvent] = []
+        bus.subscribe(BoundedRunEvent, runs.append)
+        registry = ToolRegistry()
+        registry.register_tool(Snapshot())
+        executor = ToolExecutor(registry, manager, events=bus)
+        call = Action(tool_name="snapshot", tool_input={"input": ""})
+        (result,) = asyncio.run(dispatch_batch(executor, [call]))
+        assert len(runs) == 1 and result.succeeded, result.observation
+        assert result.media == (MediaBlock("image/png", PNG),)
 
 
 class _IsolatedDeclared(_Declared):
@@ -414,7 +473,7 @@ class TestEnforcementThatCannotTravel:
     def test_a_network_tool_declared_bounded_is_refused(self, compute, tool) -> None:
         compute(wall_seconds=5.0)
         manager = _RecordingManager(_result())
-        with pytest.raises(ToolInvocationError, match="reaches the network"):
+        with pytest.raises(ConfigurationError, match="reaches the network"):
             _run(_executor(tool, manager), tool.name, "x")
         assert manager.requests == []
         assert tool.calls == []
@@ -439,7 +498,9 @@ class TestEnforcementThatCannotTravel:
     def test_an_empty_bag_is_carried_too(self) -> None:
         from fairlib.core.capability_bag import CapabilityBag
 
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=5))
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=5)
+        )
         clone = manager.with_capability_bag(
             CapabilityBag.from_grants(tools=["declared_tool"])
         )
@@ -451,8 +512,9 @@ class TestEnforcementThatCannotTravel:
     def test_a_bag_does_not_touch_a_tool_that_runs_in_process(self) -> None:
         from fairlib.core.capability_bag import CapabilityBag
 
-        manager = BasicSecurityManager(
-            capability_bag=CapabilityBag.from_grants(tools=["plain_tool"])
+        manager = SecurityManager(
+            LocalWorkspace(),
+            capability_bag=CapabilityBag.from_grants(tools=["plain_tool"]),
         )
         assert _run(_executor(_Plain(), manager), "plain_tool", "x") == "in-process x"
 
@@ -465,13 +527,13 @@ class TestTheRunIsAttributed:
         bus = AgentEventBus()
         seen: list[BoundedRunEvent] = []
         bus.subscribe(BoundedRunEvent, seen.append)
-        manager = BasicSecurityManager(
-            events=bus, compute_bounds=ComputeBounds(wall_seconds=1)
+        manager = SecurityManager(
+            LocalWorkspace(), events=bus, compute_bounds=ComputeBounds(wall_seconds=1)
         )
         executor = _executor(SelftestTool(), manager)
         with pytest.raises(ResourceExhaustedError) as info:
             _run(executor, "sandbox_selftest_tool", "sleep:30")
-        observation = info.value.render_observation()
+        observation = info.value.failure_text()
         assert "tool 'sandbox_selftest_tool'" in observation
         assert "bounded_tool:run_tool" not in observation
         assert [e.tool_name for e in seen] == ["sandbox_selftest_tool"]
@@ -487,11 +549,11 @@ class TestPolicyAndReachEdges:
         compute(wall_seconds=5.0)
 
         class _OddManager(_RecordingManager):
-            def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+            def compute_bounds_for(self, tool, *, tool_name=None):
                 return answer
 
         manager = _OddManager(_result())
-        with pytest.raises(ToolInvocationError, match="BoundedDispatch or None"):
+        with pytest.raises(ConfigurationError, match="BoundedDispatch or None"):
             _run(_executor(_Declared(), manager), "declared_tool", "x")
         assert manager.requests == []
 
@@ -527,7 +589,7 @@ class _VerifiedNoEgressDeclared(_Declared):
 
 
 def test_the_verified_no_egress_sentinel_is_not_network_reach(compute) -> None:
-    from fairlib.core.interfaces.tools import declares_network_reach
+    from fairlib.core.tool_declarations import declares_network_reach
 
     assert declares_network_reach(_VerifiedNoEgressDeclared()) is False
     assert declares_network_reach(_NetworkDeclared()) is True
@@ -542,8 +604,9 @@ class TestTheRegistryKeyIsTheName:
     def test_a_name_mutated_after_registration_still_hits_the_settings_entry(
         self, work_root
     ) -> None:
-        manager = BasicSecurityManager(
-            bounded_tools={"sandbox_selftest_tool": ComputeBounds(wall_seconds=1)}
+        manager = SecurityManager(
+            LocalWorkspace(),
+            bounded_tools={"sandbox_selftest_tool": ComputeBounds(wall_seconds=1)},
         )
         tool = SelftestTool()
         executor = _executor(tool, manager)
@@ -552,14 +615,14 @@ class TestTheRegistryKeyIsTheName:
             _run(executor, "sandbox_selftest_tool", "sleep:30")
 
     def test_a_name_that_is_not_an_exact_str_is_refused(self) -> None:
+        from fairlib.core.bounded_dispatch import dispatch_bounds
         from fairlib.core.errors import ConfigurationError
-        from fairlib.core.interfaces.security import dispatch_bounds
 
         class _Odd(str):
             pass
 
         tool = _Declared()
-        tool.name = _Odd("declared_tool")  # type: ignore[assignment]
+        tool.name = _Odd("declared_tool")
         with pytest.raises(ConfigurationError, match="must be a str"):
             dispatch_bounds(tool)
         with pytest.raises(ConfigurationError, match="tool_name must be a str"):
@@ -585,7 +648,7 @@ class TestTheDispatchIsForwarded:
         )
 
         class _Answering(_RecordingManager):
-            def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+            def compute_bounds_for(self, tool, *, tool_name=None):
                 return answer
 
         manager = _Answering(_result())
@@ -593,17 +656,13 @@ class TestTheDispatchIsForwarded:
         assert manager.required == [IsolationLevel.BOUNDED]
         assert manager.requests[0][2] == ComputeBounds(cpu_seconds=3)
 
-    def test_an_isolated_tool_under_the_basic_manager_is_refused_typed(
+    def test_an_isolated_tool_under_a_manager_is_refused_typed(
         self, spawned, isolation_unsupported
     ) -> None:
-        manager = isolation_unsupported.install(BasicSecurityManager())
-        with pytest.raises(ToolInvocationError, match="isolated") as info:
-            _run(
-                _executor(_IsolatedDeclared(), manager),
-                "isolated_tool",
-                "x",
-            )
-        assert type(info.value.__cause__).__name__ == "SandboxUnavailableError"
+        manager = SecurityManager(isolation_unsupported.workspace())
+        with pytest.raises(SandboxUnavailableError, match="isolated") as info:
+            _run(_executor(_IsolatedDeclared(), manager), "isolated_tool", "x")
+        assert info.value.available == manager.available_levels()
         assert spawned == []
 
     def test_an_isolated_tool_under_a_bare_executor_is_refused_typed(self) -> None:
@@ -615,14 +674,14 @@ class TestTheDispatchIsForwarded:
 class _AnswersNone(_RecordingManager):
     """An override that answers every dispatch with in-process."""
 
-    def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+    def compute_bounds_for(self, tool, *, tool_name=None):
         return None
 
 
 class _AnswersBounded(_RecordingManager):
     """An override that answers every dispatch with a BOUNDED child."""
 
-    def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+    def compute_bounds_for(self, tool, *, tool_name=None):
         return BoundedDispatch(
             bounds=ComputeBounds(wall_seconds=5), required=IsolationLevel.BOUNDED
         )
@@ -631,7 +690,7 @@ class _AnswersBounded(_RecordingManager):
 class _AnswersIsolated(_RecordingManager):
     """An override that answers every dispatch with an ISOLATED child."""
 
-    def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+    def compute_bounds_for(self, tool, *, tool_name=None):
         return BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
 
 
@@ -673,25 +732,16 @@ class TestTheDeclarationIsABackstop:
         assert type(cause) is SandboxUnavailableError
         assert cause.available == frozenset({IsolationLevel.BOUNDED})
 
-    def test_an_answer_that_is_not_levels_is_refused(self) -> None:
-        class _OddLevels(_AnswersNone):
-            def available_levels(self):  # type: ignore[override]
-                return ["isolated"]
-
-        tool = _IsolatedDeclared()
-        with pytest.raises(ToolInvocationError, match="frozenset of IsolationLevel"):
-            _run(_executor(tool, _OddLevels(_result())), "isolated_tool", "x")
-        assert tool.calls == []
-
     def test_the_batch_path_refuses_the_same_way(self) -> None:
         tool = _IsolatedDeclared()
         executor = _executor(tool, _AnswersNone(_result()))
         results = asyncio.run(
-            executor.aexecute_batch(
-                [Action(tool_name="isolated_tool", tool_input={"input": "x"})]
+            dispatch_batch(
+                executor, [Action(tool_name="isolated_tool", tool_input={"input": "x"})]
             )
         )
         assert len(results) == 1 and results[0].succeeded is False
+        assert results[0].error is not None
         assert type(results[0].error.__cause__) is SandboxUnavailableError
         assert tool.calls == []
 
@@ -709,43 +759,28 @@ class TestTheDeclarationIsABackstop:
         )
         assert manager.required == [IsolationLevel.ISOLATED]
 
-    def test_a_declaration_that_is_not_a_level_is_refused_under_an_override(
+    def test_a_declaration_that_is_not_a_level_is_refused_at_registration(
         self,
     ) -> None:
         tool = _Declared()
-        tool.isolation = "isolated"  # type: ignore[assignment]
+        tool.isolation = "isolated"  # pyright: ignore[reportAttributeAccessIssue]
         manager = _AnswersNone(_result())
-        with pytest.raises(ToolInvocationError, match="must be an IsolationLevel"):
-            _run(_executor(tool, manager), "declared_tool", "x")
+        with pytest.raises(ConfigurationError, match="must be an IsolationLevel"):
+            _executor(tool, manager)
         assert tool.calls == []
 
 
 class TestAvailableLevels:
-    def test_the_interface_default_reaches_nothing(self) -> None:
-        assert _RecordingManager().available_levels() == frozenset()
-
     @linux_only
     def test_basic_answers_from_its_runner(self, isolation_unsupported) -> None:
-        manager = isolation_unsupported.install(BasicSecurityManager())
+        manager = SecurityManager(isolation_unsupported.workspace())
         assert manager.available_levels() == frozenset({IsolationLevel.BOUNDED})
 
     @linux_only
     def test_basic_answers_what_this_host_reaches(self) -> None:
-        levels = BasicSecurityManager().available_levels()
+        levels = SecurityManager(LocalWorkspace()).available_levels()
         assert IsolationLevel.BOUNDED in levels
         assert (IsolationLevel.ISOLATED in levels) is _HOST_SUPPORT.verified
-
-    @linux_only
-    def test_a_refusal_carries_the_same_set(
-        self, spawned, isolation_unsupported
-    ) -> None:
-        manager = isolation_unsupported.install(BasicSecurityManager())
-        with pytest.raises(ToolInvocationError) as info:
-            _run(_executor(_IsolatedDeclared(), manager), "isolated_tool", "x")
-        cause = info.value.__cause__
-        assert type(cause) is SandboxUnavailableError
-        assert cause.available == manager.available_levels()
-        assert spawned == []
 
 
 @linux_only
@@ -758,7 +793,7 @@ def test_an_isolated_tool_runs_isolated_with_nothing_configured(work_root) -> No
     bus = AgentEventBus()
     seen: list[BoundedRunEvent] = []
     bus.subscribe(BoundedRunEvent, seen.append)
-    manager = BasicSecurityManager.from_settings(settings)
+    manager = SecurityManager.from_settings(settings, LocalWorkspace())
     manager.bind_event_bus(bus)
     tool = SelftestTool(prefix="isolated ")
     tool.isolation = IsolationLevel.ISOLATED
@@ -831,11 +866,12 @@ class TestAnInstanceWeakerThanItsClass:
         tool.isolation = None
         executor = _executor(tool, None)
         results = asyncio.run(
-            executor.aexecute_batch(
-                [Action(tool_name="declared_tool", tool_input={"input": "x"})]
+            dispatch_batch(
+                executor, [Action(tool_name="declared_tool", tool_input={"input": "x"})]
             )
         )
         assert len(results) == 1 and results[0].succeeded is False
+        assert results[0].error is not None
         assert type(results[0].error.__cause__) is SandboxUnavailableError
         assert tool.calls == []
 
@@ -854,14 +890,13 @@ class TestAnInstanceWeakerThanItsClass:
         assert _run(_executor(tool, None), "plain_tool", "x") == "in-process x"
         assert tool.calls == ["x"]
 
-    def test_a_value_that_is_not_a_level_keeps_its_message_with_no_manager(
+    def test_a_value_that_is_not_a_level_is_refused_at_registration_with_no_manager(
         self,
     ) -> None:
         tool = _Declared()
-        tool.isolation = "isolated"  # type: ignore[assignment]
-        with pytest.raises(ToolInvocationError) as info:
-            _run(_executor(tool, None), "declared_tool", "x")
-        cause = info.value.__cause__
-        assert type(cause) is not SandboxUnavailableError
-        assert "must be an IsolationLevel or None" in str(cause)
+        tool.isolation = "isolated"  # pyright: ignore[reportAttributeAccessIssue]
+        with pytest.raises(ConfigurationError) as info:
+            _executor(tool, None)
+        assert type(info.value) is ConfigurationError
+        assert "must be an IsolationLevel member or None, got str" in str(info.value)
         assert tool.calls == []

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/core/test_sandbox_types.py
 """fairlib.core.sandbox: the public types of the bounded subprocess seam."""
 
 import dataclasses
@@ -24,6 +24,7 @@ from fairlib.core.sandbox import (
     bounded_entry_point,
     is_bounded_entry_point,
     isolation_satisfies,
+    task_bound_refusal,
 )
 
 _BASE_SETTINGS = """\
@@ -90,7 +91,7 @@ class TestEnums:
 
     def test_isolation_levels_are_unordered(self) -> None:
         with pytest.raises(TypeError):
-            operator.lt(IsolationLevel.BOUNDED, IsolationLevel.ISOLATED)
+            operator.lt(IsolationLevel.BOUNDED, IsolationLevel.ISOLATED)  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize(
         ("achieved", "required", "expected"),
@@ -130,7 +131,7 @@ class TestComputeBoundsConstruction:
     def test_is_frozen(self) -> None:
         bounds = ComputeBounds(wall_seconds=1.0)
         with pytest.raises(dataclasses.FrozenInstanceError):
-            bounds.wall_seconds = 99.0
+            bounds.wall_seconds = 99.0  # pyright: ignore[reportAttributeAccessIssue]
 
     @pytest.mark.parametrize(
         "kwargs",
@@ -140,7 +141,7 @@ class TestComputeBoundsConstruction:
             {"wall_seconds": 0.5},
             {"output_bytes": 1},
             {"file_bytes": 1},
-            {"max_tasks": 2},
+            {"max_tasks": 3},
         ],
     )
     def test_any_set_field_is_a_bound(self, kwargs: dict[str, Any]) -> None:
@@ -177,7 +178,7 @@ class TestComputeBoundsConstruction:
     @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
     def test_nan_and_infinity_are_refused(self, field: str, value: float) -> None:
         with pytest.raises(ConfigurationError, match=field):
-            ComputeBounds(**{field: value})
+            ComputeBounds(**{field: value})  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize(
         "field",
@@ -215,7 +216,7 @@ class TestComputeBoundsConstruction:
             assert getattr(ComputeBounds(**{field: 2**63 - 1}), field) == 2**63 - 1
         for field, past in (("cpu_seconds", 1e19), ("wall_seconds", 1e10)):
             with pytest.raises(ConfigurationError, match=f"{field}.*at most"):
-                ComputeBounds(**{field: past})
+                ComputeBounds(**{field: past})  # pyright: ignore[reportArgumentType]
             with pytest.raises(ConfigurationError, match=field):
                 ComputeBounds(**{field: 2**31})
             assert getattr(ComputeBounds(**{field: 2**31 - 1}), field) == 2**31 - 1
@@ -389,7 +390,6 @@ def _result(**overrides: Any) -> BoundedResult:
     fields: dict[str, Any] = {
         "value": None,
         "raised": None,
-        "stdout": "",
         "stderr": "",
         "truncated": frozenset(),
         "isolation": IsolationLevel.BOUNDED,
@@ -401,6 +401,11 @@ def _result(**overrides: Any) -> BoundedResult:
 
 
 class TestBoundedResult:
+    def test_a_run_has_one_output_stream(self) -> None:
+        names = {f.name for f in dataclasses.fields(BoundedResult)}
+        assert "stderr" in names
+        assert "stdout" not in names
+
     def test_a_completed_run_carries_its_value(self) -> None:
         result = _result(value={"answer": [1, 2.5, "x", None, True]})
         assert result.completed is True
@@ -436,19 +441,17 @@ class TestBoundedResult:
     def test_is_frozen(self) -> None:
         result = _result(value=1)
         with pytest.raises(dataclasses.FrozenInstanceError):
-            result.value = 2
+            result.value = 2  # pyright: ignore[reportAttributeAccessIssue]
 
-    def test_carries_streams_truncation_level_status_and_duration(self) -> None:
+    def test_carries_its_stream_truncation_level_status_and_duration(self) -> None:
         result = _result(
             value=1,
-            stdout="out",
             stderr="err",
-            truncated=frozenset({"stdout"}),
+            truncated=frozenset({"stderr"}),
             exit_status=None,
         )
-        assert result.stdout == "out"
         assert result.stderr == "err"
-        assert result.truncated == frozenset({"stdout"})
+        assert result.truncated == frozenset({"stderr"})
         assert result.isolation is IsolationLevel.BOUNDED
         assert result.exit_status is None
         assert result.duration_seconds == 0.25
@@ -456,7 +459,7 @@ class TestBoundedResult:
     def test_raised_in_child_is_frozen(self) -> None:
         raised = RaisedInChild(type_name="E", text="t")
         with pytest.raises(dataclasses.FrozenInstanceError):
-            raised.text = "other"
+            raised.text = "other"  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_raised_in_child_takes_a_str_pair(self) -> None:
         raised = RaisedInChild(type_name="ZeroDivisionError", text="")
@@ -621,7 +624,7 @@ class TestNamedInSettings:
 
     def test_a_name_that_is_not_a_str_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="tool name"):
-            ComputeBounds.named_in_settings(7)  # type: ignore[arg-type]
+            ComputeBounds.named_in_settings(7)  # pyright: ignore[reportArgumentType]
 
 
 def _dispatch(bounds: ComputeBounds) -> Any:
@@ -727,15 +730,15 @@ class TestForTool:
     @pytest.mark.parametrize("bad", ["bounded", 1, True])
     def test_a_declaration_that_is_not_a_level_is_refused(self, bad: object) -> None:
         with pytest.raises(ConfigurationError, match="isolation"):
-            ComputeBounds.for_tool("plain", bad)  # type: ignore[arg-type]
+            ComputeBounds.for_tool("plain", bad)  # pyright: ignore[reportArgumentType]
 
     def test_a_ceiling_that_is_not_bounds_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="ceiling"):
-            ComputeBounds.for_tool("plain", None, ceiling={"wall_seconds": 1})  # type: ignore[arg-type]
+            ComputeBounds.for_tool("plain", None, ceiling={"wall_seconds": 1})  # pyright: ignore[reportArgumentType]
 
     def test_a_named_value_that_is_not_bounds_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="named for tool"):
-            ComputeBounds.for_tool("plain", None, named={"plain": {"wall_seconds": 1}})  # type: ignore[dict-item]
+            ComputeBounds.for_tool("plain", None, named={"plain": {"wall_seconds": 1}})  # pyright: ignore[reportArgumentType]
 
 
 class TestNamedEntryShape:
@@ -788,9 +791,9 @@ class TestBoundedDispatch:
         assert dispatch.bounds == ComputeBounds(wall_seconds=2)
         assert dispatch.required is IsolationLevel.BOUNDED
         with pytest.raises(dataclasses.FrozenInstanceError):
-            dispatch.required = IsolationLevel.ISOLATED  # type: ignore[misc]
+            dispatch.required = IsolationLevel.ISOLATED  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(TypeError):
-            BoundedDispatch(ComputeBounds(), IsolationLevel.BOUNDED)  # type: ignore[misc]
+            BoundedDispatch(ComputeBounds(), IsolationLevel.BOUNDED)  # pyright: ignore[reportCallIssue]
 
     def test_equal_dispatches_compare_and_hash_alike(self) -> None:
         from fairlib.core.sandbox import BoundedDispatch
@@ -811,14 +814,14 @@ class TestBoundedDispatch:
         from fairlib.core.sandbox import BoundedDispatch
 
         with pytest.raises(ConfigurationError, match="bounds"):
-            BoundedDispatch(bounds=bad, required=IsolationLevel.BOUNDED)  # type: ignore[arg-type]
+            BoundedDispatch(bounds=bad, required=IsolationLevel.BOUNDED)  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize("bad", [None, "bounded", 1])
     def test_a_required_level_that_is_not_a_level_is_refused(self, bad: object) -> None:
         from fairlib.core.sandbox import BoundedDispatch
 
         with pytest.raises(ConfigurationError, match="required"):
-            BoundedDispatch(bounds=ComputeBounds(), required=bad)  # type: ignore[arg-type]
+            BoundedDispatch(bounds=ComputeBounds(), required=bad)  # pyright: ignore[reportArgumentType]
 
     def test_exported_from_the_package(self) -> None:
         import fairlib
@@ -886,7 +889,7 @@ class TestTheHelpersFollowTheFields:
 
     @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
     def test_one_field_set_is_bounded(self, name: str) -> None:
-        assert _one_field(name, 2).is_unbounded() is False
+        assert _one_field(name, 3).is_unbounded() is False
         assert ComputeBounds().is_unbounded() is True
 
     @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
@@ -907,9 +910,9 @@ class TestTheHelpersFollowTheFields:
         self, name: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            config_mod.settings.limits.compute, "tools", {"t": {name: 2}}
+            config_mod.settings.limits.compute, "tools", {"t": {name: 3}}
         )
-        assert ComputeBounds.named_in_settings("t") == _one_field(name, 2)
+        assert ComputeBounds.named_in_settings("t") == _one_field(name, 3)
 
     @pytest.mark.parametrize("name", _BOUND_FIELD_NAMES)
     def test_the_settings_are_read_for_each_field(
@@ -917,8 +920,8 @@ class TestTheHelpersFollowTheFields:
     ) -> None:
         compute = config_mod.settings.limits.compute
         monkeypatch.setattr(compute, "wall_seconds", 7)
-        monkeypatch.setattr(compute, name, 2)
-        expected = ComputeBounds(**{"wall_seconds": 7, name: 2})
+        monkeypatch.setattr(compute, name, 3)
+        expected = ComputeBounds(**{"wall_seconds": 7, name: 3})
         assert ComputeBounds.from_settings() == expected
 
 
@@ -931,7 +934,7 @@ class TestDeniedGrant:
         assert denied.grant_kind is GrantKind.PATH
         assert denied.resource == "/srv/secret"
         with pytest.raises(dataclasses.FrozenInstanceError):
-            denied.resource = "/elsewhere"  # type: ignore[misc]
+            denied.resource = "/elsewhere"  # pyright: ignore[reportAttributeAccessIssue]
 
     @pytest.mark.parametrize(
         ("grant_kind", "resource"),
@@ -943,7 +946,7 @@ class TestDeniedGrant:
         from fairlib.core.sandbox import DeniedGrant
 
         with pytest.raises(ConfigurationError, match="grant_kind"):
-            DeniedGrant(grant_kind=grant_kind, resource=resource)  # type: ignore[arg-type]
+            DeniedGrant(grant_kind=grant_kind, resource=resource)  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize("resource", [None, 3, b"/srv"])
     def test_a_resource_that_is_not_text_is_refused(self, resource: object) -> None:
@@ -951,7 +954,7 @@ class TestDeniedGrant:
         from fairlib.core.sandbox import DeniedGrant
 
         with pytest.raises(ConfigurationError, match="resource"):
-            DeniedGrant(grant_kind=GrantKind.PATH, resource=resource)  # type: ignore[arg-type]
+            DeniedGrant(grant_kind=GrantKind.PATH, resource=resource)  # pyright: ignore[reportArgumentType]
 
     def test_a_raise_carries_a_denial_only_with_the_capability_denied_kind(
         self,
@@ -975,7 +978,7 @@ class TestDeniedGrant:
 
         denied = DeniedGrant(grant_kind=GrantKind.PATH, resource="/srv")
         with pytest.raises(TypeError):
-            RaisedInChild("E", "t", "capability_denied", denied)  # type: ignore[misc]
+            RaisedInChild("E", "t", "capability_denied", denied)  # pyright: ignore[reportCallIssue]
 
     def test_a_denial_that_is_not_a_denied_grant_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="DeniedGrant"):
@@ -983,7 +986,7 @@ class TestDeniedGrant:
                 "E",
                 "t",
                 "capability_denied",
-                denied={"grant_kind": "path", "resource": "/srv"},  # type: ignore[arg-type]
+                denied={"grant_kind": "path", "resource": "/srv"},  # pyright: ignore[reportArgumentType]
             )
 
     def test_it_is_exported_from_the_package(self) -> None:
@@ -1090,7 +1093,7 @@ class TestArtifacts:
         given["other.txt"] = b"late"
         assert dict(result.artifacts) == {"plot.png": b"\x89PNG"}
         with pytest.raises(TypeError):
-            result.artifacts["x"] = b"y"  # type: ignore[index]
+            result.artifacts["x"] = b"y"  # pyright: ignore[reportIndexIssue]
 
     def test_a_raised_result_may_carry_artifacts(self) -> None:
         raised = RaisedInChild(type_name="ValueError", text="boom")
@@ -1115,23 +1118,34 @@ class TestArtifacts:
             _result(artifacts=[("plot.png", b"x")])
 
 
-class TestCodeRunEntryPoint:
-    def test_the_constant_names_the_shipped_registered_function(self) -> None:
-        from fairlib.core.sandbox import CODE_RUN_ENTRY_POINT, is_bounded_entry_point
-        from fairlib.modules.security import code_run
-
-        module, _, function = CODE_RUN_ENTRY_POINT.partition(":")
-        assert module == code_run.__name__
-        assert is_bounded_entry_point(getattr(code_run, function))
-
-
 class TestTheTaskBoundFloor:
-    def test_one_task_is_refused_because_the_leader_and_its_watchdog_are_two(self):
-        with pytest.raises(ConfigurationError, match="max_tasks"):
-            ComputeBounds(max_tasks=1)
+    @pytest.mark.parametrize("value", [1, 2])
+    def test_the_floor_and_its_words_are_one_name_both_refusals_read(self, value: int):
+        import pydantic
 
-    @pytest.mark.parametrize("value", [0, 2, 64])
-    def test_zero_and_two_or_more_are_accepted(self, value: int):
+        from fairlib.core.config_schemas import ComputeLimits
+
+        words = task_bound_refusal(value)
+        assert words is not None
+        assert words.startswith("max_tasks must be 0 (unlimited) or at least 3:")
+        with pytest.raises(ConfigurationError) as refused:
+            ComputeBounds(max_tasks=value)
+        assert str(refused.value) == f"ComputeBounds.{words}"
+        with pytest.raises(pydantic.ValidationError) as schema:
+            ComputeLimits(max_tasks=value)
+        assert words in str(schema.value)
+
+    @pytest.mark.parametrize("value", [0, 3, 64])
+    def test_no_refusal_for_a_bound_a_run_can_start_under(self, value: int):
+        assert task_bound_refusal(value) is None
+
+    @pytest.mark.parametrize("value", [1, 2])
+    def test_a_bound_no_run_can_start_under_is_refused(self, value: int):
+        with pytest.raises(ConfigurationError, match="max_tasks.*at least 3"):
+            ComputeBounds(max_tasks=value)
+
+    @pytest.mark.parametrize("value", [0, 3, 64])
+    def test_zero_and_three_or_more_are_accepted(self, value: int):
         assert ComputeBounds(max_tasks=value).max_tasks == value
 
 
@@ -1161,7 +1175,7 @@ class TestTheFieldTablesAreReadOnly:
 
         for table in (sandbox._BOUND_FIELD_KINDS, sandbox._KIND_TEXT):
             with pytest.raises(TypeError):
-                table["extra"] = "bytes"  # type: ignore[index]
+                table["extra"] = "bytes"  # pyright: ignore[reportIndexIssue]
 
 
 class TestANamedEntryThatIsNotANumber:
@@ -1197,4 +1211,137 @@ def test_path_grants_refuse_a_relative_or_nul_path_and_resolve_links(
             PathGrants(read=(bad,))
     for wrong in ([str(tmp_path)], (Path(tmp_path),)):
         with pytest.raises(ConfigurationError):
-            PathGrants(write=wrong)  # type: ignore[arg-type]
+            PathGrants(write=wrong)  # pyright: ignore[reportArgumentType]
+
+
+def _exec_result(**overrides: Any) -> Any:
+    from fairlib.core.sandbox import ExecResult, IsolationLevel
+
+    fields: dict[str, Any] = {
+        "exit_code": 0,
+        "stdout": b"",
+        "stderr": b"",
+        "timed_out": False,
+        "level": IsolationLevel.BOUNDED,
+        "truncated": frozenset(),
+        "duration_seconds": 0.5,
+    }
+    fields.update(overrides)
+    return ExecResult(**fields)
+
+
+class TestTheExecValues:
+    def test_isolation_holds_levels_and_where_fairlib_is(self) -> None:
+        from fairlib.core.sandbox import Isolation, IsolationLevel
+
+        levels = frozenset({IsolationLevel.BOUNDED})
+        isolation = Isolation(levels=levels, fairlib_inside=True)
+        assert isolation.levels == levels
+        assert isolation.fairlib_inside is True
+        assert Isolation(levels=frozenset(), fairlib_inside=False).levels == frozenset()
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            isolation.fairlib_inside = False  # pyright: ignore[reportAttributeAccessIssue]
+
+    @pytest.mark.parametrize(
+        "levels", [{"bounded"}, frozenset({"bounded"}), ("bounded",), None]
+    )
+    def test_isolation_levels_are_a_frozenset_of_levels(self, levels: Any) -> None:
+        from fairlib.core.sandbox import Isolation
+
+        with pytest.raises(ConfigurationError, match="levels"):
+            Isolation(levels=levels, fairlib_inside=True)
+
+    @pytest.mark.parametrize("inside", [1, None, "yes"])
+    def test_fairlib_inside_is_a_bool(self, inside: Any) -> None:
+        from fairlib.core.sandbox import Isolation
+
+        with pytest.raises(ConfigurationError, match="fairlib_inside"):
+            Isolation(levels=frozenset(), fairlib_inside=inside)
+
+    def test_a_confinement_with_nothing_named_reaches_nothing(self) -> None:
+        from fairlib.core.sandbox import ExecConfinement, PathGrants
+
+        value = ExecConfinement()
+        assert value.programs == ()
+        assert value.code_modules == ()
+        assert value.stdout_cap is None
+        assert value.paths == PathGrants()
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            value.programs = ("sh",)  # pyright: ignore[reportAttributeAccessIssue]
+
+    @pytest.mark.parametrize("field_name", ["programs", "code_modules"])
+    @pytest.mark.parametrize("names", [["sh"], "sh", ("",), (3,), None])
+    def test_its_names_are_a_tuple_of_text(self, field_name: str, names: Any) -> None:
+        from fairlib.core.sandbox import ExecConfinement
+
+        with pytest.raises(ConfigurationError, match=field_name):
+            ExecConfinement(**{field_name: names})
+
+    @pytest.mark.parametrize("cap", [-1, True, 1.5, "1", 1 << 64])
+    def test_stdout_cap_is_none_or_a_count(self, cap: Any) -> None:
+        from fairlib.core.sandbox import ExecConfinement
+
+        with pytest.raises(ConfigurationError, match="stdout_cap"):
+            ExecConfinement(stdout_cap=cap)
+
+    def test_a_stdout_cap_of_zero_is_a_value(self) -> None:
+        from fairlib.core.sandbox import ExecConfinement
+
+        assert ExecConfinement(stdout_cap=0).stdout_cap == 0
+
+    def test_paths_are_path_grants(self) -> None:
+        from fairlib.core.sandbox import ExecConfinement
+
+        with pytest.raises(ConfigurationError, match="paths"):
+            ExecConfinement(paths={"read": ()})  # pyright: ignore[reportArgumentType]
+
+    def test_a_result_holds_what_was_given(self) -> None:
+        result = _exec_result(
+            exit_code=-15,
+            stdout=b"out",
+            stderr=b"err",
+            truncated=frozenset({"stdout"}),
+            duration_seconds=1,
+        )
+        assert result.stdout == b"out"
+        assert result.truncated == frozenset({"stdout"})
+        assert result.duration_seconds == 1.0
+        assert type(result.duration_seconds) is float
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            result.stdout = b""
+
+    def test_a_wall_clock_has_no_exit_code_and_nothing_else_lacks_one(self) -> None:
+        assert _exec_result(exit_code=None, timed_out=True).timed_out is True
+        with pytest.raises(ConfigurationError, match="timed_out"):
+            _exec_result(exit_code=0, timed_out=True)
+        with pytest.raises(ConfigurationError, match="timed_out"):
+            _exec_result(exit_code=None, timed_out=False)
+
+    @pytest.mark.parametrize(
+        "overrides, named",
+        [
+            ({"exit_code": True}, "exit_code"),
+            ({"exit_code": "0"}, "exit_code"),
+            ({"stdout": "text"}, "stdout"),
+            ({"stderr": bytearray(b"x")}, "stderr"),
+            ({"timed_out": 0}, "timed_out"),
+            ({"level": "bounded"}, "level"),
+            ({"truncated": {"stdout"}}, "truncated"),
+            ({"truncated": frozenset({"other"})}, "truncated"),
+            ({"duration_seconds": -1.0}, "duration_seconds"),
+            ({"duration_seconds": float("nan")}, "duration_seconds"),
+            ({"duration_seconds": "1"}, "duration_seconds"),
+        ],
+    )
+    def test_each_field_is_refused_when_it_is_not_its_type(
+        self, overrides: dict[str, Any], named: str
+    ) -> None:
+        with pytest.raises(ConfigurationError, match=named):
+            _exec_result(**overrides)
+
+    def test_the_level_states_the_two_clauses_of_a_process_left_behind(self) -> None:
+        from fairlib.core.sandbox import IsolationLevel
+
+        text = " ".join((IsolationLevel.__doc__ or "").split())
+        assert "leaves no process alive once its run has returned" in text
+        assert "cannot raise its dumpable flag" in text

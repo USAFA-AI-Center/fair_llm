@@ -1,46 +1,44 @@
-# <NOT_REVIEWED>
+# tests/modules/planning/test_keyed_observations.py
 """Keyed tool_result observations, end to end below the MAL.
 
 The optional call id threads Action -> ToolCallResult -> the planner's
-format_observation_for_memory, and every observation Message carries the
-structural OBSERVATION_MARKER_KEY so memory sanitation and the summarization
+render_observation, and the agent stamps every observation Message
+with Provenance.OBSERVATION so memory sanitation and the summarization
 tail walk-back recognize it whatever role it uses. Text planners that never
 set a call id are byte-unaffected.
 """
 
+from dataclasses import replace
+
 import pytest
 
-from fairlib.core.interfaces.planner import AbstractPlanner, ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import (
+    Action,
+    Message,
+    Provenance,
+    TextBlock,
+    ToolCallBlock,
+    observation_text,
+)
+from fairlib.core.session_log import SessionLog, TranscriptView, _readable
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
-from fairlib.core.message import (
-    OBSERVATION_MARKER_KEY,
-    Action,
-    Message,
-    observation_text,
-)
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.memory.summarization import _is_observation, _sanitize_history
-from fairlib.modules.planning.react_planner import ReActPlanner
-
-
-class _MinimalPlanner(AbstractPlanner):
-    """Bare planner exposing only the interface defaults under test."""
-
-    def plan(self, history, user_input):
-        raise NotImplementedError
-
-    async def aplan(self, history, user_input, **kwargs):
-        raise NotImplementedError
-
-    def format_turn_for_memory(self, step):
-        raise NotImplementedError
+from fairlib.modules.memory.compactors import SummarizingCompactor
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
+from tests.core.compacting_log import commit_of, summarizing_log
+from tests.core.log_view import BLOCKS, TEXT
+from tests.dispatching import dispatch_batch
+from tests.fake_adapter import FakeAdapter, result_block
 
 
 class _EchoTool(AbstractTool):
@@ -50,7 +48,9 @@ class _EchoTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.input)
 
 
@@ -61,7 +61,9 @@ class _FailTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise RuntimeError("boom")
 
 
@@ -81,58 +83,64 @@ def test_action_call_id_defaults_none_and_positional_construction_holds():
     assert Action("echo_tool", {"input": "hi"}, call_id="abc").call_id == "abc"
 
 
-# --- Interface default format ------------------------------------------------
+# ReActPlanner's observation.
 
 
-def test_default_observation_is_a_marked_user_turn():
-    msg = _MinimalPlanner().format_observation_for_memory("echo_tool", "42")
+def _react() -> ReActPlanner:
+    return ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=_registry())
+
+
+def test_the_observation_is_a_user_turn_with_nothing_to_write():
+    msg = _react().render_observation("echo_tool", "42", "c1")
     assert msg.role == "user"
-    assert msg.content == '<observation tool="echo_tool">\n42\n</observation>'
-    assert msg.content == observation_text("echo_tool", "42")
-    assert msg.tool_call_id is None
-    assert msg.metadata[OBSERVATION_MARKER_KEY] is True
+    assert msg.text == '<observation tool="echo_tool">\n42\n</observation>'
+    assert msg.text == observation_text("echo_tool", "42")
+    assert result_block(msg) is None
+    assert msg.provenance is None
 
 
-def test_default_observation_ignores_call_id_on_the_user_shape():
-    # The default shape is role="user" text; tool_call_id is valid only on
-    # a role="tool" message, so the default does NOT carry it (a native
-    # planner override that emits role="tool" does). call_id is accepted for
-    # signature uniformity across planners.
-    msg = _MinimalPlanner().format_observation_for_memory(
-        "echo_tool", "42", call_id="call_abc"
+def test_the_observation_ignores_call_id_on_the_user_shape():
+    # The shape is role="user" text; tool_call_id is valid only on a
+    # role="tool" message, so it is not carried (a native planner that
+    # returns role="tool" does). call_id is in the signature every planner
+    # shares.
+    msg = _react().render_observation("echo_tool", "42", call_id="call_abc")
+    assert msg.role == "user"
+    assert result_block(msg) is None
+    assert msg.provenance is None
+
+
+def test_a_batch_planner_takes_the_same_block_and_no_id():
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=_registry(),
+        max_actions_per_turn=16,
     )
+    msg = planner.render_observation("echo_tool", "42", call_id="c1")
+    assert msg.text == observation_text("echo_tool", "42")
     assert msg.role == "user"
-    assert msg.tool_call_id is None
-    assert msg.metadata[OBSERVATION_MARKER_KEY] is True
-
-
-def test_a_batch_planner_takes_the_same_block_keeps_the_marker_and_no_id():
-    planner = ReActPlanner(llm=None, tool_registry=_registry(), max_actions_per_turn=16)
-    msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
-    assert msg.content == observation_text("echo_tool", "42")
-    assert msg.role == "user"
-    assert msg.tool_call_id is None  # the user-role shape carries no call id
-    assert msg.metadata[OBSERVATION_MARKER_KEY] is True
+    assert result_block(msg) is None  # the user-role shape carries no call id
+    assert msg.provenance is None
 
 
 @pytest.mark.parametrize(
     "reply_format", [ReplyFormat.JSON_ACTION, ReplyFormat.KEY_VALUE], ids=str
 )
-def test_a_one_action_planner_takes_the_interface_observation(reply_format):
+def test_a_one_action_planner_takes_the_observation_text_block(reply_format):
     planner = ReActPlanner(
-        llm=None, tool_registry=_registry(), reply_format=reply_format
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=_registry(),
+        reply_format=reply_format,
     )
-    msg = planner.format_observation_for_memory("echo_tool", "42", call_id="c1")
-    expected = _MinimalPlanner().format_observation_for_memory(
-        "echo_tool", "42", call_id="c1"
-    )
-    assert msg.content == observation_text("echo_tool", "42")
-    assert (msg.role, msg.content, msg.metadata) == (
+    msg = planner.render_observation("echo_tool", "42", call_id="c1")
+    expected = Message.user(observation_text("echo_tool", "42"))
+    assert msg.text == observation_text("echo_tool", "42")
+    assert (msg.role, msg.text, msg.metadata) == (
         expected.role,
-        expected.content,
+        expected.text,
         expected.metadata,
     )
-    assert msg.tool_call_id is None
+    assert result_block(msg) is None
 
 
 # --- Executor threading -------------------------------------------------------
@@ -141,100 +149,133 @@ def test_a_one_action_planner_takes_the_interface_observation(reply_format):
 @pytest.mark.asyncio
 async def test_batch_threads_call_id_through_success_and_failure():
     executor = ToolExecutor(_registry())
-    results = await executor.aexecute_batch(
+    results = await dispatch_batch(
+        executor,
         [
             Action("echo_tool", {"input": "hi"}, call_id="call_1"),
             Action("fail_tool", {"input": "x"}, call_id="call_2"),
             Action("echo_tool", {"input": "unkeyed"}),
-        ]
+        ],
     )
-    assert [r.call_id for r in results] == ["call_1", "call_2", None]
+    assert [r.call_id for r in results][:2] == ["call_1", "call_2"]
+    minted = results[2].call_id
+    assert type(minted) is str and minted not in ("call_1", "call_2")
     assert [r.succeeded for r in results] == [True, False, True]
 
 
 # --- Memory recognition --------------------------------------------------------
 
 
+def _calling(*call_ids: str) -> Message:
+    """An assistant turn holding a call of each id, which keyed results answer."""
+    calls = tuple(ToolCallBlock(call_id, "echo_tool", {}) for call_id in call_ids)
+    return Message("assistant", (TextBlock("calling tools"), *calls))
+
+
 def _keyed_observation(text: str, call_id: str) -> Message:
-    """The role="tool" shape a native planner emits, marker included."""
-    return Message(
-        role="tool",
-        content=text,
-        tool_call_id=call_id,
-        metadata={OBSERVATION_MARKER_KEY: True},
+    """The role="tool" shape a native planner emits, as the agent commits it."""
+    return replace(
+        Message.tool_result(call_id, text), provenance=Provenance.OBSERVATION
     )
 
 
-def test_is_observation_recognizes_the_marker_only():
-    assert _is_observation(_keyed_observation("42", "c1"))
-    assert not _is_observation(
-        Message(role="system", content=observation_text("echo_tool", "legacy stored"))
+@pytest.mark.asyncio
+async def test_the_summary_transcript_labels_by_the_provenance_only():
+    """Only a stamped observation reads "observation"; any other reads its role."""
+    log = SessionLog()
+    for message in (
+        Message.user("q"),
+        _calling("c1"),
+        _keyed_observation("42", "c1"),
+        Message.user(observation_text("echo_tool", "legacy stored")),
+        Message.user("just a note"),
+        Message.assistant("reply"),
+        Message.user("next"),
+    ):
+        await log.append([commit_of(message)])
+    summarizer = FakeAdapter("A summary.")
+    compactor = SummarizingCompactor(
+        ChatModel(summarizer), max_history_length=1, messages_to_keep_at_end=0
     )
-    assert not _is_observation(Message(role="system", content="just a note"))
-    assert not _is_observation(Message(role="tool", content="unmarked tool msg"))
+    assert await compactor.compact(TranscriptView(log, TEXT)) is not None
+    (request,) = summarizer.requests
+    lines = request.messages[-1].text.splitlines()
+    assert "observation: 42" in lines
+    assert '<observation tool="echo_tool">' in lines[lines.index("observation: 42") + 1]
+    assert lines[lines.index("observation: 42") + 1].startswith("user: ")
+    assert "user: just a note" in lines
+    assert [line for line in lines if line.startswith("observation: ")] == [
+        "observation: 42"
+    ]
 
 
 def test_sanitize_keeps_paired_keyed_observations_and_drops_orphans():
     paired = [
-        Message(role="user", content="q"),
-        Message(role="assistant", content="calling tools"),
+        Message.user("q"),
+        _calling("c1", "c2"),
         _keyed_observation("result 1", "c1"),
         _keyed_observation("result 2", "c2"),
     ]
-    assert _sanitize_history(paired) == paired
+    assert _readable(paired) == paired
 
     orphaned = [
-        Message(role="user", content="q"),
+        Message.user("q"),
         _keyed_observation("stray", "c9"),
-        Message(role="assistant", content="reply"),
+        Message.assistant("reply"),
     ]
-    cleaned = _sanitize_history(orphaned)
-    assert all(not _is_observation(m) for m in cleaned)
+    cleaned = _readable(orphaned)
+    assert all(m.provenance is not Provenance.OBSERVATION for m in cleaned)
     assert len(cleaned) == 2
 
 
-def test_summarization_walk_back_covers_keyed_observations():
-    # The keep-at-end boundary must walk back over a keyed observation run to
-    # its assistant head, exactly as it does for the user-role text shape.
-    from fairlib.modules.memory.summarization import SummarizingMemory
-
-    memory = SummarizingMemory.__new__(SummarizingMemory)
-    memory.history = [
-        Message(role="system", content="[first]"),
-        Message(role="user", content="q"),
-        Message(role="assistant", content="calling tools"),
-        _keyed_observation("result 1", "c1"),
-        _keyed_observation("result 2", "c2"),
-    ]
-    memory.messages_to_keep_at_end = 2
-    # Without the walk-back the boundary would land inside the observation
-    # run (index 3); it must retreat to the assistant head (index 2).
-    assert memory._verbatim_tail_start() == 2
+@pytest.mark.asyncio
+async def test_summarization_walk_back_covers_keyed_observations():
+    # The kept tail takes a keyed observation run whole with its assistant
+    # head, exactly as it does for the user-role text shape.
+    memory = summarizing_log(
+        ChatModel(FakeAdapter("A summary.")),
+        max_history_length=6,
+        messages_to_keep_at_end=2,
+    )
+    memory.planner = BLOCKS
+    calling = _calling("c1", "c2")
+    first = _keyed_observation("result 1", "c1")
+    second = _keyed_observation("result 2", "c2")
+    turns = [Message.user("[first]")]
+    for turn in range(3):
+        turns += [Message.user(f"old {turn}"), Message.assistant(f"answer {turn}")]
+    turns += [Message.user("q"), calling, first, second]
+    await memory.session_log.append([commit_of(message) for message in turns])
+    assert len(memory.view) == 11
+    history = await memory.read()
+    # The boundary two messages from the end falls inside the observation
+    # run; the tail keeps the run whole from its assistant head.
+    assert history[-3:] == [calling, first, second]
+    assert len(history) < 11
 
 
 def test_sanitize_mixed_text_and_keyed_history():
-    # A history may carry both marked shapes: user-role text observations
-    # and keyed role="tool" ones. Both are recognized by the marker, so a
+    # A history may carry both stamped shapes: user-role text observations
+    # and keyed role="tool" ones. Both are recognized by the provenance, so a
     # paired run survives and an orphan is dropped.
-    legacy = Message(
-        role="user",
-        content=observation_text("echo_tool", "text result"),
-        metadata={OBSERVATION_MARKER_KEY: True},
+    legacy = Message.user(
+        observation_text("echo_tool", "text result"),
+        provenance=Provenance.OBSERVATION,
     )
     mixed = [
-        Message(role="user", content="q"),
-        Message(role="assistant", content="calling tools"),
+        Message.user("q"),
+        _calling("c1"),
         legacy,
         _keyed_observation("keyed result", "c1"),
     ]
-    assert _sanitize_history(mixed) == mixed
+    assert _readable(mixed) == mixed
 
     orphan_mix = [
-        Message(role="user", content="q"),
+        Message.user("q"),
         legacy,
         _keyed_observation("stray keyed", "c2"),
-        Message(role="assistant", content="reply"),
+        Message.assistant("reply"),
     ]
-    cleaned = _sanitize_history(orphan_mix)
-    assert all(not _is_observation(m) for m in cleaned)
+    cleaned = _readable(orphan_mix)
+    assert all(m.provenance is not Provenance.OBSERVATION for m in cleaned)
     assert len(cleaned) == 2

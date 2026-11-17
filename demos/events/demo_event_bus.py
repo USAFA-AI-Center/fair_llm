@@ -1,11 +1,11 @@
-# <NOT_REVIEWED>
+# demos/events/demo_event_bus.py
 """
 Build a live activity monitor for an agent from event-bus subscriptions alone.
 
 Overview:
-    A calculator agent and its SummarizingMemory share one AgentEventBus. A
-    ticker prints a line per step, tool call, parse error, loop-guard trip
-    and memory compaction; a flight recorder keeps each turn's events.
+    A calculator agent with a SummarizingCompactor publishes on one
+    AgentEventBus. A ticker prints a line per step, tool call and compaction;
+    a flight recorder keeps each turn's events.
     Before the agent runs, the bus refuses a subscription to something that
     is not an event class. Three scripted questions and a trace command run
     first, then the prompt is yours.
@@ -14,10 +14,9 @@ Teaches:
     - AgentEventBus: subscribe returns a handle that unsubscribe detaches
     - EventBusError: raised by subscribe when the event type is not a
         FairlibEvent class, such as the class's name as text
-    - AgentStepEvent, ToolCallPreEvent, ToolCallPostEvent,
-        PlannerParseErrorEvent, LoopGuardTrippedEvent: the agent loop's events
-    - MemorySummarizedEvent: emitted when SummarizingMemory(events=bus)
-        compacts history
+    - AgentStepEvent, ToolCallPreEvent, ToolCallPostEvent: the agent loop's events
+    - MemorySummarizedEvent: emitted when the agent's compactor changes the
+        view, naming the compactor and the cause
 
 You will see:
     The refusal's message, then ticker lines under each question, then the
@@ -27,33 +26,36 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/events/demo_event_bus.py
 """
 
 import asyncio
+import os
+import sys
 import time
 
 from fairlib import (
     AgentEventBus,
     AgentStepEvent,
-    EventBusError,
+    ChatModel,
+    FairlibError,
     HuggingFaceAdapter,
-    LoopGuardTrippedEvent,
     MemorySummarizedEvent,
-    PlannerParseErrorEvent,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
-    SummarizingMemory,
+    SimpleCalculatorTool,
+    SummarizingCompactor,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolExecutor,
     ToolRegistry,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # The opening every run plays before handing the prompt to you.
 SCRIPTED_OPENING = (
@@ -87,8 +89,6 @@ class AgentMonitor:
             self.bus.subscribe(AgentStepEvent, self._on_step),
             self.bus.subscribe(ToolCallPreEvent, self._on_tool_pre),
             self.bus.subscribe(ToolCallPostEvent, self._on_tool_post),
-            self.bus.subscribe(PlannerParseErrorEvent, self._on_parse_error),
-            self.bus.subscribe(LoopGuardTrippedEvent, self._on_loop_guard),
             self.bus.subscribe(MemorySummarizedEvent, self._on_summarized),
         ]
 
@@ -113,20 +113,11 @@ class AgentMonitor:
         outcome = "ok" if event.succeeded else f"FAILED: {event.error}"
         print(f"    |   <- {event.tool_name} {outcome}{elapsed}")
 
-    def _on_parse_error(self, event: PlannerParseErrorEvent) -> None:
-        retrying = "retrying with guidance" if event.will_retry else "giving up"
-        print(f"    |   model output was unparseable; {retrying}")
-
-    def _on_loop_guard(self, event: LoopGuardTrippedEvent) -> None:
-        print(
-            f"    |   loop guard: a repeated call at step {event.step} "
-            f"(count {event.count}, threshold {event.threshold})"
-        )
-
     def _on_summarized(self, event: MemorySummarizedEvent) -> None:
         print(
-            f"    |   memory compacted: {len(event.dropped)} messages "
-            f"summarized, {len(event.kept)} kept"
+            f"    |   {event.compactor_id} compacted ({event.cause}): "
+            f"{len(event.dropped)} messages dropped, "
+            f"{len(event.messages)} read in their place"
         )
 
 
@@ -145,8 +136,6 @@ class FlightRecorder:
             AgentStepEvent,
             ToolCallPreEvent,
             ToolCallPostEvent,
-            PlannerParseErrorEvent,
-            LoopGuardTrippedEvent,
             MemorySummarizedEvent,
         ):
             bus.subscribe(event_type, self.turn_events.append)
@@ -176,69 +165,51 @@ class FlightRecorder:
                 f'observation="{observation}"'
             )
         if isinstance(event, MemorySummarizedEvent):
-            summary = event.summary.content.replace("\n", " ")
+            texts: list[str] = []
+            for message in event.messages:
+                texts.append(message.text.replace("\n", " "))
+            joined = " | ".join(texts)
             return (
-                f"reason={event.reason.value} dropped={len(event.dropped)} "
-                f'kept={len(event.kept)} summary="{summary}"'
+                f"compactor={event.compactor_id} cause={event.cause} "
+                f'dropped={len(event.dropped)} messages="{joined}"'
             )
-        if isinstance(event, PlannerParseErrorEvent):
-            raw_output = (event.raw_output or "").replace("\n", " ")
-            return (
-                f"step={event.step} attempt={event.attempt} "
-                f'will_retry={event.will_retry} raw_output="{raw_output}"'
-            )
-        if isinstance(event, LoopGuardTrippedEvent):
-            return f"step={event.step} count={event.count} threshold={event.threshold}"
         return repr(event)
 
 
 async def main() -> None:
     print("Assembling a calculator agent with a live event monitor...\n")
 
-    # One bus, shared by the agent AND its memory, so every event in the
-    # system arrives on a single subscription surface. This is the
-    # recommended wiring: pass the same bus to both constructors.
+    # One bus, the agent's: its loop, its tool executor's calls and its
+    # session log's compactions all arrive on a single subscription surface.
     bus = AgentEventBus()
     monitor = AgentMonitor(bus)
     recorder = FlightRecorder(bus)
 
-    # subscribe takes the event class itself. The class's name as text is
-    # not one, and the bus refuses it with EventBusError when it is
-    # subscribed, before any event is emitted. A type checker flags the
-    # call too, so the line silences it to show the run-time refusal.
-    try:
-        bus.subscribe("ToolCallPostEvent", print)  # pyright: ignore[reportArgumentType]
-    except EventBusError as exc:
-        print(f"The bus refused a subscription: {exc}\n")
-
-    llm = HuggingFaceAdapter(
-        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     tool_registry = ToolRegistry()
-    tool_registry.register_tool(SafeCalculatorTool())
+    tool_registry.register_tool(SimpleCalculatorTool())
     planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a precise assistant. Use the calculator for any arithmetic."
     )
 
-    # A small max_history_length means a normal conversation will trigger
-    # compaction within a few turns, so you can watch the
-    # MemorySummarizedEvent arrive on the same ticker as the loop events.
-    # Compaction may fire between the steps of a turn; the question being
-    # answered is kept verbatim, so the agent still answers the right one.
-    memory = SummarizingMemory(
-        llm=llm,
-        max_history_length=8,
-        messages_to_keep_at_end=3,
-        events=bus,
+    # A small max_history_length means a normal conversation compacts
+    # within a few turns, so you can watch the MemorySummarizedEvent arrive
+    # on the same ticker as the loop events. The agent asks the compactor
+    # before each step; the question being answered is kept verbatim, so the
+    # agent still answers the right one.
+    compactor = SummarizingCompactor(
+        llm, max_history_length=8, messages_to_keep_at_end=3
     )
 
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
-        memory=memory,
+        compactor=compactor,
         max_steps=6,
         events=bus,
     )
@@ -265,17 +236,11 @@ async def main() -> None:
         try:
             response = await agent.arun(user_input)
             print(f"Agent: {response}\n")
-        except Exception as exc:
+        except FairlibError as exc:
             # Framework errors are typed; a real application would branch
             # on the specific FairlibError subclass here.
             print(f"Agent could not finish: {type(exc).__name__}: {exc}\n")
         return True
-
-    print("Agent ready. Ask it math questions and watch the ticker.")
-    print("Commands:  trace  - replay the last turn as a timeline")
-    print("           mute   - detach the ticker (agent runs silently)")
-    print("           unmute - reattach the ticker")
-    print("           exit   - quit\n")
 
     # The scripted opening: three turns the ticker narrates live, then the
     # flight record of the third turn.
@@ -283,10 +248,17 @@ async def main() -> None:
         print(f"You (scripted): {scripted}")
         await handle(scripted)
 
+    print("\n\nAgent ready. Ask it math questions and watch the ticker.")
+    print("Commands:  trace  - replay the last turn as a timeline")
+    print("           mute   - detach the ticker (agent runs silently)")
+    print("           unmute - reattach the ticker")
+    print("           exit   - quit\n")
     print("\nYour turn.")
     while True:
         try:
             user_input = input("You: ").strip()
+            if not sys.stdin.isatty():
+                print(user_input)
         except (EOFError, KeyboardInterrupt):
             print("\nGoodbye!")
             break

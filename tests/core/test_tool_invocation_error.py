@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/core/test_tool_invocation_error.py
 """ToolInvocationError classify/retryable policy."""
 
 import asyncio
@@ -278,7 +278,7 @@ def test_resource_exhausted_observation_names_the_bound() -> None:
         err = ResourceExhaustedError(
             "the run was stopped", bound=bound, tool_name="advanced_calculus_tool"
         )
-        text = err.render_observation()
+        text = err.failure_text()
         assert text.startswith(
             "Error in tool 'advanced_calculus_tool': the run was stopped"
         )
@@ -303,14 +303,14 @@ def test_sandbox_unavailable_carries_required_and_available() -> None:
     assert nothing.available == frozenset()
 
 
-def test_sandbox_worker_error_takes_the_default_classify_path() -> None:
+def test_a_sandbox_worker_error_classifies_as_a_failed_sandbox() -> None:
     from fairlib.core.errors import FairlibError, SandboxWorkerError
 
     inner = SandboxWorkerError("the worker sent no reply")
     assert isinstance(inner, FairlibError)
     err = ToolInvocationError.classify(inner, tool_name="probe")
     assert type(err) is ToolInvocationError
-    assert err.kind is ToolInvocationError.Kind.UNKNOWN
+    assert err.kind is ToolInvocationError.Kind.SANDBOX_FAILED
     assert err.retryable is False
 
 
@@ -367,7 +367,9 @@ def test_with_tool_name_keeps_the_limit() -> None:
     assert relabeled.tool_name == "outer_tool"
     assert relabeled.bound is Bound.CPU
     assert relabeled.limit == 8.0
-    assert ToolInvocationError.wrap("outer_tool", inner).limit == 8.0
+    wrapped = ToolInvocationError.wrap("outer_tool", inner)
+    assert isinstance(wrapped, ResourceExhaustedError)
+    assert wrapped.limit == 8.0
 
 
 def test_sandbox_errors_are_exported_from_the_package() -> None:
@@ -452,3 +454,24 @@ def test_classify_carries_the_partial_output_and_never_into_the_text():
         "the output", bound=Bound.OUTPUT, limit=8.0, stdout="y" * 64, output_bytes=8
     )
     assert wide.stdout == "yyyyy..."
+
+
+def test_a_partial_output_whose_str_raises_reads_as_a_fixed_word() -> None:
+    from fairlib.core.errors import ResourceBoundExceededError
+    from fairlib.core.sandbox import Bound
+
+    class _Hostile:
+        def __str__(self) -> str:
+            raise RuntimeError("str refused")
+
+        __repr__ = __str__
+
+    err = ResourceBoundExceededError(
+        "cpu",
+        bound=Bound.CPU,
+        limit=1.0,
+        stdout=_Hostile(),  # pyright: ignore[reportArgumentType]
+        stderr="tail",
+    )
+    assert err.stdout == "<unrenderable _Hostile>"
+    assert err.stderr == "tail"

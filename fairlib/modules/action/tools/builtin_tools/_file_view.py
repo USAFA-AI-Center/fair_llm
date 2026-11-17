@@ -1,5 +1,4 @@
-# <NOT_REVIEWED>
-# action/tools/builtin_tools/_file_view.py
+# fairlib/modules/action/tools/builtin_tools/_file_view.py
 
 """
 How the file tools number a file's lines and show its text in a result.
@@ -18,7 +17,7 @@ and write tools.
 from bisect import bisect_right
 from typing import ClassVar, List, Optional, Tuple, Type, TypeVar
 
-from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.types import ToolOutput
 
 HINT_MAX_CHARS = 8000
 """The most characters of the file's text a refusal or a result shows. A

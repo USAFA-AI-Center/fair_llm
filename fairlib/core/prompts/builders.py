@@ -1,16 +1,44 @@
-# <NOT_REVIEWED>
+# fairlib/core/prompts/builders.py
 """PromptBuilder: assembles the system prompt and the message list sent to the model."""
 
 from __future__ import annotations
 
 import copy
 from datetime import datetime
-from typing import Callable, Iterable, List, Optional, Type, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Type,
+    Union,
+    cast,
+)
 
-from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.tools import AbstractToolRegistry, scheduling_side_effect
-from fairlib.core.limits import exact_isinstance, exact_str, type_name
-from fairlib.core.message import Message, coalesce_user_turns
+from pydantic import BaseModel
+
+from fairlib.core.errors import ConfigurationError, ToolInputValidationError
+from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
+from fairlib.core.limits import (
+    bounded,
+    exact_isinstance,
+    exact_str,
+    exception_text,
+    type_name,
+)
+from fairlib.core.message import (
+    FinalAnswer,
+    Message,
+    Observation,
+    ToolCallBatch,
+    ToolCallBlock,
+    ToolResultBlock,
+    coalesce_user_turns,
+)
 from fairlib.core.prompts.items import (
     Example,
     FormatInstruction,
@@ -21,6 +49,11 @@ from fairlib.core.prompts.items import (
     repeated_names,
 )
 from fairlib.core.prompts.schema_render import render_scheduling_rule
+from fairlib.core.tool_input_schema import validate_tool_input
+from fairlib.core.tool_registry import ToolRegistry
+
+if TYPE_CHECKING:
+    from fairlib.core.interfaces.planner import AbstractPlanner
 
 _NamedItem = Union[FormatInstruction, Example]
 
@@ -51,14 +84,17 @@ def _checked_name(name: object) -> str:
     )
 
 
-def _set_named(items: List, factory: Type[_NamedItem], name: object, text: str) -> None:
-    """Replace the entry carrying name in place, or append a new one."""
+def _set_named(
+    items: List, factory: Type[_NamedItem], name: object, *fields: Any
+) -> None:
+    """Replace the entry carrying name in place, or append a new one built from fields."""
     key = _checked_name(name)
+    entry = factory(*fields, name=key)
     for index, item in enumerate(items):
         if entry_name(item) == key:
-            items[index] = factory(text, name=key)
+            items[index] = entry
             return
-    items.append(factory(text, name=key))
+    items.append(entry)
 
 
 def _remove_named(items: List, name: object, kind: str) -> None:
@@ -71,20 +107,38 @@ def _remove_named(items: List, name: object, kind: str) -> None:
     raise ConfigurationError(f"No {kind} is named {key!r}.")
 
 
+def _quoted(tool_name: str) -> str:
+    """An example's tool name, quoted and bounded for a refusal."""
+    return repr(bounded(tool_name, MAX_QUOTED_KEY_CHARS))
+
+
+def _catalog_schema(
+    schemas: Dict[str, Type[BaseModel]], tool_name: str, refusal: str
+) -> Type[BaseModel]:
+    """The input_schema the catalog holds for tool_name; refusal opens the error when it holds none."""
+    schema = schemas.get(exact_str(tool_name))
+    if schema is None:
+        raise ConfigurationError(
+            f"{refusal} {_quoted(tool_name)}, which the tool catalog does not hold."
+        )
+    return schema
+
+
 class PromptBuilder:
     """Assembles a system prompt from its items and combines it with history into a message list.
 
     Format instructions and examples may carry a name. A named entry is
     replaced or removed by that name, so a consumer customizes one
     instruction without rewriting the section; unnamed entries are plain
-    list items as before.
+    list items. Examples render through the planner set with
+    set_example_renderer, and every tool an example calls or answers must
+    be in the catalog add_tool_registry built.
 
     temporal_context switches the Current Time section for this builder:
     True or False beats the setting prompts.temporal_context, None (the
     default) follows it, and any other value is refused. A planner reads
-    the attribute when it prepares its builder, a cached copy, so set it
-    before the first plan or call the planner's invalidate_prompt_cache()
-    after changing it.
+    the attribute each time it prepares the builder for a call, so a
+    change reaches the next call.
     """
 
     def __init__(self):
@@ -96,6 +150,8 @@ class PromptBuilder:
         # The scheduling rule the catalog opens with, set by add_tool_registry
         # for a planner that issues several calls per turn.
         self._scheduling_rule: Optional[str] = None
+        # The planner whose renderers write the example turns.
+        self._example_renderer: Optional[AbstractPlanner] = None
 
     @property
     def temporal_context(self) -> Optional[bool]:
@@ -117,8 +173,9 @@ class PromptBuilder:
         self._temporal_context = value
 
     def clone(self) -> "PromptBuilder":
-        """Return a deep copy of this builder."""
-        return copy.deepcopy(self)
+        """Return a deep copy of this builder; the example renderer is shared, not copied."""
+        renderer = self._example_renderer
+        return copy.deepcopy(self, {id(renderer): renderer})
 
     def set_format_instruction(self, name: str, text: str) -> None:
         """Replace the text of the format instruction with this name, or add one.
@@ -139,13 +196,19 @@ class PromptBuilder:
         """
         _remove_named(self.format_instructions, name, "format instruction")
 
-    def set_example(self, name: str, text: str) -> None:
-        """Replace the text of the example with this name, or add one.
+    def set_example(
+        self,
+        name: str,
+        user: Optional[str],
+        steps: Sequence[Union[ToolCallBatch, Observation, FinalAnswer]],
+    ) -> None:
+        """Replace the example with this name by Example(user, steps), or add one.
 
         Raises:
-            ConfigurationError: When name is not a non-empty string.
+            ConfigurationError: When name is not a non-empty string, or as
+                Example.
         """
-        _set_named(self.examples, Example, name, text)
+        _set_named(self.examples, Example, name, user, steps)
 
     def remove_example(self, name: str) -> None:
         """Remove the example with this name.
@@ -188,9 +251,25 @@ class PromptBuilder:
                 "be overridden; choose another name."
             )
 
+    def set_example_renderer(self, planner: AbstractPlanner) -> None:
+        """Write the example turns with planner's render_step and render_observation.
+
+        A planner sets itself on the builder it prepares for a call, so each
+        example turn is the turn its history holds for the same step. An
+        observation's call id is minted per example (example-1-1, ...).
+
+        Raises:
+            ConfigurationError: When planner is not an AbstractPlanner.
+        """
+        from fairlib.core.session_log import checked_planner
+
+        self._example_renderer = checked_planner(
+            planner, "PromptBuilder.set_example_renderer"
+        )
+
     def add_tool_registry(
         self,
-        tool_registry: AbstractToolRegistry,
+        tool_registry: ToolRegistry,
         *,
         show_scheduling: bool = False,
         example_call: Optional[Callable[[str, str], str]] = None,
@@ -198,16 +277,18 @@ class PromptBuilder:
         """Add a ToolCatalogEntry for every registered tool, derived from its input schema.
 
         show_scheduling is for a planner that issues several calls per turn:
-        each entry then states the tool's side effect, read through
-        scheduling_side_effect, and the catalog opens with the one rule
-        sentence saying which adjacent calls run at the same time. Both
-        follow the rule AbstractToolExecutor states, with the setting
+        each entry then states the tool's side effect, and the catalog opens
+        with the one rule sentence saying which adjacent calls run at the same
+        time. Both
+        follow the rule ToolExecutor states, with the setting
         tool_dispatch.parallel_read_only read here; an executor built with an
         explicit parallel_read_only that differs from the setting is not
         described by this catalog.
 
         example_call is passed to every entry (ToolCatalogEntry): a planner
-        that teaches a call syntax passes the renderer of its examples.
+        that teaches a call syntax passes the renderer of its examples, which
+        returns the call text only; each entry writes the "Example call:"
+        label.
 
         Raises:
             ConfigurationError: When example_call is given and is not
@@ -232,9 +313,7 @@ class PromptBuilder:
                     name,
                     tool.description,
                     tool.input_schema,
-                    side_effect=(
-                        scheduling_side_effect(tool) if show_scheduling else None
-                    ),
+                    side_effect=tool.side_effect if show_scheduling else None,
                     parallel_read_only=parallel_read_only,
                     example_call=example_call,
                 )
@@ -309,10 +388,8 @@ class PromptBuilder:
             )
         if self.examples:
             rendered_examples = "\n\n".join(
-                [
-                    f"--- Example {i + 1} ---\n{item.render()}"
-                    for i, item in enumerate(self.examples)
-                ]
+                f"--- Example {number} ---\n{self._render_example(number, item)}"
+                for number, item in enumerate(self.examples, start=1)
             )
             prompt_parts.append(f"# --- Example Workflows ---\n{rendered_examples}")
         if self.format_instructions:
@@ -322,31 +399,96 @@ class PromptBuilder:
             prompt_parts.append(f"# --- Output Format ---\n{rendered_formats}")
         return "\n\n".join(prompt_parts)
 
-    def build_message_list(
-        self, history: List[Message], user_input: Optional[str]
-    ) -> List[Message]:
-        """Build the message list for the model: system prompt, history, then the user turn.
+    def _render_example(self, number: int, example: Example) -> str:
+        """The example's user line, then each step's turn as the renderer writes it.
 
-        Adjacent user messages are joined into one (coalesce_user_turns), so
-        an observation and the continuation after it reach the model as one
-        user turn; the history itself is not changed.
+        Raises:
+            ConfigurationError: When example is not an Example, no renderer
+                is set, a step calls or answers a tool the catalog
+                (add_tool_registry) does not hold, a call's input is refused
+                by its tool's input_schema, or the renderer writes a native
+                tool-call turn, which a system prompt cannot show.
+        """
+        from fairlib.core.session_log import rendered_observation, rendered_step
+
+        if not exact_isinstance(example, Example):
+            raise ConfigurationError(
+                f"PromptBuilder: example {number} is {type_name(example)}, not an "
+                "Example."
+            )
+        planner = self._example_renderer
+        if planner is None:
+            raise ConfigurationError(
+                "PromptBuilder holds examples and no planner to render them; a "
+                "planner sets itself with set_example_renderer when it prepares "
+                "the prompt."
+            )
+        schemas = {
+            entry.name: entry.input_schema
+            for entry in self.tool_instructions
+            if exact_isinstance(entry, ToolCatalogEntry)
+        }
+        name = entry_name(example)
+        label = f"example {number}" if name is None else f"example {number} ({name!r})"
+        lines = [] if example.user is None else [f"User: {example.user}"]
+        results = 0
+        for step_number, step in enumerate(example.steps, start=1):
+            where = f"PromptBuilder: step {step_number} of {label}:"
+            if exact_isinstance(step, Observation):
+                _catalog_schema(schemas, step.tool_name, f"{where} it answers")
+                results += 1
+                call_id = f"example-{number}-{results}"
+                turn = rendered_observation(planner, step, call_id)
+            else:
+                if exact_isinstance(step, ToolCallBatch):
+                    for action in step.actions:
+                        schema = _catalog_schema(
+                            schemas, action.tool_name, f"{where} it calls"
+                        )
+                        try:
+                            validate_tool_input(
+                                schema, action.tool_input, tool_name=action.tool_name
+                            )
+                        except ToolInputValidationError as exc:
+                            raise ConfigurationError(
+                                f"{where} its input to {_quoted(action.tool_name)} "
+                                f"is refused: {exception_text(exc)}"
+                            ) from exc
+                turn = rendered_step(
+                    planner, cast(Union[ToolCallBatch, FinalAnswer], step)
+                )
+            if any(
+                exact_isinstance(block, (ToolCallBlock, ToolResultBlock))
+                for block in turn.content
+            ):
+                raise ConfigurationError(
+                    f"{type_name(planner)} writes example {number} as a native "
+                    "tool-call turn, which a system prompt cannot show."
+                )
+            lines.append(turn.text)
+        return "\n".join(lines)
+
+    def build_message_list(
+        self, history: List[Message], continuation: Optional[str] = None
+    ) -> List[Message]:
+        """Build the message list for the model: system prompt, history, then the continuation.
+
+        continuation, when given and not empty, is added as a user turn after
+        the history. Adjacent user messages are joined into one
+        (coalesce_user_turns), so an observation and the continuation after
+        it reach the model as one user turn; the history itself is not
+        changed.
         """
         messages = []
         system_prompt_content = self.build_system_prompt_string()
 
         if system_prompt_content:
-            messages.append(Message(role="system", content=system_prompt_content))
+            messages.append(Message.system(system_prompt_content))
 
         messages.extend(history)
 
-        # Falsy check on purpose: None and "" both mean no user message this turn.
-        if user_input:
-            message = Message(role="user", content=user_input)
-            # Skip only when this turn is already the last history entry (the
-            # validator path pre-commits it); matching anywhere in history
-            # would drop a repeated "yes" or "ok" as a false duplicate.
-            if not history or history[-1] != message:
-                messages.append(message)
+        if continuation:
+            messages.append(Message.user(continuation))
 
         return coalesce_user_turns(messages)
 

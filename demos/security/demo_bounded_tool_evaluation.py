@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/security/demo_bounded_tool_evaluation.py
 """
 Tools run in child processes under CPU, wall-clock and reply bounds.
 
@@ -16,9 +16,9 @@ Overview:
     child runs as the same user, so it is not for model-written code.
 
 Teaches:
-    - ComputeBounds and BasicSecurityManager(compute_bounds=...): the ceiling
+    - ComputeBounds and SecurityManager(compute_bounds=...): the ceiling
         every bounded dispatch of the manager is held to
-    - BasicSecurityManager(bounded_tools=...): one tool's own bounds, in code
+    - SecurityManager(bounded_tools=...): one tool's own bounds, in code
     - limits.compute.tools.<tool>.* and limits.compute.reply_bytes: one
         tool's own bounds in settings, and the cap on a child's reply
     - IsolationLevel.BOUNDED and IsolationLevel.ISOLATED: a tool declares the
@@ -35,13 +35,16 @@ Teaches:
         tool's typed error
     - SandboxWorkerError and SandboxWorkerError.Kind: a child that failed for
         a reason that is not a bound
+    - ToolInvocationError.Kind.SANDBOX_FAILED: the tool error of such a run
 
 You will see:
     The settings, each tool's declarations and the dispatch the
     manager answers for it, then for each question its BoundedRunEvent and
-    ToolCallPostEvent lines and the final answer. Question 3's lines name the
-    wall bound that stopped the run, and question 4's name the
-    SandboxWorkerError kind of the refused reply.
+    ToolCallPostEvent lines and the final answer. Question 3's BoundedRunEvent
+    names the wall bound that stopped the run and the level the run reached
+    before the kill. Question 4's ToolCallPostEvent has
+    error_kind=sandbox_failed, and its cause names the SandboxWorkerError kind
+    of the refused reply.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,math]" (run from a source checkout
@@ -68,29 +71,30 @@ from fairlib import (
     AbstractTool,
     AdvancedCalculusTool,
     AgentEventBus,
-    BasicSecurityManager,
     Bound,
     BoundedDispatch,
     BoundedRunEvent,
+    ChatModel,
     ComputeBounds,
     FairlibError,
     HuggingFaceAdapter,
+    LocalWorkspace,
     LoopGuardTrippedEvent,
     MaxStepsExceeded,
     ReActPlanner,
     ResourceExhaustedError,
     RoleDefinition,
     SandboxWorkerError,
+    SecurityManager,
     SimpleAgent,
     ToolCallPostEvent,
     ToolExecutor,
     ToolInvocationError,
     ToolRegistry,
-    WorkingMemory,
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # The manager's ceiling: no bounded dispatch of this manager gets more.
 CEILING = ComputeBounds(cpu_seconds=20, wall_seconds=30)
@@ -136,9 +140,8 @@ ROLE = RoleDefinition(
 QUESTIONS = (
     "Compute the integral of sin(x) with respect to x.",
     "What is the binomial coefficient C(60, 30)? Give the exact integer.",
-    "Compute pi to 6000 decimal places. If the tool cannot finish, say so.",
-    "What is the exact value of 5000 factorial, every digit? "
-    "If the tool cannot finish, say so.",
+    "Compute pi to 6000 decimal places.",
+    "What is the exact value of 5000 factorial, every digit?",
 )
 
 
@@ -152,12 +155,13 @@ def _describe(bounds: ComputeBounds | None) -> str:
     )
 
 
-def print_declarations(tool: AbstractTool, manager: BasicSecurityManager) -> None:
+def print_declarations(tool: AbstractTool, manager: SecurityManager) -> None:
     """Print what a tool declares and the dispatch the manager answers for it."""
     print(f"\ntool {tool.name}")
     print(f"  isolation:            {tool.isolation.value if tool.isolation else None}")
     print(f"  executables:          {tool.executables}")
-    print(f"  path_grants:          read={tool.path_grants.read}")
+    declared_paths = "none declared" if tool.path_grants is None else tool.path_grants
+    print(f"  path_grants:          {declared_paths}")
     print(f"  bounded_construction: {tool.bounded_construction()}")
     dispatch: BoundedDispatch | None = manager.compute_bounds_for(tool)
     if dispatch is None:
@@ -223,8 +227,12 @@ async def main() -> None:
     # tool's declared level that it runs in a child, runs it there and emits
     # BoundedRunEvent on the bus it holds; the agent shares that bus, so
     # both event types print in one stream.
-    manager = BasicSecurityManager(
-        events=bus, compute_bounds=CEILING, bounded_tools=CALCULUS_BOUNDS
+    # The manager runs bounded and isolated work on the workspace it is given, here this host.
+    manager = SecurityManager(
+        LocalWorkspace(),
+        events=bus,
+        compute_bounds=CEILING,
+        bounded_tools=CALCULUS_BOUNDS,
     )
     with tempfile.TemporaryDirectory() as library_dir:
         Path(library_dir, "functions.bc").write_text(LIBRARY, encoding="utf-8")
@@ -235,8 +243,8 @@ async def main() -> None:
         registry.register_tool(calculator)
         executor = ToolExecutor(registry, manager)
 
-        llm = HuggingFaceAdapter(
-            MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+        llm = ChatModel(
+            HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
         )
         planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = ROLE
@@ -244,7 +252,6 @@ async def main() -> None:
             llm=llm,
             planner=planner,
             tool_executor=executor,
-            memory=WorkingMemory(),
             max_steps=6,
             events=bus,
         )

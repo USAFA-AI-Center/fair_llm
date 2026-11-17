@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# fairlib/modules/security/selftest_probes/sleeper.py
 """A process that says it is ready, then sleeps until its deadline.
 
 The selftest starts it from a bounded child, so that a proof of the child's

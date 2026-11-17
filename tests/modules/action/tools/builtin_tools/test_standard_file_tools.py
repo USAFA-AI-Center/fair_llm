@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/action/tools/builtin_tools/test_standard_file_tools.py
 """Tests for the read-only standard file tools (task 6b).
 
 Covers the shared confinement guarantee and each tool's behavior, driven
@@ -6,30 +6,45 @@ through the typed contract: a validated input model in, a ToolOutput out, a
 ToolInvocationError on failure.
 """
 
+import inspect
 import os
 import re
 import sys
 from pathlib import Path
+from typing import List, Tuple
 
 import pytest
 
+from fairlib.core.bounded_request import bounded_tool_request
 from fairlib.core.errors import (
     ConfigurationError,
     ToolInputValidationError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import bounded_tool_request
-from fairlib.core.interfaces.tools import SideEffect, StringInput, ToolOutput
-from fairlib.core.sandbox import is_json_value
-from fairlib.modules.action.executor import ToolExecutor
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.sandbox import IsolationLevel, is_json_value
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import SideEffect, StringInput, ToolOutput
+from fairlib.modules.action.tools.advanced_calculus_tool import AdvancedCalculusTool
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
-from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobInput, GlobTool
-from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepInput, GrepTool
+from fairlib.modules.action.tools.builtin_tools.glob_tool import (
+    GlobInput,
+    GlobMatches,
+    GlobTool,
+)
+from fairlib.modules.action.tools.builtin_tools.grep_tool import (
+    GrepInput,
+    GrepResult,
+    GrepTool,
+)
 from fairlib.modules.action.tools.builtin_tools.list_dir import (
+    DirListing,
     ListDirInput,
     ListDirTool,
 )
 from fairlib.modules.action.tools.builtin_tools.read_file import (
+    FileContent,
     ReadFileInput,
     ReadFileTool,
 )
@@ -37,8 +52,20 @@ from fairlib.modules.action.tools.builtin_tools.replace_file import (
     ReplaceFileInput,
     ReplaceFileTool,
 )
+from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
+)
 from fairlib.modules.action.tools.builtin_tools.write_file import WriteFileTool
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.action.tools.code_execution_tool import CodeExecutionTool
+from fairlib.modules.action.tools.grading_tool import (
+    GradeCodeFromRubricTool,
+    GradeEssayFromRubricTool,
+)
+from fairlib.modules.action.tools.rag_tool import RAGQueryTool
+from fairlib.modules.action.tools.run_python_tool import RunPythonTool
+from tests.dispatching import dispatch_one
+from tests.tool_context import call_context
 
 
 @pytest.fixture
@@ -95,14 +122,14 @@ def test_a_root_holding_a_nul_byte_is_configuration_error(tmp_path, as_path):
 async def test_parent_traversal_rejected(tree):
     tool = ReadFileTool(tree / "src")
     with pytest.raises(ToolInvocationError):
-        await tool.acall(ReadFileInput(path="../readme.md"))
+        await tool.acall(ReadFileInput(path="../readme.md"), call_context(tool))
 
 
 @pytest.mark.asyncio
 async def test_absolute_path_rejected(tree):
     tool = ReadFileTool(tree)
     with pytest.raises(ToolInvocationError):
-        await tool.acall(ReadFileInput(path="/etc/passwd"))
+        await tool.acall(ReadFileInput(path="/etc/passwd"), call_context(tool))
 
 
 @pytest.mark.asyncio
@@ -117,7 +144,7 @@ async def test_symlink_escaping_root_rejected(tree, tmp_path):
         pytest.skip("symlinks not permitted in this environment")
     tool = ReadFileTool(tree)
     with pytest.raises(ToolInvocationError):
-        await tool.acall(ReadFileInput(path="escape.txt"))
+        await tool.acall(ReadFileInput(path="escape.txt"), call_context(tool))
 
 
 # Contract attributes -----------------------------------------------------
@@ -137,7 +164,10 @@ def test_tools_declare_readonly_contract(cls, tree):
 
 @pytest.mark.asyncio
 async def test_read_file_basic(tree):
-    out = await ReadFileTool(tree).acall(ReadFileInput(path="readme.md"))
+    out = await ReadFileTool(tree).acall(
+        ReadFileInput(path="readme.md"), call_context(ReadFileTool(tree))
+    )
+    assert isinstance(out, FileContent)
     assert out.content == "# Title\nline two\nline three"
     assert out.total_lines == 3
     assert out.truncated is False
@@ -147,8 +177,10 @@ async def test_read_file_basic(tree):
 @pytest.mark.asyncio
 async def test_read_file_window(tree):
     out = await ReadFileTool(tree).acall(
-        ReadFileInput(path="readme.md", start_line=2, limit=1)
+        ReadFileInput(path="readme.md", start_line=2, limit=1),
+        call_context(ReadFileTool(tree)),
     )
+    assert isinstance(out, FileContent)
     assert out.content == "line two"
     assert out.start_line == 2
     assert out.returned_lines == 1
@@ -158,7 +190,10 @@ async def test_read_file_window(tree):
 
 @pytest.mark.asyncio
 async def test_read_file_start_line_one_is_the_first_line(tree):
-    out = await ReadFileTool(tree).acall(ReadFileInput(path="readme.md", start_line=1))
+    out = await ReadFileTool(tree).acall(
+        ReadFileInput(path="readme.md", start_line=1), call_context(ReadFileTool(tree))
+    )
+    assert isinstance(out, FileContent)
     assert out.content == "# Title\nline two\nline three"
     assert out.start_line == 1
     assert out.render().startswith("readme.md (lines 1-3 of 3, ")
@@ -168,7 +203,10 @@ async def test_read_file_start_line_one_is_the_first_line(tree):
 @pytest.mark.asyncio
 async def test_read_file_start_line_past_the_end_states_the_line_count(tree):
     with pytest.raises(ToolInvocationError) as caught:
-        await ReadFileTool(tree).acall(ReadFileInput(path="readme.md", start_line=4))
+        await ReadFileTool(tree).acall(
+            ReadFileInput(path="readme.md", start_line=4),
+            call_context(ReadFileTool(tree)),
+        )
     assert str(caught.value) == (
         "start_line 4 is past the end of 'readme.md', which has 3 lines."
     )
@@ -179,7 +217,8 @@ async def test_read_file_start_line_past_the_byte_cap_states_the_lines_read(tree
     (tree / "big.txt").write_text("\n".join(f"line {i}" for i in range(1000)))
     with pytest.raises(ToolInvocationError) as caught:
         await ReadFileTool(tree, max_bytes=50).acall(
-            ReadFileInput(path="big.txt", start_line=900)
+            ReadFileInput(path="big.txt", start_line=900),
+            call_context(ReadFileTool(tree, max_bytes=50)),
         )
     assert str(caught.value) == (
         "start_line 900 is past the 8 lines of 'big.txt' that its first 50 bytes "
@@ -190,7 +229,10 @@ async def test_read_file_start_line_past_the_byte_cap_states_the_lines_read(tree
 @pytest.mark.asyncio
 async def test_read_file_start_line_one_of_an_empty_file_reads_no_lines(tree):
     (tree / "empty.txt").write_text("")
-    out = await ReadFileTool(tree).acall(ReadFileInput(path="empty.txt"))
+    out = await ReadFileTool(tree).acall(
+        ReadFileInput(path="empty.txt"), call_context(ReadFileTool(tree))
+    )
+    assert isinstance(out, FileContent)
     assert out.content == ""
     assert out.returned_lines == 0
 
@@ -209,32 +251,41 @@ async def test_read_file_refuses_a_start_line_below_one_and_an_offset(tree, tool
     registry = ToolRegistry()
     registry.register_tool(ReadFileTool(tree))
     with pytest.raises(ToolInputValidationError):
-        await ToolExecutor(registry).aexecute("read_file", tool_input)
+        await dispatch_one(ToolExecutor(registry), "read_file", tool_input)
 
 
 @pytest.mark.asyncio
 async def test_read_file_binary_refused(tree):
     with pytest.raises(ToolInvocationError):
-        await ReadFileTool(tree).acall(ReadFileInput(path="data/blob.bin"))
+        await ReadFileTool(tree).acall(
+            ReadFileInput(path="data/blob.bin"), call_context(ReadFileTool(tree))
+        )
 
 
 @pytest.mark.asyncio
 async def test_read_file_missing(tree):
     with pytest.raises(ToolInvocationError):
-        await ReadFileTool(tree).acall(ReadFileInput(path="nope.md"))
+        await ReadFileTool(tree).acall(
+            ReadFileInput(path="nope.md"), call_context(ReadFileTool(tree))
+        )
 
 
 @pytest.mark.asyncio
 async def test_read_file_on_directory_errors(tree):
     with pytest.raises(ToolInvocationError):
-        await ReadFileTool(tree).acall(ReadFileInput(path="src"))
+        await ReadFileTool(tree).acall(
+            ReadFileInput(path="src"), call_context(ReadFileTool(tree))
+        )
 
 
 @pytest.mark.asyncio
 async def test_read_file_byte_cap_truncates(tree):
     big = tree / "big.txt"
     big.write_text("\n".join(f"line {i}" for i in range(1000)))
-    out = await ReadFileTool(tree, max_bytes=50).acall(ReadFileInput(path="big.txt"))
+    out = await ReadFileTool(tree, max_bytes=50).acall(
+        ReadFileInput(path="big.txt"), call_context(ReadFileTool(tree, max_bytes=50))
+    )
+    assert isinstance(out, FileContent)
     assert out.truncated is True
     assert out.size_bytes > 50
 
@@ -244,7 +295,8 @@ async def test_read_file_byte_cap_truncates(tree):
 
 @pytest.mark.asyncio
 async def test_list_dir_root_and_signals(tree):
-    out = await ListDirTool(tree).acall(ListDirInput())
+    out = await ListDirTool(tree).acall(ListDirInput(), call_context(ListDirTool(tree)))
+    assert isinstance(out, DirListing)
     names = [e.name for e in out.entries]
     assert {"readme.md", "src", "data"} <= set(names)
     # Directories sort before files.
@@ -258,7 +310,9 @@ async def test_list_dir_root_and_signals(tree):
 @pytest.mark.asyncio
 async def test_list_dir_not_a_directory(tree):
     with pytest.raises(ToolInvocationError):
-        await ListDirTool(tree).acall(ListDirInput(path="readme.md"))
+        await ListDirTool(tree).acall(
+            ListDirInput(path="readme.md"), call_context(ListDirTool(tree))
+        )
 
 
 # glob --------------------------------------------------------------------
@@ -266,7 +320,10 @@ async def test_list_dir_not_a_directory(tree):
 
 @pytest.mark.asyncio
 async def test_glob_recursive_python_files(tree):
-    out = await GlobTool(tree).acall(GlobInput(pattern="**/*.py"))
+    out = await GlobTool(tree).acall(
+        GlobInput(pattern="**/*.py"), call_context(GlobTool(tree))
+    )
+    assert isinstance(out, GlobMatches)
     paths = {m.path for m in out.matches}
     assert paths == {"src/alpha.py", "src/beta.py"}
 
@@ -278,13 +335,19 @@ async def test_glob_sorted_newest_first(tree):
     beta = tree / "src" / "beta.py"
     os.utime(alpha, (1_000_000, 1_000_000))
     os.utime(beta, (2_000_000, 2_000_000))
-    out = await GlobTool(tree).acall(GlobInput(pattern="src/*.py"))
+    out = await GlobTool(tree).acall(
+        GlobInput(pattern="src/*.py"), call_context(GlobTool(tree))
+    )
+    assert isinstance(out, GlobMatches)
     assert [m.path for m in out.matches] == ["src/beta.py", "src/alpha.py"]
 
 
 @pytest.mark.asyncio
 async def test_glob_limit_truncates(tree):
-    out = await GlobTool(tree).acall(GlobInput(pattern="**/*.py", limit=1))
+    out = await GlobTool(tree).acall(
+        GlobInput(pattern="**/*.py", limit=1), call_context(GlobTool(tree))
+    )
+    assert isinstance(out, GlobMatches)
     assert len(out.matches) == 1
     assert out.truncated is True
 
@@ -297,13 +360,17 @@ async def test_glob_absolute_pattern_rejected(tree):
         GlobInput(pattern="/etc/*")
     with pytest.raises(ToolInvocationError):
         await GlobTool(tree).acall(
-            GlobInput.model_construct(pattern="/etc/*", limit=100)
+            GlobInput.model_construct(pattern="/etc/*", limit=100),
+            call_context(GlobTool(tree)),
         )
 
 
 @pytest.mark.asyncio
 async def test_glob_no_matches(tree):
-    out = await GlobTool(tree).acall(GlobInput(pattern="**/*.rs"))
+    out = await GlobTool(tree).acall(
+        GlobInput(pattern="**/*.rs"), call_context(GlobTool(tree))
+    )
+    assert isinstance(out, GlobMatches)
     assert out.matches == []
     assert "No matches" in out.render()
 
@@ -313,10 +380,20 @@ async def test_glob_no_matches(tree):
 
 @pytest.mark.asyncio
 async def test_grep_finds_matches_with_summary(tree):
-    out = await GrepTool(tree).acall(GrepInput(pattern=r"def target"))
+    out = await GrepTool(tree).acall(
+        GrepInput(pattern=r"def target"), call_context(GrepTool(tree))
+    )
+    assert isinstance(out, GrepResult)
     assert out.matches[0].path == "src/alpha.py"
     assert out.matches[0].line_number == 3
     assert out.file_summaries[0].match_count == 1
+    assert out.files_searched == [
+        "data/blob.bin",
+        "data/notes.txt",
+        "readme.md",
+        "src/alpha.py",
+        "src/beta.py",
+    ]
 
 
 @pytest.mark.asyncio
@@ -330,7 +407,10 @@ async def test_grep_numbers_lines_as_read_file_does(tree, separator):
     (tree / "sep.txt").write_bytes(
         f"one{separator}two\nthree\x0cfour\nfive\n".encode("utf-8")
     )
-    out = await GrepTool(tree).acall(GrepInput(pattern="t|f", path="sep.txt"))
+    out = await GrepTool(tree).acall(
+        GrepInput(pattern="t|f", path="sep.txt"), call_context(GrepTool(tree))
+    )
+    assert isinstance(out, GrepResult)
     assert [(m.line_number, m.line) for m in out.matches] == [
         (2, "two"),
         (3, "three"),
@@ -339,25 +419,80 @@ async def test_grep_numbers_lines_as_read_file_does(tree, separator):
     ]
     for match in out.matches:
         read = await ReadFileTool(tree).acall(
-            ReadFileInput(path="sep.txt", start_line=match.line_number, limit=1)
+            ReadFileInput(path="sep.txt", start_line=match.line_number, limit=1),
+            call_context(ReadFileTool(tree)),
         )
+        assert isinstance(read, FileContent)
         assert read.content == match.line
 
 
 @pytest.mark.asyncio
 async def test_grep_ignore_case(tree):
-    sensitive = await GrepTool(tree).acall(GrepInput(pattern="target"))
-    insensitive = await GrepTool(tree).acall(
-        GrepInput(pattern="target", ignore_case=True)
+    sensitive = await GrepTool(tree).acall(
+        GrepInput(pattern="target"), call_context(GrepTool(tree))
     )
+    assert isinstance(sensitive, GrepResult)
+    insensitive = await GrepTool(tree).acall(
+        GrepInput(pattern="target", ignore_case=True), call_context(GrepTool(tree))
+    )
+    assert isinstance(insensitive, GrepResult)
     # Case-insensitive also catches "TARGET" in beta.py's comment.
     assert len(insensitive.matches) > len(sensitive.matches)
 
 
 @pytest.mark.asyncio
 async def test_grep_glob_filter_scopes_files(tree):
-    out = await GrepTool(tree).acall(GrepInput(pattern="i", glob="*.txt"))
+    (tree / "top.txt").write_text("hi\n")
+    out = await GrepTool(tree).acall(
+        GrepInput(pattern="i", glob="*.txt"), call_context(GrepTool(tree))
+    )
+    assert isinstance(out, GrepResult)
     assert all(m.path.endswith(".txt") for m in out.matches)
+    # The glob matches at any depth: a file directly in the root and one below it.
+    assert {"data/notes.txt", "top.txt"} <= set(out.files_searched)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path, glob, text",
+    [
+        (
+            "",
+            "*.md,README*",
+            "No file matched the glob '*.md,README*', so no file was searched for /zzz/.",
+        ),
+        ("empty", None, "No file was searched for /zzz/."),
+        (
+            "",
+            "*/*",
+            "No matches for /zzz/ in the 4 file(s) searched: data/blob.bin, "
+            "data/notes.txt, src/alpha.py, src/beta.py.",
+        ),
+    ],
+    ids=["comma-glob", "empty-folder", "skips-top-level"],
+)
+async def test_grep_no_match_says_which_files_it_searched(tree, path, glob, text):
+    (tree / "empty").mkdir()
+    out = await GrepTool(tree).acall(
+        GrepInput(pattern="zzz", path=path, glob=glob), call_context(GrepTool(tree))
+    )
+    assert out.render() == text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "count, ending", [(20, ", f19.txt."), (23, ", f19.txt, and 3 more.")]
+)
+async def test_grep_no_match_names_at_most_twenty_files(tmp_path, count, ending):
+    for i in range(count):
+        (tmp_path / f"f{i:02}.txt").write_text("text\n")
+    out = await GrepTool(tmp_path).acall(
+        GrepInput(pattern="zzz"), call_context(GrepTool(tmp_path))
+    )
+    assert isinstance(out, GrepResult)
+    assert out.files_searched == [f"f{i:02}.txt" for i in range(min(count, 20))]
+    assert out.searched_count == count
+    assert out.render().endswith(ending)
 
 
 @pytest.mark.asyncio
@@ -365,7 +500,9 @@ async def test_grep_glob_filter_scopes_files(tree):
 async def test_grep_invalid_glob_is_a_typed_error_naming_a_valid_glob(tree, bad_glob):
     """A glob pathlib refuses is a ToolInvocationError saying what a glob is."""
     with pytest.raises(ToolInvocationError) as caught:
-        await GrepTool(tree).acall(GrepInput(pattern="def", glob=bad_glob))
+        await GrepTool(tree).acall(
+            GrepInput(pattern="def", glob=bad_glob), call_context(GrepTool(tree))
+        )
     message = str(caught.value)
     assert caught.value.tool_name == "grep"
     assert f"Invalid glob '{bad_glob}'" in message
@@ -377,7 +514,9 @@ async def test_grep_invalid_glob_is_a_typed_error_naming_a_valid_glob(tree, bad_
 async def test_glob_invalid_pattern_names_a_valid_glob(tree):
     """The glob tool refuses the same way, with the same explanation."""
     with pytest.raises(ToolInvocationError) as caught:
-        await GlobTool(tree).acall(GlobInput(pattern="**/*.md,**/*.txt"))
+        await GlobTool(tree).acall(
+            GlobInput(pattern="**/*.md,**/*.txt"), call_context(GlobTool(tree))
+        )
     assert caught.value.tool_name == "glob"
     assert "Invalid glob '**/*.md,**/*.txt'" in str(caught.value)
     assert "one pattern per call" in str(caught.value)
@@ -395,25 +534,32 @@ async def test_a_partial_double_star_is_refused_whatever_pathlib_accepts(
 
     monkeypatch.setattr(Path, "glob", _accepting)
     monkeypatch.setattr(Path, "rglob", _accepting)
-    for tool, request in (
+    pairs: List[Tuple[AbstractTool, object]] = [
         (GlobTool(tree), GlobInput(pattern=bad_glob)),
         (GrepTool(tree), GrepInput(pattern="def", glob=bad_glob)),
-    ):
+    ]
+    for tool, request in pairs:
         with pytest.raises(ToolInvocationError) as caught:
-            await tool.acall(request)
+            await tool.acall(request, call_context(tool))
         assert f"Invalid glob '{bad_glob}'" in str(caught.value)
         assert caught.value.raw_output == "'**' can only be an entire path component"
 
 
 @pytest.mark.asyncio
 async def test_grep_path_scopes_search(tree):
-    out = await GrepTool(tree).acall(GrepInput(pattern="second", path="data"))
+    out = await GrepTool(tree).acall(
+        GrepInput(pattern="second", path="data"), call_context(GrepTool(tree))
+    )
+    assert isinstance(out, GrepResult)
     assert all(m.path.startswith("data/") for m in out.matches)
 
 
 @pytest.mark.asyncio
 async def test_grep_skips_binary(tree):
-    out = await GrepTool(tree).acall(GrepInput(pattern="binary"))
+    out = await GrepTool(tree).acall(
+        GrepInput(pattern="binary"), call_context(GrepTool(tree))
+    )
+    assert isinstance(out, GrepResult)
     # blob.bin contains the bytes "binary" but is binary and must be skipped.
     assert all(not m.path.endswith(".bin") for m in out.matches)
 
@@ -421,14 +567,19 @@ async def test_grep_skips_binary(tree):
 @pytest.mark.asyncio
 async def test_grep_invalid_regex(tree):
     with pytest.raises(ToolInvocationError):
-        await GrepTool(tree).acall(GrepInput(pattern="("))
+        await GrepTool(tree).acall(GrepInput(pattern="("), call_context(GrepTool(tree)))
 
 
 @pytest.mark.asyncio
 async def test_grep_max_matches_truncates(tree):
-    out = await GrepTool(tree).acall(GrepInput(pattern=".", max_matches=2))
+    out = await GrepTool(tree).acall(
+        GrepInput(pattern=".", max_matches=2), call_context(GrepTool(tree))
+    )
+    assert isinstance(out, GrepResult)
     assert len(out.matches) == 2
     assert out.truncated is True
+    assert out.files_searched == ["data/blob.bin", "data/notes.txt"]
+    assert out.searched_count == 2
 
 
 @pytest.mark.asyncio
@@ -436,7 +587,10 @@ async def test_read_file_byte_cap_reads_settings(tree, restore_settings_singleto
     import fairlib.core.config as config_mod
 
     config_mod.settings.limits.files.max_read_bytes = 7
-    out = await ReadFileTool(tree).acall(ReadFileInput(path="readme.md"))
+    out = await ReadFileTool(tree).acall(
+        ReadFileInput(path="readme.md"), call_context(ReadFileTool(tree))
+    )
+    assert isinstance(out, FileContent)
     assert out.content == "# Title"
     assert out.truncated is True
     assert out.size_bytes > 7
@@ -468,7 +622,9 @@ def test_every_rooted_tool_round_trips_through_its_construction(cls, tree):
 
 @pytest.mark.parametrize("cls", _ROOTED_TOOLS)
 def test_every_rooted_tool_passes_the_bounded_request_checks(cls, tree):
-    request = bounded_tool_request(cls(tree), StringInput(input="x"))
+    request = bounded_tool_request(
+        cls(tree), StringInput(input="x"), call_context(cls(tree))
+    )
     assert request["construction"] == cls(tree).bounded_construction()
 
 
@@ -508,23 +664,6 @@ def test_the_byte_cap_is_resolved_in_the_parent_not_again_in_the_child(
     assert cls(**construction).bounded_construction()["max_bytes"] == 123
 
 
-def test_a_shell_tool_is_rebuilt_in_the_child_from_its_root_and_programs(tree):
-    from fairlib.modules.action.tools.builtin_tools.shell_tool import (
-        ShellInput,
-        ShellTool,
-    )
-
-    tool = ShellTool(tree)
-    request = bounded_tool_request(tool, ShellInput(command="echo x"))
-    construction = request["construction"]
-    assert construction == {
-        "root": str(tool.root),
-        "executables": list(tool.executables),
-    }
-    rebuilt = ShellTool(**construction)  # type: ignore[arg-type]
-    assert rebuilt.bounded_construction() == construction
-
-
 # Path and pattern validation.
 
 
@@ -547,8 +686,8 @@ def _rooted_tools(tree: Path) -> dict:
 
 
 def _executor_for(tool):
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
 
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -571,7 +710,7 @@ async def test_a_nul_byte_in_a_path_is_refused_typed_by_every_rooted_tool(
 
     monkeypatch.setattr(tool, "acall", never)
     with pytest.raises(ToolInputValidationError) as caught:
-        await _executor_for(tool).aexecute(name, tool_input)
+        await dispatch_one(_executor_for(tool), name, tool_input)
     assert "NUL" in str(caught.value)
     assert caught.value.schema_hint
 
@@ -600,7 +739,7 @@ async def test_a_parent_or_absolute_pattern_is_refused_before_any_filesystem_rea
     executor = _executor_for(tool)
     walked.clear()
     with pytest.raises(ToolInputValidationError) as caught:
-        await executor.aexecute(name, tool_input)
+        await dispatch_one(executor, name, tool_input)
     assert "relative to the tool's root" in str(caught.value)
     assert walked == []
 
@@ -636,7 +775,7 @@ async def test_a_missing_path_names_where_it_was_looked_for(tmp_path, name, tool
         for key, value in tool_input.items()
     }
     with pytest.raises(ToolInvocationError) as caught:
-        await _executor_for(tool).aexecute(name, given)
+        await dispatch_one(_executor_for(tool), name, given)
     message = str(caught.value)
     assert "does not exist" in message
     assert "relative to the tool's root directory 'proj'" in message
@@ -678,7 +817,7 @@ def _raise(error):
         "replace_file_write",
         "write_file",
         "grep",
-        "safe_calculator",
+        "simple_calculator",
     ],
 )
 async def test_raw_output_is_bounded_exception_text(tree, site, monkeypatch):
@@ -690,9 +829,9 @@ async def test_raw_output_is_bounded_exception_text(tree, site, monkeypatch):
         EditFileInput,
         EditFileTool,
     )
-    from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
+    from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
         CalculatorInput,
-        SafeCalculatorTool,
+        SimpleCalculatorTool,
     )
     from fairlib.modules.action.tools.builtin_tools.write_file import (
         WriteFileInput,
@@ -702,30 +841,39 @@ async def test_raw_output_is_bounded_exception_text(tree, site, monkeypatch):
     error = _HostileText()
     if site == "read_file":
         monkeypatch.setattr(Path, "open", _raise(error))
-        call = ReadFileTool(tree).acall(ReadFileInput(path="readme.md"))
+        call = ReadFileTool(tree).acall(
+            ReadFileInput(path="readme.md"), call_context(ReadFileTool(tree))
+        )
     elif site == "edit_file_read":
         monkeypatch.setattr(Path, "read_bytes", _raise(error))
         call = EditFileTool(tree).acall(
-            EditFileInput(path="readme.md", old_string="Title", new_string="T")
+            EditFileInput(path="readme.md", old_string="Title", new_string="T"),
+            call_context(EditFileTool(tree)),
         )
     elif site == "edit_file_write":
         monkeypatch.setattr(Path, "write_bytes", _raise(error))
         call = EditFileTool(tree).acall(
-            EditFileInput(path="readme.md", old_string="Title", new_string="T")
+            EditFileInput(path="readme.md", old_string="Title", new_string="T"),
+            call_context(EditFileTool(tree)),
         )
     elif site == "replace_file_read":
         monkeypatch.setattr(Path, "read_bytes", _raise(error))
         call = ReplaceFileTool(tree).acall(
-            ReplaceFileInput(path="readme.md", content="T")
+            ReplaceFileInput(path="readme.md", content="T"),
+            call_context(ReplaceFileTool(tree)),
         )
     elif site == "replace_file_write":
         monkeypatch.setattr(Path, "write_bytes", _raise(error))
         call = ReplaceFileTool(tree).acall(
-            ReplaceFileInput(path="readme.md", content="T")
+            ReplaceFileInput(path="readme.md", content="T"),
+            call_context(ReplaceFileTool(tree)),
         )
     elif site == "write_file":
         monkeypatch.setattr(Path, "open", _raise(error))
-        call = WriteFileTool(tree).acall(WriteFileInput(path="new.txt", content="x"))
+        call = WriteFileTool(tree).acall(
+            WriteFileInput(path="new.txt", content="x"),
+            call_context(WriteFileTool(tree)),
+        )
     elif site == "grep":
         error = _HostileRegexError("bad")
         monkeypatch.setattr(
@@ -735,12 +883,14 @@ async def test_raw_output_is_bounded_exception_text(tree, site, monkeypatch):
                 IGNORECASE=re.IGNORECASE, error=re.error, compile=_raise(error)
             ),
         )
-        call = GrepTool(tree).acall(GrepInput(pattern="x"))
+        call = GrepTool(tree).acall(
+            GrepInput(pattern="x"), call_context(GrepTool(tree))
+        )
     else:
         error = _HostileArithmetic()
-        tool = SafeCalculatorTool()
+        tool = SimpleCalculatorTool()
         monkeypatch.setattr(tool, "_eval", _raise(error))
-        call = tool.acall(CalculatorInput(expression="1/0"))
+        call = tool.acall(CalculatorInput(expression="1/0"), call_context(tool))
     with pytest.raises(ToolInvocationError) as caught:
         await call
     assert caught.value.raw_output == exception_text(error)
@@ -753,7 +903,9 @@ async def test_an_os_error_reaches_the_model_without_the_host_path(tree, monkeyp
     error = PermissionError(13, "Permission denied", "/secret/host/path/readme.md")
     monkeypatch.setattr(Path, "open", _raise(error))
     with pytest.raises(ToolInvocationError) as caught:
-        await ReadFileTool(tree).acall(ReadFileInput(path="readme.md"))
+        await ReadFileTool(tree).acall(
+            ReadFileInput(path="readme.md"), call_context(ReadFileTool(tree))
+        )
     assert caught.value.raw_output == "Permission denied"
     assert "/secret/host/path" not in str(caught.value)
 
@@ -765,7 +917,8 @@ async def test_grep_reads_no_file_a_link_in_a_granted_prefix_points_outside_it(
 ):
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     (tmp_path / "public").mkdir()
     (tmp_path / "secret").mkdir()
@@ -778,10 +931,12 @@ async def test_grep_reads_no_file_a_link_in_a_granted_prefix_points_outside_it(
     bag = CapabilityBag.from_grants(
         tools=["grep"], path_prefixes=[str(tmp_path / "public")]
     )
-    with security_manager_scope(BasicSecurityManager(capability_bag=bag)):
+    with security_manager_scope(SecurityManager(LocalWorkspace(), capability_bag=bag)):
         out = await GrepTool(tmp_path).acall(
-            GrepInput(pattern="TOPSECRET", path="public")
+            GrepInput(pattern="TOPSECRET", path="public"),
+            call_context(GrepTool(tmp_path)),
         )
+        assert isinstance(out, GrepResult)
     assert [m.path for m in out.matches] == ["public/plain.txt"]
 
 
@@ -793,9 +948,54 @@ async def test_glob_equal_mtimes_come_back_in_path_order(tree):
         path.write_text(name)
         os.utime(path, (3_000_000, 3_000_000))
     for _ in range(3):
-        out = await GlobTool(tree).acall(GlobInput(pattern="same/*.txt"))
+        out = await GlobTool(tree).acall(
+            GlobInput(pattern="same/*.txt"), call_context(GlobTool(tree))
+        )
+        assert isinstance(out, GlobMatches)
         assert [m.path for m in out.matches] == [
             "same/a.txt",
             "same/b.txt",
             "same/c.txt",
         ]
+
+
+class TestWhatAToolDeclaresOfTheHost:
+    """A tool whose body reads this host says so, and a code tool names its level."""
+
+    @pytest.mark.parametrize(
+        "tool",
+        [
+            ReadFileTool,
+            ListDirTool,
+            GlobTool,
+            GrepTool,
+            WriteFileTool,
+            EditFileTool,
+            ReplaceFileTool,
+            ShellTool,
+            RunPythonTool,
+            CodeExecutionTool,
+            GradeEssayFromRubricTool,
+            GradeCodeFromRubricTool,
+        ],
+    )
+    def test_every_rooted_and_grading_tool_reads_the_host(self, tool):
+        assert inspect.getattr_static(tool, "reads_host") is True
+
+    @pytest.mark.parametrize(
+        "tool", [SimpleCalculatorTool, AdvancedCalculusTool, RAGQueryTool]
+    )
+    def test_a_tool_whose_body_reads_no_file_does_not(self, tool):
+        assert inspect.getattr_static(tool, "reads_host") is False
+
+    @pytest.mark.parametrize("tool", [RunPythonTool, CodeExecutionTool, ShellTool])
+    def test_a_code_tool_and_the_shell_declare_the_level_their_runs_take(self, tool):
+        assert inspect.getattr_static(tool, "exec_isolation") is IsolationLevel.ISOLATED
+        assert inspect.getattr_static(tool, "isolation") is None
+
+    @pytest.mark.parametrize(
+        "tool",
+        [ReadFileTool, WriteFileTool, GradeEssayFromRubricTool],
+    )
+    def test_no_other_rooted_tool_does(self, tool):
+        assert inspect.getattr_static(tool, "exec_isolation") is None

@@ -1,9 +1,9 @@
-# <NOT_REVIEWED>
+# demos/reliability/demo_arun_validator.py
 """
 A validator on arun holds every answer to a JSON schema.
 
 Overview:
-    A math help desk agent with SafeCalculatorTool must answer with a JSON
+    A math help desk agent with SimpleCalculatorTool must answer with a JSON
     object that parses as the HelpDeskAnswer Pydantic schema. arun hands each
     candidate answer to an async validator; a rejected answer is rewritten
     with the validator's feedback, and the tool work is kept. Three built-in
@@ -42,25 +42,28 @@ Run:
 import asyncio
 import json
 import os
+import sys
 
 from pydantic import BaseModel, Field, ValidationError
 
 from fairlib import (
+    ChatModel,
+    FairlibError,
     HuggingFaceAdapter,
     ReActPlanner,
     ResponseRepeatEvent,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolExecutor,
     ToolRegistry,
     ValidatorError,
     ValidatorRejectedError,
     Verdict,
-    WorkingMemory,
+    WindowCompactor,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 # Two consecutive rewrites at least this alike fire ResponseRepeatEvent. The
 # default is 0.95, which only near-identical text crosses; 0.8 also catches a
@@ -137,12 +140,12 @@ def show_answer(response: str) -> None:
 async def main() -> None:
     print("Assembling the math help desk (schema-checked answers)...\n")
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     tool_registry = ToolRegistry()
-    tool_registry.register_tool(SafeCalculatorTool())
+    tool_registry.register_tool(SimpleCalculatorTool())
     # The lesson is the validator's parse of the final answer, so the
     # planner takes the text path: the constrained path asks for the JSON
     # action whatever the reply format and parses it strictly.
@@ -157,7 +160,7 @@ async def main() -> None:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
-        memory=WorkingMemory(max_size=30),
+        compactor=WindowCompactor(30),
         max_steps=4,
     )
 
@@ -169,14 +172,14 @@ async def main() -> None:
     # A draft that is not the bare JSON object (prose, a fence, a missing
     # field) is rejected, and the retry arrives with the schema's error as
     # feedback. The calculator work is NOT redone - only the wrap-up changes.
-    # 13 * 17 fits the schema. 10 / 0 does not: the calculator reports a
-    # division by zero, and the schema has no float for that, so the
+    # 13 * 17 fits the schema. 10 / 0 does not: it has no value, and the
+    # schema has no float for that, so the
     # rewrites stall and every attempt is rejected.
 
     for question in ("What is 13 * 17?", "What is 10 / 0?"):
         print(f"\nYou: {question}")
         # Each built-in question starts from a clean history.
-        agent.memory.clear()
+        await agent.session_log.reset()
         try:
             response = await agent.arun(
                 question,
@@ -199,7 +202,7 @@ async def main() -> None:
 
     question = "What is 13 * 17?"
     print(f"\nYou: {question}   (checked by unguarded_schema_policy)")
-    agent.memory.clear()
+    await agent.session_log.reset()
     try:
         response = await agent.arun(
             question,
@@ -212,17 +215,14 @@ async def main() -> None:
         print(f"  {exc}")
         print(f"  cause: {type(exc.__cause__).__name__}\n")
 
-    print(
-        "Every response you receive in this session parses as HelpDeskAnswer "
-        "- or you get the fallback, never a malformed reply.\n"
-    )
-
     # Your turn.
     print("Ask your own questions. Type 'exit' to quit.\n")
 
     while True:
         try:
             user_input = input("You: ").strip()
+            if not sys.stdin.isatty():
+                print(user_input)
         except (EOFError, KeyboardInterrupt):
             print("\nGoodbye!")
             break
@@ -250,10 +250,10 @@ async def main() -> None:
             print(
                 f"Help desk (fallback): I could not format that answer "
                 f"correctly (tried {exc.attempt_count} times; last "
-                f"feedback: {exc.last_feedback[:60]!r}). Please rephrase "
+                f"feedback: {exc.last_feedback!r}). Please rephrase "
                 f"the question.\n"
             )
-        except Exception as exc:
+        except FairlibError as exc:
             print(f"Help desk could not finish: {type(exc).__name__}: {exc}\n")
 
 

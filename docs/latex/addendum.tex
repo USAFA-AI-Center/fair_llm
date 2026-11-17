@@ -1,4 +1,3 @@
-% <NOT_REVIEWED>
 \chapter{Addendum: The Agent's Cognitive Data Pipeline}\label{addendum-the-agents-cognitive-data-pipeline}
 
 
@@ -18,8 +17,8 @@ This process is not a single action but a multi-stage \textbf{data
 pipeline}, where raw information is progressively refined, enriched, and
 transformed into a final, actionable decision. This addendum provides a
 technical breakdown of the data handoffs between the \texttt{SimpleAgent},
-the \texttt{Planner}, the \texttt{PromptBuilder}, the \texttt{History} (working
-memory), and the LLM.
+the \texttt{Planner}, the \texttt{PromptBuilder}, the \texttt{SessionLog}
+(its transcript), and the LLM.
 
 \section{The Components of the Pipeline}\label{the-components-of-the-pipeline}
 
@@ -34,9 +33,9 @@ Each component has a distinct role in processing information:
   tool---is encapsulated in a Message object. This standardization is
   critical for creating a consistent and reliable data flow.
 \item
-  \textbf{History / WorkingMemory (The Data Store)}: An
-  agent's WorkingMemory maintains the History, which is
-  an ordered \texttt{List[Message]} object. It serves as the primary
+  \textbf{SessionLog (The Data Store)}: An
+  agent's SessionLog holds the session's records, which the agent reads
+  as its transcript, an ordered sequence of Message objects. It serves as the primary
   data store for the current session, providing a complete and
   chronological record of all Message packets generated during the
   interaction. It is the single source of truth about the immediate
@@ -44,10 +43,10 @@ Each component has a distinct role in processing information:
 \item
   \textbf{PromptBuilder (The Data Transformation Engine)}: The
   \texttt{PromptBuilder} is a specialized component whose sole purpose is to
-  transform raw data from the History into a precisely formatted prompt
+  transform the transcript into a precisely formatted prompt
   for the Language Model. It takes the agent's static
   configuration (its role, tool definitions, and format instructions)
-  and combines it with the dynamic conversational History to construct
+  and combines it with the dynamic conversational transcript to construct
   the final List[Message] that the LLM will consume. This formatting
   step is arguably the most critical part of ensuring reliable agent
   behavior.
@@ -69,7 +68,7 @@ Each component has a distinct role in processing information:
   \def\labelenumi{\arabic{enumi}.}
   \item
     \textbf{Synthesize Context}: It initiates the process by sending the
-    current History to the PromptBuilder, requesting a fully
+    current transcript to the PromptBuilder, requesting a fully
     contextualized briefing for the LLM.
   \item
     \textbf{Generate a Plan}: It sends the resulting formatted data (the
@@ -89,7 +88,7 @@ Each component has a distinct role in processing information:
   method is the entry point that triggers and manages the cognitive
   pipeline. It directs the Planner when a decision is needed, passes the
   Planner's commands to the ToolExecutor, and ensures
-  the results are logged back to the History data store.
+  the results are appended to the SessionLog.
 \item
   \textbf{LLM (via MAL) (The Core Processing Unit)}: The Language Model
   is a powerful, general-purpose processing unit. It is completely
@@ -114,11 +113,12 @@ agent is equipped with a \texttt{safe\_calculator} tool.
   \textbf{Step 1: SimpleAgent Initiates the Pipeline} The
   user's query is passed to agent.arun("\emph{What is
   the sum of (10/4) + 23.4 * (67/3)?}"). The SimpleAgent begins the
-  first cognitive cycle by calling planner.aplan(history, user\_input).
-  The history is currently empty.
+  first cognitive cycle by calling planner.aplan(history, request,
+  step=0, generation\_options=options). The history holds only the
+  user's query, and request is that same user message.
 \item
   \textbf{Step 2: Planner Delegates to PromptBuilder} The Planner passes
-  the empty history and the user's user\_input to its
+  the history, which already ends on the user's query, to its
   PromptBuilder.
 \item
   \textbf{Step 3: PromptBuilder Constructs the Initial Prompt} The
@@ -142,10 +142,10 @@ agent is equipped with a \texttt{safe\_calculator} tool.
 
 \begin{lstlisting}[language=JSON]
 {
-  "thought": "The user wants me to solve a mathematical expression. I should use the safe_calculator tool.",
+  "thought": "The user wants me to solve a mathematical expression. I should use the simple_calculator tool.",
   "action": {
-    "tool_name": "safe_calculator",
-    "tool_input": "(10/4) + 23.4 * (67/3)"
+    "tool_name": "simple_calculator",
+    "tool_input": {"expression": "(10/4) + 23.4 * (67/3)"}
   }
 }
 \end{lstlisting}
@@ -160,12 +160,12 @@ agent is equipped with a \texttt{safe\_calculator} tool.
   \def\labelenumi{\arabic{enumi}.}
   \item
     It sends the Action to the ToolExecutor, which runs the
-    safe\_calculator tool and gets a result, e.g., "524.3".
+    safe\_calculator tool and gets a result, "525.0999999999999".
   \item
-    It then logs two new messages back to WorkingMemory: the Thought (as
+    It then logs two new messages to its SessionLog: the Thought (as
     an assistant message) and the tool's result (as a user message
     holding the observation block \texttt{<observation
-    tool="safe\_calculator">}, then "The result of ... is 524.3", then
+    tool="safe\_calculator">}, then "The result of ... is 525.0999999999999", then
     \texttt{</observation>}).
   \item
     Because the Planner did not issue a FinalAnswer, the SimpleAgent
@@ -178,16 +178,17 @@ agent is equipped with a \texttt{safe\_calculator} tool.
 \begin{itemize}
 \item
   \textbf{Step 1-4: The Second Cycle} The SimpleAgent immediately starts
-  a new cycle, calling planner.aplan(history, user\_input). This time,
-  history contains the records of the first turn, and user\_input is
-  empty. The PromptBuilder creates a new, longer prompt containing the
+  a new cycle, calling planner.aplan(history, None, step=1,
+  generation\_options=options). This time, history contains the records
+  of the first turn, and the request is None, because this step
+  continues the turn rather than answering a new request. The PromptBuilder creates a new, longer prompt containing the
   system message plus the full conversation history. The LLM receives
   this, sees that the calculation is complete and provides the answer.
   It returns a response indicating completion: \{"thought": "I have the
   result of the calculation. This fully answers the
   user's initial request. I should provide the final
   answer.", "action": \{"tool\_name": "final\_answer", "tool\_input":
-  "The sum of (10/4) + 23.4 * (67/3) is 524.3."\}\}.
+  \{"text": "The sum of (10/4) + 23.4 * (67/3) is 525.1."\}\}\}.
 \item
   \textbf{Step 5: Planner Identifies FinalAnswer} The Planner parses
   this and recognizes the special final\_answer tool, returning a
@@ -195,7 +196,7 @@ agent is equipped with a \texttt{safe\_calculator} tool.
 \item
   \textbf{Step 6: SimpleAgent Concludes the First Task} The SimpleAgent
   receives the FinalAnswer object, terminates the loop, and returns the
-  final string to the user. The History in WorkingMemory now contains
+  final string to the user. The SessionLog now contains
   the full record of this initial two-step interaction.
 \end{itemize}
 
@@ -207,35 +208,35 @@ agent is equipped with a \texttt{safe\_calculator} tool.
   follow-up: agent.arun("Now, add 23 to that answer"). The SimpleAgent
   starts a new pipeline run.
 \item
-  \textbf{Step 2 \& 3: PromptBuilder Uses the Memory (History)}
+  \textbf{Step 2 \& 3: PromptBuilder Uses the Transcript}
 \end{itemize}
 
 The Planner calls the PromptBuilder, passing it the \textbf{full,
-existing History} and the new user\_input. The PromptBuilder constructs
+existing transcript} and the new user\_input. The PromptBuilder constructs
 a prompt that contains the entire previous conversation, including the
-final answer of "524.3", followed by the new user request.
+final answer of "525.1", followed by the new user request.
 
 \begin{itemize}
 \item
   \textbf{Step 4: Planner Queries the LLM with Full Context} The LLM
   receives this complete context. It sees the new request "add 23 to
   that answer" and, by looking at the preceding messages in the prompt,
-  it knows that "that answer" refers to "524.3". It generates a new command:
+  it knows that "that answer" refers to "525.1". It generates a new command:
 
 \begin{lstlisting}[language=JSON]
 {
-  "thought": "The user wants to add 23 to the previous result of 524.3. I need to use the calculator again.",
+  "thought": "The user wants to add 23 to the previous result of 525.1. I need to use the calculator again.",
   "action": {
-    "tool_name": "safe_calculator",
-    "tool_input": "524.3 + 23"
+    "tool_name": "simple_calculator",
+    "tool_input": {"expression": "525.1 + 23"}
   }
 }
 \end{lstlisting}
 \item
   \textbf{Step 5 \& 6: The Pipeline Completes} The process repeats as
   before. The Planner parses the command, the SimpleAgent executes the
-  tool, gets a result ("547.3"), and the LLM generates a final answer on
-  the subsequent loop. The crucial point is that the History provided
+  tool, gets a result ("548.1"), and the LLM generates a final answer on
+  the subsequent loop. The crucial point is that the transcript provided
   the necessary context for the LLM to understand the
   user's ambiguous request.
 \end{itemize}
@@ -260,7 +261,7 @@ framework and companion demos:
 
 \begin{itemize}
 \item
-  The main prompting implementation lives under \texttt{modules/prompting/}.
+  The main prompting implementation lives under \texttt{core/prompts/}.
   In practice, \texttt{PromptBuilder} and the prompt-item classes there are the
   center of prompt assembly work.
 \item

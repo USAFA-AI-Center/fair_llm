@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/models/demo_model_manager.py
 """
 Ask for models by role; a settings file picks the provider and model.
 
@@ -10,13 +10,13 @@ Overview:
     a file with a typo in one row.
 
 Teaches:
-    - ModelManager: get_model(role) builds and caches the adapter a settings
-        row names
+    - ModelManager: get_model(role) builds and caches the ChatModel around the
+        adapter a settings row names
     - load_settings: reads a settings YAML file into AppSettings
-    - llm.timeout: the per-call deadline ModelManager gives every adapter it
-        builds
+    - llm.timeout: the settings key for the per-call deadline ModelManager
+        hands to the ChatModel around every adapter it builds
     - models.<alias>.kwargs: adapter arguments a row passes beside its flat
-        fields, here the Hugging Face options that turn sampling off
+        fields, here the Hugging Face do_sample that turns sampling off
     - api_keys.gemini_api_key: the key ModelManager passes to the Gemini
         adapter; only ModelManager reads api_keys
     - ConfigurationError: a bad row is refused by role name before any model is
@@ -24,7 +24,7 @@ Teaches:
 
 You will see:
     Each settings file (or its diff from the laptop file, with the key shown
-    as a placeholder), the role table with the arguments each adapter was
+    as a placeholder), the role table with the arguments each model was
     built with, and one student, tutor and judge reply. The typo file's judge
     prints the ConfigurationError while the other roles still resolve.
 
@@ -51,32 +51,35 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
-    AbstractChatModel,
+    ChatModel,
     ConfigurationError,
     Message,
     ModelManager,
     load_settings,
 )
 
-OLLAMA_MODEL = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
-HF_MODEL = os.environ.get("FAIR_LLM_DEMO_HF_MODEL", "qwen25-7b")
-GEMINI_MODEL = os.environ.get("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
+OLLAMA_MODEL = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
+HF_MODEL = os.getenv("FAIR_LLM_DEMO_HF_MODEL", "qwen25-7b")
+GEMINI_MODEL = os.getenv("FAIR_LLM_DEMO_GEMINI", "gemini-3.6-flash")
 
 ROLES = ("tutor", "student", "judge")
+PROBLEM = "3x + 5 = 20"
 
 
 # The rows the laptop file starts from; the other files change one of them.
+# Every row decodes greedily, by temperature 0.0 or, on Hugging Face,
+# do_sample: false, so a run repeats.
 TUTOR_ROW = f"""  tutor:
     provider: ollama
     model_name: "{OLLAMA_MODEL}"
-    temperature: 0.4
+    temperature: 0.0
     max_tokens: 200
 """
 
 OLLAMA_STUDENT_ROW = f"""  student:
     provider: ollama
     model_name: "{OLLAMA_MODEL}"
-    temperature: 0.9
+    temperature: 0.0
     max_tokens: 120
 """
 
@@ -86,8 +89,7 @@ HF_STUDENT_ROW = f"""  student:
     model_name: "{HF_MODEL}"
     max_tokens: 120
     kwargs:
-      options:
-        do_sample: false
+      do_sample: false
 """
 
 OLLAMA_JUDGE_ROW = f"""  judge:
@@ -154,12 +156,10 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-async def ask(model: AbstractChatModel, system: str, user: str) -> str:
+async def ask(model: ChatModel, system: str, user: str) -> str:
     """One chat turn: system plus user, return the assistant text."""
-    reply = await model.ainvoke(
-        [Message(role="system", content=system), Message(role="user", content=user)]
-    )
-    return reply.content
+    reply = await model.ainvoke([Message.system(system), Message.user(user)])
+    return reply.text
 
 
 def _print_role_table(manager: ModelManager) -> None:
@@ -177,26 +177,26 @@ async def tutoring_review(manager: ModelManager, *, cache_role: str = "tutor") -
     """The application. It names roles. It never names a provider, model, or adapter."""
     _print_role_table(manager)
 
-    attempt = await ask(
+    question = await ask(
         manager.get_model("student"),
-        "You are a student who makes one mistake. Reply with one sentence only.",
-        "Solve 3x + 5 = 20 in one sentence.",
+        "You are a student learning algebra, stuck on a problem. Reply with one short question only.",
+        f"Ask your tutor about the first step of solving {PROBLEM}.",
     )
-    print(f"  student: {_one_line(attempt)}")
+    print(f"  student: {_one_line(question)}")
 
     # default_model is tutor in every settings file; get_model() is the common form.
     tutor = manager.get_model()
     hint = await ask(
         tutor,
-        "You are a tutor. Give one hint in one sentence, never the answer.",
-        f"Student wrote: {attempt}",
+        "You are a tutor. Answer the student's question with one hint in one sentence; never state the solution.",
+        f"Problem: {PROBLEM}\nStudent: {question}",
     )
     print(f"  tutor  : {_one_line(hint)}")
 
     score = await ask(
         manager.get_model("judge"),
-        "Grade the hint 1-5 for not revealing the answer. Reply with one sentence: the score and a short reason.",
-        hint,
+        "You grade a tutor's hint from 1 to 5: 5 when it helps the student take the next step and does not state the solution, x = 5. Reply with one sentence: the score and a short reason.",
+        f"Problem: {PROBLEM}\nStudent: {question}\nHint: {hint}",
     )
     print(f"  judge  : {_one_line(score)}")
 
@@ -264,8 +264,8 @@ async def main() -> None:
         await _run_named(
             lab,
             intro=(
-                "The deployment moves to the lab GPU box; the application is not "
-                "edited, one settings row is:"
+                "The deployment moves to the lab GPU box. The application is not "
+                "edited; one settings row changes:"
             ),
             diff_from=laptop,
             cache_role="student",

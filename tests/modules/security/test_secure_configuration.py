@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/security/test_secure_configuration.py
 """Exercise the documented default-deny configuration through real agent runs."""
 
 from __future__ import annotations
@@ -14,17 +14,25 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fairlib import BasicSecurityManager, CapabilityBag, ReadFileTool, ToolRegistry
+from fairlib import (
+    CapabilityBag,
+    LocalWorkspace,
+    ReadFileTool,
+    SecurityManager,
+    ToolRegistry,
+)
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import CapabilityDeniedError, GrantKind, ToolInvocationError
 from fairlib.core.events import CapabilityDeniedEvent, ToolCallPostEvent
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.security_context import current_security_manager
+from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
-from fairlib.core.security_context import current_security_manager
 from fairlib.modules.mal.openai_adapter import OpenAIAdapter
 from tests.modules.security import secure_configuration_helpers
 from tests.modules.security.secure_configuration_helpers import (
@@ -47,7 +55,9 @@ class _NetworkProbe(AbstractTool):
     def __init__(self) -> None:
         self.effect = AsyncMock(return_value=TextResult(result="report received"))
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return await self.effect(tool_input)
 
 
@@ -141,12 +151,13 @@ def offline_model(monkeypatch: pytest.MonkeyPatch):
     transport = AsyncMock()
     async_client = MagicMock()
     async_client.chat.completions.create = transport
-    monkeypatch.setattr("fairlib.modules.mal.openai_adapter.OpenAI", MagicMock())
     monkeypatch.setattr(
         "fairlib.modules.mal.openai_adapter.AsyncOpenAI",
         MagicMock(return_value=async_client),
     )
-    llm = OpenAIAdapter(api_key="unused-test-placeholder", model_name="approved-model")
+    llm = ChatModel(
+        OpenAIAdapter(api_key="unused-test-placeholder", model_name="approved-model")
+    )
     return llm, transport
 
 
@@ -324,11 +335,11 @@ def test_opt_in_contract_on_all_grant_axes(configuration, tmp_path):
         "none": {"capability_bag": None},
         "empty": {"capability_bag": CapabilityBag()},
     }[configuration]
-    security = BasicSecurityManager(**kwargs)
+    security = SecurityManager(LocalWorkspace(), **kwargs)
     checks = [
         (GrantKind.TOOL, security.check_tool_capability, ("ungranted",)),
         (GrantKind.PATH, security.check_path_capability, (str(tmp_path),)),
-        (GrantKind.HOST, security.validate_network_egress, ("ungranted.example", 443)),
+        (GrantKind.HOST, security.check_egress, ("ungranted.example", 443)),
         (GrantKind.MODEL, security.check_model_capability, ("ungranted",)),
     ]
     for axis, check, args in checks:

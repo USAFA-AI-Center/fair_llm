@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/custom_tools/demo_response_pool_template_cycling.py
 """
 Cycle through reply templates in order, and persist the cursor.
 
@@ -35,8 +35,8 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
+    ChatModel,
     HuggingFaceAdapter,
-    MaxStepsExceeded,
     ReActPlanner,
     ResponsePool,
     ResponsePoolState,
@@ -44,11 +44,11 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
 )
 
 # Qwen2.5-14B-Instruct by default. The 7B model reads each redirect as a step
@@ -85,7 +85,9 @@ class TutorRedirectTool(AbstractTool):
     def __init__(self, pool: ResponsePool) -> None:
         self.pool = pool
 
-    async def acall(self, tool_input: HintInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: HintInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=self.pool.render(hint=tool_input.hint))
 
 
@@ -109,33 +111,25 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     print("\n=== Part B: ResponsePool inside a real agent loop ===")
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
     # Greedy decoding (do_sample=False): a sampled run sometimes relays the
-    # hint alone or copies memory's observation label into the answer, where
+    # hint alone or copies the transcript's observation label into the answer, where
     # the greedy one relays the redirect sentence as the tool returned it.
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     registry = ToolRegistry()
     registry.register_tool(TutorRedirectTool(pool))
     executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
-    # The role names the two steps of a request (call the tool once, then
-    # answer with its result word for word), so the model answers after one
-    # tool call.
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You relay tutor redirects for a math teacher. For each request, take "
-        "exactly two steps. Step 1: call tutor_redirect once with a short hint "
-        "topic of a few words (the next small step the student should try). "
-        "Step 2: give your final answer, whose text is the tool's result copied "
-        "word for word. The tool's result is always the finished redirect, so "
-        "never call the tool a second time for the same request, and never "
-        "solve the student's problem."
+        "You relay tutor redirects for a math teacher. For each request, get "
+        "one redirect from your tool, with a hint of a few words, and answer "
+        "with that redirect word for word. Never solve the student's problem."
     )
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=WorkingMemory(),
         max_steps=6,
     )
     # Each tool call prints the redirect the pool rendered for it.
@@ -148,13 +142,7 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     for prompt in prompts:
         print(f"\nUser: {prompt}")
         print(f"  (next template: {pool.peek()})")
-        try:
-            answer = await agent.arun(prompt)
-        except MaxStepsExceeded as exc:
-            # A run that never reaches a final answer ends with a typed error;
-            # the redirects the pool rendered before it are printed above.
-            print(f"Agent stopped: {type(exc).__name__}: {exc}")
-            continue
+        answer = await agent.arun(prompt)
         print("Agent:", answer)
 
 

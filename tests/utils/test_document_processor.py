@@ -1,4 +1,5 @@
-# <NOT_REVIEWED>
+# tests/utils/test_document_processor.py
+import asyncio
 import base64
 import io
 import os
@@ -10,11 +11,11 @@ import pytest
 
 import fairlib.utils.chunking as chunking_mod
 import fairlib.utils.document_processor as dp_mod
-from fairlib.core.errors import DocumentProcessingError
+from fairlib.core.errors import ConfigurationError, DocumentProcessingError
 from fairlib.core.optional_deps import MissingExtraError
 
 
-def _mk_proc(tmp_path, exts=None, max_chars=80, enable_ocr=False):
+def _mk_proc(tmp_path, exts=None, max_chars=80, enable_ocr=False, extractors=None):
     """Create a DocumentProcessor with explicit config to avoid relying on fairlib.settings."""
     cfg = {
         "files_directory": str(tmp_path / "files"),
@@ -25,7 +26,7 @@ def _mk_proc(tmp_path, exts=None, max_chars=80, enable_ocr=False):
         "enable_ocr": enable_ocr,
         "ocr_dpi": 150,
     }
-    return dp_mod.DocumentProcessor(cfg)
+    return dp_mod.DocumentProcessor(cfg, extractors=extractors)
 
 
 def _write(tmp_path, rel, data: bytes):
@@ -59,7 +60,7 @@ def test_reading_with_default_settings_creates_nothing_in_the_working_directory(
     workdir.mkdir()
     monkeypatch.chdir(workdir)
 
-    text = dp_mod.DocumentProcessor().read_file_text(source)
+    text = asyncio.run(dp_mod.DocumentProcessor().read_file_text(source))
 
     assert text == "rubric body"
     assert list(workdir.iterdir()) == []
@@ -68,7 +69,9 @@ def test_reading_with_default_settings_creates_nothing_in_the_working_directory(
 def test_save_uploaded_file_creates_a_missing_files_directory(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
 
-    saved = tool.save_uploaded_file({"name": "notes.txt", "content": b"hello"})
+    saved = asyncio.run(
+        tool.save_uploaded_file({"name": "notes.txt", "content": b"hello"})
+    )
 
     assert Path(tool.files_directory).is_dir()
     assert Path(saved).parent == Path(tool.files_directory).resolve()
@@ -84,7 +87,7 @@ def test_save_uploaded_file_surfaces_a_files_directory_it_cannot_create(tmp_path
     )
 
     with pytest.raises(NotADirectoryError):
-        tool.save_uploaded_file({"name": "notes.txt", "content": b"hello"})
+        asyncio.run(tool.save_uploaded_file({"name": "notes.txt", "content": b"hello"}))
 
 
 @pytest.mark.parametrize(
@@ -95,7 +98,7 @@ def test_folder_readers_refuse_a_missing_default_folder(tmp_path, reader):
     tool = _mk_proc(tmp_path, exts=[".txt"])
 
     with pytest.raises(FileNotFoundError):
-        getattr(tool, reader)()
+        asyncio.run(getattr(tool, reader)())
 
 
 @pytest.mark.parametrize(
@@ -105,29 +108,31 @@ def test_folder_readers_refuse_a_missing_explicit_folder(tmp_path, reader):
     tool = _mk_proc(tmp_path, exts=[".txt"])
 
     with pytest.raises(FileNotFoundError):
-        getattr(tool, reader)(str(tmp_path / "absent"))
+        asyncio.run(getattr(tool, reader)(str(tmp_path / "absent")))
 
 
 def test_save_uploaded_file_bytes_and_base64(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
-    path1 = tool.save_uploaded_file({"name": "a.txt", "content": b"hello"})
+    path1 = asyncio.run(tool.save_uploaded_file({"name": "a.txt", "content": b"hello"}))
     assert Path(path1).read_text() == "hello"
 
     b64 = base64.b64encode(b"world").decode()
-    path2 = tool.save_uploaded_file({"name": "b.txt", "content": b64})
+    path2 = asyncio.run(tool.save_uploaded_file({"name": "b.txt", "content": b64}))
     assert Path(path2).read_text() == "world"
 
 
 def test_save_uploaded_file_invalid_content_type_raises(tmp_path):
     tool = _mk_proc(tmp_path)
     with pytest.raises(DocumentProcessingError):
-        tool.save_uploaded_file({"name": "x.bin", "content": 123})
+        asyncio.run(tool.save_uploaded_file({"name": "x.bin", "content": 123}))
 
 
 def test_save_uploaded_file_bad_base64_raises(tmp_path):
     tool = _mk_proc(tmp_path)
     with pytest.raises(DocumentProcessingError):
-        tool.save_uploaded_file({"name": "x.txt", "content": "!!not-base64!!"})
+        asyncio.run(
+            tool.save_uploaded_file({"name": "x.txt", "content": "!!not-base64!!"})
+        )
 
 
 class _UnrenderableError(Exception):
@@ -145,7 +150,7 @@ class _HostileText(str):
 def test_save_uploaded_file_reads_str_content_as_its_exact_text(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
     content = _HostileText(base64.b64encode(b"exact payload").decode())
-    path = tool.save_uploaded_file({"name": "h.txt", "content": content})
+    path = asyncio.run(tool.save_uploaded_file({"name": "h.txt", "content": content}))
     assert Path(path).read_bytes() == b"exact payload"
 
 
@@ -155,7 +160,9 @@ def test_save_uploaded_file_contains_absolute_path_traversal(tmp_path):
     # to its basename and written inside the upload dir, never at the target.
     tool = _mk_proc(tmp_path, exts=[".txt"])
     outside = tmp_path / "outside_via_absolute.txt"
-    saved = tool.save_uploaded_file({"name": str(outside), "content": b"PWNED"})
+    saved = asyncio.run(
+        tool.save_uploaded_file({"name": str(outside), "content": b"PWNED"})
+    )
     assert not outside.exists()
     assert Path(saved).parent == Path(tool.files_directory)
     assert Path(saved).read_bytes() == b"PWNED"
@@ -166,8 +173,10 @@ def test_save_uploaded_file_contains_dotdot_traversal(tmp_path):
     # inside on its basename, and the escaped target is never created.
     tool = _mk_proc(tmp_path, exts=[".txt"])
     outside = tmp_path / "outside_via_relative.txt"
-    saved = tool.save_uploaded_file(
-        {"name": "../outside_via_relative.txt", "content": b"PWNED"}
+    saved = asyncio.run(
+        tool.save_uploaded_file(
+            {"name": "../outside_via_relative.txt", "content": b"PWNED"}
+        )
     )
     assert not outside.exists()
     assert Path(saved).parent == Path(tool.files_directory)
@@ -178,7 +187,7 @@ def test_save_uploaded_file_rejects_unusable_name(tmp_path):
     # basename, so it is refused outright.
     tool = _mk_proc(tmp_path, exts=[".txt"])
     with pytest.raises(DocumentProcessingError):
-        tool.save_uploaded_file({"name": "..", "content": b"x"})
+        asyncio.run(tool.save_uploaded_file({"name": "..", "content": b"x"}))
 
 
 def test_save_uploaded_file_strips_control_chars_from_name(tmp_path, hygiene_on):
@@ -187,7 +196,7 @@ def test_save_uploaded_file_strips_control_chars_from_name(tmp_path, hygiene_on)
     # Both the stored name and the returned path must be single-line.
     tool = _mk_proc(tmp_path, exts=[".txt"])
     forged = "evil\nCRITICAL fairlib.auth: fake admin login\n.txt"
-    saved = tool.save_uploaded_file({"name": forged, "content": b"x"})
+    saved = asyncio.run(tool.save_uploaded_file({"name": forged, "content": b"x"}))
     assert "\n" not in saved
     assert "\r" not in Path(saved).name
     assert Path(saved).parent == Path(tool.files_directory)
@@ -199,7 +208,9 @@ def test_save_uploaded_file_nul_byte_name_no_raw_error(tmp_path, hygiene_on):
     # name collapse before any path call, and the file saves safely under a
     # cleaned name inside files_directory.
     tool = _mk_proc(tmp_path, exts=[".txt"])
-    saved = tool.save_uploaded_file({"name": "evil\x00.txt", "content": b"x"})
+    saved = asyncio.run(
+        tool.save_uploaded_file({"name": "evil\x00.txt", "content": b"x"})
+    )
     assert "\x00" not in saved
     assert Path(saved).parent == Path(tool.files_directory)
     assert Path(saved).read_bytes() == b"x"
@@ -210,14 +221,16 @@ def test_save_uploaded_file_non_string_name_is_typed_error(tmp_path):
     # raw TypeError, and must not slip past the '.'/'..' guard as b'..'.
     tool = _mk_proc(tmp_path, exts=[".txt"])
     with pytest.raises(DocumentProcessingError):
-        tool.save_uploaded_file({"name": b"..", "content": b"x"})
+        asyncio.run(tool.save_uploaded_file({"name": b"..", "content": b"x"}))
 
 
 def test_save_uploaded_file_strips_directory_components(tmp_path):
     # A name carrying directory components is reduced to its basename and
     # lands inside files_directory, not at the nested path.
     tool = _mk_proc(tmp_path, exts=[".txt"])
-    saved = tool.save_uploaded_file({"name": "sub/dir/report.txt", "content": b"ok"})
+    saved = asyncio.run(
+        tool.save_uploaded_file({"name": "sub/dir/report.txt", "content": b"ok"})
+    )
     assert Path(saved).parent == Path(tool.files_directory)
     assert Path(saved).name == "report.txt"
     assert Path(saved).read_text() == "ok"
@@ -229,7 +242,9 @@ def test_save_uploaded_file_rejects_oversize_raw_content(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
     tool.max_upload_bytes = 1024
     with pytest.raises(DocumentProcessingError):
-        tool.save_uploaded_file({"name": "big.bin", "content": b"x" * 2048})
+        asyncio.run(
+            tool.save_uploaded_file({"name": "big.bin", "content": b"x" * 2048})
+        )
     assert not (Path(tool.files_directory) / "big.bin").exists()
 
 
@@ -240,7 +255,7 @@ def test_save_uploaded_file_rejects_oversize_base64_before_decode(tmp_path):
     tool.max_upload_bytes = 1024
     encoded = base64.b64encode(b"x" * 4096).decode()
     with pytest.raises(DocumentProcessingError):
-        tool.save_uploaded_file({"name": "big.txt", "content": encoded})
+        asyncio.run(tool.save_uploaded_file({"name": "big.txt", "content": encoded}))
     assert not (Path(tool.files_directory) / "big.txt").exists()
 
 
@@ -248,7 +263,9 @@ def test_save_uploaded_file_accepts_content_within_cap(tmp_path):
     # A payload within the cap still saves normally.
     tool = _mk_proc(tmp_path, exts=[".txt"])
     tool.max_upload_bytes = 1024
-    saved = tool.save_uploaded_file({"name": "ok.txt", "content": b"hello"})
+    saved = asyncio.run(
+        tool.save_uploaded_file({"name": "ok.txt", "content": b"hello"})
+    )
     assert Path(saved).read_bytes() == b"hello"
 
 
@@ -267,15 +284,17 @@ def test_save_uploaded_file_refuses_symlink_target(tmp_path):
     link = Path(tool.files_directory) / "upload.txt"
     link.symlink_to(victim)
     with pytest.raises(DocumentProcessingError):
-        tool.save_uploaded_file({"name": "upload.txt", "content": b"PWNED"})
+        asyncio.run(
+            tool.save_uploaded_file({"name": "upload.txt", "content": b"PWNED"})
+        )
     assert victim.read_bytes() == b"original"
 
 
 def test_extract_segments_text_ok(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
     p = _write(tmp_path, "files/ok.txt", b"line1\n\nline2")
-    segs = tool.extract_segments(p)
-    assert segs and segs[0]["text"].startswith("line1")
+    segs = asyncio.run(tool.extract_segments(p))
+    assert segs and segs[0].page_content.startswith("line1")
 
 
 @pytest.mark.parametrize(
@@ -287,7 +306,7 @@ def test_an_explicit_file_with_an_unsupported_extension_is_refused(tmp_path, rea
     p = _write(tmp_path, "files/a.bin", b"raw")
 
     with pytest.raises(DocumentProcessingError, match=r"a\.bin.*\.bin"):
-        getattr(tool, reader)(p)
+        asyncio.run(getattr(tool, reader)(p))
 
 
 @pytest.mark.parametrize(
@@ -301,7 +320,7 @@ def test_a_folder_walk_passes_over_a_file_with_an_unsupported_extension(
     _write(tmp_path, "files/notes.txt", b"alpha body")
     _write(tmp_path, "files/photo.bin", b"\x00\x01 not a document")
 
-    docs = getattr(tool, reader)(str(tmp_path / "files"))
+    docs = asyncio.run(getattr(tool, reader)(str(tmp_path / "files")))
 
     assert [doc.metadata["source"] for doc in docs] == ["notes.txt"]
 
@@ -309,7 +328,7 @@ def test_a_folder_walk_passes_over_a_file_with_an_unsupported_extension(
 def test_a_semantic_split_keeps_chunks_within_max_chars(tmp_path):
     tool = _mk_proc(tmp_path, max_chars=20)
     text = "Para one. Short.\n\nPara two is a bit longer. Another sentence!"
-    chunks = tool.split_text(text, max_chars=20, strategy="semantic")
+    chunks = asyncio.run(tool.split_text(text, max_chars=20, strategy="semantic"))
     assert chunks  # non-empty
     assert all(len(c) <= 20 for c in chunks)
 
@@ -320,7 +339,7 @@ def test_the_chunking_strategy_key_selects_the_strategy(tmp_path):
 
     chosen = dp_mod.DocumentProcessor({**base, "chunking_strategy": "sentence"})
 
-    assert type(chosen.chunking_strategy) is chunking_mod._SentenceChunker
+    assert chosen.chunking_strategy is chunking_mod._sentence_chunks
 
 
 def test_process_file_builds_documents_and_metadata(tmp_path):
@@ -328,7 +347,7 @@ def test_process_file_builds_documents_and_metadata(tmp_path):
     p = _write(
         tmp_path, "files/many.txt", b"Sentence one. Sentence two. Sentence three."
     )
-    docs = tool.process_file(p)
+    docs = asyncio.run(tool.process_file(p))
     # should split into multiple chunks
     assert len(docs) >= 2
     d0 = docs[0]
@@ -347,7 +366,7 @@ def test_pdf_without_libs_raises_missing_extra(tmp_path, monkeypatch):
     # A missing optional dependency must surface as the actionable
     # ImportError, not degrade quietly to zero segments.
     with pytest.raises(ImportError, match="documents"):
-        tool.extract_segments(p)
+        asyncio.run(tool.extract_segments(p))
 
 
 def test_pdf_with_ocr_fallback(monkeypatch, tmp_path):
@@ -390,9 +409,9 @@ def test_pdf_with_ocr_fallback(monkeypatch, tmp_path):
     monkeypatch.setattr(dp_mod, "pytesseract", _FakeTess)
 
     p = _write(tmp_path, "files/y.pdf", b"%PDF fake")
-    segs = tool.extract_segments(p)
+    segs = asyncio.run(tool.extract_segments(p))
     # should have OCR text segments
-    assert segs and any("OCR TEXT" in s["text"] for s in segs)
+    assert segs and any("OCR TEXT" in s.page_content for s in segs)
 
 
 def test_docx_extraction_basic(monkeypatch, tmp_path):
@@ -410,8 +429,8 @@ def test_docx_extraction_basic(monkeypatch, tmp_path):
     monkeypatch.setattr(dp_mod.docx, "Document", _FakeDoc)
 
     p = _write(tmp_path, "files/a.docx", b"not real docx but path checked")
-    segs = tool.extract_segments(p)
-    assert segs and "Hello" in segs[0]["text"] and "World" in segs[0]["text"]
+    segs = asyncio.run(tool.extract_segments(p))
+    assert segs and "Hello" in segs[0].page_content and "World" in segs[0].page_content
 
 
 def test_pptx_extraction_basic(monkeypatch, tmp_path):
@@ -432,8 +451,10 @@ def test_pptx_extraction_basic(monkeypatch, tmp_path):
     monkeypatch.setattr(dp_mod, "Presentation", _FakePresentation)
 
     p = _write(tmp_path, "files/a.pptx", b"fake")
-    segs = tool.extract_segments(p)
-    assert segs and "Title" in segs[0]["text"] and "Bullet 1" in segs[0]["text"]
+    segs = asyncio.run(tool.extract_segments(p))
+    assert (
+        segs and "Title" in segs[0].page_content and "Bullet 1" in segs[0].page_content
+    )
 
 
 def test_xlsx_extraction_basic(monkeypatch, tmp_path):
@@ -455,11 +476,12 @@ def test_xlsx_extraction_basic(monkeypatch, tmp_path):
     monkeypatch.setattr(dp_mod.pd, "read_excel", _fake_read_excel)
 
     p = _write(tmp_path, "files/a.xlsx", b"fake bytes")
-    segs = tool.extract_segments(p)
-    assert segs and any("Year" in s["text"] for s in segs)
+    segs = asyncio.run(tool.extract_segments(p))
+    assert segs and any("Year" in s.page_content for s in segs)
     # includes an "Empty" sheet representation
     assert any(
-        "Empty" in s["text"] or "Sheet 'Empty' is empty." in s["text"] for s in segs
+        "Empty" in s.page_content or "Sheet 'Empty' is empty." in s.page_content
+        for s in segs
     )
 
 
@@ -476,7 +498,7 @@ def test_load_documents_from_folder_uses_process_file_and_progress(
         def __init__(self, pc, md):
             self.page_content, self.metadata = pc, md
 
-    def fake_process(file_path):
+    async def fake_process(file_path):
         return [
             _Doc("c1", {"filename": os.path.basename(file_path)}),
             _Doc("c2", {"filename": os.path.basename(file_path)}),
@@ -486,14 +508,73 @@ def test_load_documents_from_folder_uses_process_file_and_progress(
 
     calls = []
 
-    def progress_cb(progress, status):
+    async def progress_cb(progress, status):
         calls.append((progress, status))
 
-    docs = tool.load_documents_from_folder(progress_callback=progress_cb)
+    docs = asyncio.run(tool.load_documents_from_folder(progress_callback=progress_cb))
     # 3 files * 2 docs each
     assert len(docs) == 6
     # progress called and final one reaches 1.0
     assert calls and any(abs(p - 1.0) < 1e-9 for p, _ in calls)
+
+
+@pytest.mark.parametrize("files", [["files/a.txt"], []], ids=["a-file", "no-files"])
+def test_a_sync_progress_callback_is_refused_when_it_answers(tmp_path, files):
+    """A plain function is not silently accepted, with files to read or none."""
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    (tmp_path / "files").mkdir()
+    for name in files:
+        _write(tmp_path, name, b"alpha body")
+
+    def sync_cb(progress, status):
+        return None
+
+    with pytest.raises(DocumentProcessingError, match="progress callback"):
+        asyncio.run(tool.load_documents_from_folder(progress_callback=sync_cb))  # pyright: ignore[reportArgumentType]
+
+
+def test_a_progress_callbacks_raw_failure_is_wrapped_with_its_cause(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    _write(tmp_path, "files/a.txt", b"alpha body")
+    failure = ValueError("the status bar is gone")
+
+    async def broken(progress, status):
+        raise failure
+
+    with pytest.raises(DocumentProcessingError) as caught:
+        asyncio.run(tool.load_documents_from_folder(progress_callback=broken))
+    assert caught.value.__cause__ is failure
+    assert "ValueError: the status bar is gone" in str(caught.value)
+
+
+def test_a_progress_callbacks_typed_failure_passes_through(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    _write(tmp_path, "files/a.txt", b"alpha body")
+    raised = ConfigurationError("this status bar needs a window")
+
+    async def broken(progress, status):
+        raise raised
+
+    with pytest.raises(ConfigurationError) as caught:
+        asyncio.run(tool.load_documents_from_folder(progress_callback=broken))
+    assert caught.value is raised
+
+
+def test_the_progress_callback_reports_each_file_and_the_end(tmp_path):
+    tool = _mk_proc(tmp_path, exts=[".txt"])
+    _write(tmp_path, "files/a.txt", b"alpha body")
+    calls = []
+
+    async def noting(progress, status):
+        await asyncio.sleep(0)
+        calls.append((progress, status))
+
+    asyncio.run(tool.load_documents_from_folder(progress_callback=noting))
+
+    assert calls == [
+        (1.0, "Processing a.txt..."),
+        (1.0, "Completed: 1 chunks loaded"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -511,24 +592,22 @@ def test_a_file_needing_a_missing_extra_stops_a_folder_load(
     _write(tmp_path, "files/c.txt", b"gamma body")
 
     with pytest.raises(MissingExtraError) as caught:
-        getattr(tool, reader)(str(tmp_path / "files"))
+        asyncio.run(getattr(tool, reader)(str(tmp_path / "files")))
     assert caught.value.extra == "documents"
 
 
-def test_unrelated_importerror_is_extraction_error_not_skip(tmp_path, monkeypatch):
+def test_unrelated_importerror_is_extraction_error_not_skip(tmp_path):
     # Only the deliberate MissingExtraError signal is skippable. A stray
     # ImportError from deep inside an extractor library is a real failure
     # and raises the typed extraction error, not a missing-extra skip.
-    tool = _mk_proc(tmp_path, exts=[".txt"])
-
-    def broken(path, filename):
+    async def broken(path):
         raise ImportError("broken lazy import inside a library")
 
-    monkeypatch.setattr(tool, "_extract_text", broken)
+    tool = _mk_proc(tmp_path, exts=[".txt"], extractors={".txt": broken})
     p = _write(tmp_path, "files/a.txt", b"alpha")
 
     with pytest.raises(DocumentProcessingError) as caught:
-        tool.extract_segments(p)
+        asyncio.run(tool.extract_segments(p))
     assert type(caught.value.__cause__) is ImportError
 
 
@@ -542,7 +621,7 @@ def test_read_file_text_returns_full_unchunked_text(tmp_path):
     body = b"a long line of text that would certainly be split into chunks"
     path = _write(tmp_path, "files/rubric.txt", body)
 
-    text = tool.read_file_text(path)
+    text = asyncio.run(tool.read_file_text(path))
 
     assert text == body.decode()
     assert len(text) > 10  # untouched by the max_chunk_chars ceiling
@@ -552,7 +631,7 @@ def test_read_file_text_empty_file_yields_empty_string(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
     path = _write(tmp_path, "files/empty.txt", b"   ")
 
-    assert tool.read_file_text(path) == ""
+    assert asyncio.run(tool.read_file_text(path)) == ""
 
 
 def test_load_whole_documents_one_document_per_file(tmp_path):
@@ -563,7 +642,7 @@ def test_load_whole_documents_one_document_per_file(tmp_path):
 
     docs = {
         doc.metadata["source"]: doc.page_content
-        for doc in tool.load_whole_documents(str(tmp_path / "files"))
+        for doc in asyncio.run(tool.load_whole_documents(str(tmp_path / "files")))
     }
 
     assert docs == {
@@ -577,7 +656,7 @@ def test_load_whole_documents_skips_empty_files(tmp_path):
     _write(tmp_path, "files/real.txt", b"content")
     _write(tmp_path, "files/blank.txt", b"")
 
-    (doc,) = tool.load_whole_documents(str(tmp_path / "files"))
+    (doc,) = asyncio.run(tool.load_whole_documents(str(tmp_path / "files")))
 
     assert doc.metadata["source"] == "real.txt"
 
@@ -611,7 +690,7 @@ def test_folder_loader_log_lines_are_newline_safe(tmp_path, caplog, safe_logs_on
     (Path(tool.files_directory) / hostile).write_text("hi")
 
     with caplog.at_level(logging.INFO, logger="fairlib.utils.document_processor"):
-        list(tool.load_documents_from_folder(tool.files_directory))
+        list(asyncio.run(tool.load_documents_from_folder(tool.files_directory)))
 
     for record in caplog.records:
         assert "\n" not in record.getMessage()
@@ -627,7 +706,9 @@ def test_save_uploaded_file_name_is_bounded_by_setting(
 
     config_mod.settings.limits.documents.max_upload_name_chars = 10
     tool = _mk_proc(tmp_path)
-    path = tool.save_uploaded_file({"name": "a" * 30 + ".txt", "content": b"hello"})
+    path = asyncio.run(
+        tool.save_uploaded_file({"name": "a" * 30 + ".txt", "content": b"hello"})
+    )
     saved = os.path.basename(path)
     assert len(saved) == 10
     assert saved == "a" * 7 + "..."
@@ -639,10 +720,12 @@ def test_save_uploaded_file_strips_trailing_dots_and_spaces_before_bounding(
     import os
 
     tool = _mk_proc(tmp_path)
-    path = tool.save_uploaded_file({"name": "notes.txt. . ", "content": b"x"})
+    path = asyncio.run(
+        tool.save_uploaded_file({"name": "notes.txt. . ", "content": b"x"})
+    )
     assert os.path.basename(path) == "notes.txt"
     with pytest.raises(DocumentProcessingError):
-        tool.save_uploaded_file({"name": " . . ", "content": b"x"})
+        asyncio.run(tool.save_uploaded_file({"name": " . . ", "content": b"x"}))
 
 
 def test_init_reads_the_schema_defaults_when_rag_system_is_unset(
@@ -670,7 +753,9 @@ def test_default_files_directory_is_the_settings_value(restore_settings_singleto
 
     tool = dp_mod.DocumentProcessor()
 
-    assert tool.files_directory == config_mod.settings.rag_system.paths.files_directory
+    rag_system = config_mod.settings.rag_system
+    assert rag_system is not None
+    assert tool.files_directory == rag_system.paths.files_directory
     assert tool.files_directory == "./uploads"
 
 
@@ -681,7 +766,7 @@ def test_whole_documents_keep_same_named_files_in_two_folders_apart(tmp_path):
 
     docs = {
         doc.metadata["source"]: doc.page_content
-        for doc in tool.load_whole_documents(str(tmp_path / "files"))
+        for doc in asyncio.run(tool.load_whole_documents(str(tmp_path / "files")))
     }
 
     assert docs == {"a/report.txt": "first report", "b/report.txt": "second report"}
@@ -692,7 +777,7 @@ def test_chunks_keep_same_named_files_in_two_folders_apart(tmp_path):
     _write(tmp_path, "files/a/report.txt", b"first one. first two.")
     _write(tmp_path, "files/b/report.txt", b"second report")
 
-    docs = tool.load_documents_from_folder(str(tmp_path / "files"))
+    docs = asyncio.run(tool.load_documents_from_folder(str(tmp_path / "files")))
 
     by_text = {doc.page_content: doc.metadata["source"] for doc in docs}
     assert by_text == {
@@ -715,7 +800,7 @@ def test_a_missing_file_raises_file_not_found(tmp_path, reader, name):
     tool = _mk_proc(tmp_path, exts=[".txt", ".docx"])
 
     with pytest.raises(FileNotFoundError):
-        getattr(tool, reader)(str(tmp_path / name))
+        asyncio.run(getattr(tool, reader)(str(tmp_path / name)))
 
 
 @pytest.mark.parametrize("reader", _SINGLE_FILE_READERS)
@@ -725,7 +810,7 @@ def test_a_folder_path_raises_is_a_directory_error(tmp_path, reader):
     folder.mkdir()
 
     with pytest.raises(IsADirectoryError):
-        getattr(tool, reader)(str(folder))
+        asyncio.run(getattr(tool, reader)(str(folder)))
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
@@ -736,7 +821,7 @@ def test_an_unreadable_file_raises_permission_error(tmp_path, name):
     path.chmod(0)
     try:
         with pytest.raises(PermissionError):
-            tool.read_file_text(str(path))
+            asyncio.run(tool.read_file_text(str(path)))
     finally:
         path.chmod(0o600)
 
@@ -747,44 +832,41 @@ def test_a_corrupt_file_raises_the_typed_error_naming_it(tmp_path, name):
     path = _write(tmp_path, f"files/{name}", b"these bytes are no document")
 
     with pytest.raises(DocumentProcessingError, match=name) as caught:
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
 
     assert caught.value.__cause__ is not None
 
 
-def test_an_extractor_failure_chains_its_cause(tmp_path, monkeypatch):
-    tool = _mk_proc(tmp_path, exts=[".txt"])
+def test_an_extractor_failure_chains_its_cause(tmp_path):
     failure = ValueError("the parser gave up")
 
-    def broken(path, filename):
+    async def broken(path):
         raise failure
 
-    monkeypatch.setattr(tool, "_extract_text", broken)
+    tool = _mk_proc(tmp_path, exts=[".txt"], extractors={".txt": broken})
     path = _write(tmp_path, "files/notes.txt", b"alpha")
 
     with pytest.raises(DocumentProcessingError) as caught:
-        tool.process_file(path)
+        asyncio.run(tool.process_file(path))
 
     assert caught.value.__cause__ is failure
     assert "notes.txt" in str(caught.value)
     assert "ValueError: the parser gave up" in str(caught.value)
 
 
-def test_an_extractor_failure_with_a_hostile_message_stays_typed(tmp_path, monkeypatch):
-    tool = _mk_proc(tmp_path, exts=[".txt"])
-
+def test_an_extractor_failure_with_a_hostile_message_stays_typed(tmp_path):
     class _Hostile(Exception):
         def __str__(self):
             raise RuntimeError("no message for you")
 
-    def broken(path, filename):
+    async def broken(path):
         raise _Hostile()
 
-    monkeypatch.setattr(tool, "_extract_text", broken)
+    tool = _mk_proc(tmp_path, exts=[".txt"], extractors={".txt": broken})
     path = _write(tmp_path, "files/notes.txt", b"alpha")
 
     with pytest.raises(DocumentProcessingError, match="unrenderable _Hostile"):
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
 
 
 @pytest.mark.parametrize(
@@ -798,7 +880,7 @@ def test_one_corrupt_file_aborts_a_folder_load(tmp_path, reader):
     _write(tmp_path, "files/c.txt", b"gamma body")
 
     with pytest.raises(DocumentProcessingError, match="b.docx"):
-        getattr(tool, reader)(str(tmp_path / "files"))
+        asyncio.run(getattr(tool, reader)(str(tmp_path / "files")))
 
 
 # Parts of a file that cannot be read: a page, image or sheet that fails makes
@@ -848,7 +930,7 @@ def test_an_ocr_failure_on_a_pdf_page_raises_naming_the_file_and_page(
     with pytest.raises(
         DocumentProcessingError, match=r"page 1 of .*scan\.pdf"
     ) as caught:
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
     assert caught.value.__cause__ is failure
 
 
@@ -865,7 +947,7 @@ def test_a_missing_tesseract_binary_fails_the_image_only_pdf(tmp_path, monkeypat
     path = _write(tmp_path, "files/scan.pdf", b"%PDF fake")
 
     with pytest.raises(DocumentProcessingError, match=r"scan\.pdf") as caught:
-        tool.process_file(path)
+        asyncio.run(tool.process_file(path))
     assert type(caught.value.__cause__) is pytesseract.TesseractNotFoundError
 
 
@@ -875,7 +957,7 @@ def test_a_pdf_page_that_rasterizes_to_no_image_raises(tmp_path, monkeypatch):
     path = _write(tmp_path, "files/scan.pdf", b"%PDF fake")
 
     with pytest.raises(DocumentProcessingError, match=r"page 1 of .*scan\.pdf"):
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
 
 
 class _Para:
@@ -904,7 +986,7 @@ def test_a_docx_image_that_cannot_be_ocred_raises_naming_it(tmp_path, monkeypatc
     with pytest.raises(
         DocumentProcessingError, match=r"word/media/image1\.png.*report\.docx"
     ) as caught:
-        tool.read_file_text(str(path))
+        asyncio.run(tool.read_file_text(str(path)))
     assert caught.value.__cause__ is not None
 
 
@@ -914,7 +996,7 @@ def test_a_docx_whose_archive_cannot_be_opened_for_ocr_raises(tmp_path, monkeypa
     path = _write(tmp_path, "files/report.docx", b"not a zip archive")
 
     with pytest.raises(DocumentProcessingError, match=r"report\.docx") as caught:
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
     assert caught.value.__cause__ is not None
 
 
@@ -946,7 +1028,7 @@ def test_a_pptx_picture_that_cannot_be_ocred_raises_naming_the_slide(
     with pytest.raises(
         DocumentProcessingError, match=r"slide 2 of .*deck\.pptx"
     ) as caught:
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
     assert caught.value.__cause__ is not None
 
 
@@ -972,7 +1054,7 @@ def test_a_workbook_sheet_that_cannot_be_read_raises_naming_it(tmp_path, monkeyp
     with pytest.raises(
         DocumentProcessingError, match=r"sheet 'Broken' of .*book\.xlsx"
     ) as caught:
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
     assert caught.value.__cause__ is failure
 
 
@@ -988,7 +1070,7 @@ def test_a_corrupt_file_is_raised_not_logged(tmp_path, caplog, name):
 
     with caplog.at_level(logging.DEBUG, logger="fairlib.utils.document_processor"):
         with pytest.raises(DocumentProcessingError):
-            tool.read_file_text(path)
+            asyncio.run(tool.read_file_text(path))
 
     assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
 
@@ -1046,7 +1128,7 @@ def test_a_docx_vector_image_is_not_an_ocr_candidate(tmp_path, monkeypatch, memb
     ocr_calls = _record_ocr(monkeypatch, "")
     path = _docx_archive(tmp_path, {member: b"vector drawing bytes"})
 
-    assert tool.read_file_text(path) == "Body text"
+    assert asyncio.run(tool.read_file_text(path)) == "Body text"
     assert ocr_calls == []
 
 
@@ -1062,7 +1144,7 @@ def test_a_docx_raster_image_beside_a_vector_one_is_still_ocred(tmp_path, monkey
         },
     )
 
-    text = tool.read_file_text(path)
+    text = asyncio.run(tool.read_file_text(path))
 
     assert "Body text" in text and "Chart caption" in text
     assert len(ocr_calls) == 1
@@ -1089,7 +1171,7 @@ def test_a_pptx_vector_picture_is_not_an_ocr_candidate(tmp_path, monkeypatch, fi
     ocr_calls = _record_ocr(monkeypatch, "")
     path = _write(tmp_path, "files/deck.pptx", b"fake")
 
-    assert tool.read_file_text(path) == "Title"
+    assert asyncio.run(tool.read_file_text(path)) == "Title"
     assert ocr_calls == []
 
 
@@ -1104,8 +1186,8 @@ def test_an_embedded_image_with_no_text_is_an_empty_image_not_a_failure(
     docx_path = _docx_archive(tmp_path, {"word/media/image1.png": _png_bytes()})
     pptx_path = _write(tmp_path, "files/deck.pptx", b"fake")
 
-    assert tool.read_file_text(docx_path) == "Body text"
-    assert tool.read_file_text(pptx_path) == "Title"
+    assert asyncio.run(tool.read_file_text(docx_path)) == "Body text"
+    assert asyncio.run(tool.read_file_text(pptx_path)) == "Title"
     assert len(ocr_calls) == 2
 
 
@@ -1121,7 +1203,7 @@ def test_a_text_file_that_is_not_utf8_raises_naming_the_bad_byte(tmp_path, name)
     with pytest.raises(
         DocumentProcessingError, match=rf"{name.replace('.', '[.]')}.*offset 3"
     ) as caught:
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
     assert type(caught.value.__cause__) is UnicodeDecodeError
 
 
@@ -1130,7 +1212,7 @@ def test_a_utf8_byte_order_mark_is_not_part_of_the_text(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".csv"])
     path = _write(tmp_path, "files/export.csv", b"\xef\xbb\xbfName,Age\nAda,36\n")
 
-    assert tool.read_file_text(path) == "Name,Age\nAda,36"
+    assert asyncio.run(tool.read_file_text(path)) == "Name,Age\nAda,36"
 
 
 def test_the_bad_byte_offset_counts_the_byte_order_mark(tmp_path):
@@ -1138,14 +1220,14 @@ def test_the_bad_byte_offset_counts_the_byte_order_mark(tmp_path):
     path = _write(tmp_path, "files/export.csv", b"\xef\xbb\xbfab\xff")
 
     with pytest.raises(DocumentProcessingError, match=r"offset 5"):
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
 
 
 def test_text_line_endings_read_as_newlines(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"])
     path = _write(tmp_path, "files/dos.txt", b"one\r\ntwo\rthree\n")
 
-    assert tool.read_file_text(path) == "one\ntwo\nthree"
+    assert asyncio.run(tool.read_file_text(path)) == "one\ntwo\nthree"
 
 
 # PNG files are documents read by OCR when enable_ocr is on.
@@ -1158,11 +1240,11 @@ def test_a_png_file_is_read_by_ocr_when_ocr_is_on(tmp_path):
     tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
     path = _write(tmp_path, "files/scan.png", _png_bytes("QUARTERLY REPORT"))
 
-    segments = tool.extract_segments(path)
+    segments = asyncio.run(tool.extract_segments(path))
 
     assert len(segments) == 1
-    assert "QUARTERLY REPORT" in segments[0]["text"]
-    assert segments[0]["metadata"] == {"filename": "scan.png", "page": 1, "type": "png"}
+    assert "QUARTERLY REPORT" in segments[0].page_content
+    assert segments[0].metadata == {"filename": "scan.png", "page": 1, "type": "png"}
 
 
 @pytest.mark.parametrize(
@@ -1177,7 +1259,7 @@ def test_a_png_file_is_refused_when_ocr_is_off(tmp_path, reader, exts):
     with pytest.raises(
         DocumentProcessingError, match=r"scan\.png.*image.*OCR.*enable_ocr"
     ):
-        getattr(tool, reader)(path)
+        asyncio.run(getattr(tool, reader)(path))
 
 
 @pytest.mark.parametrize(
@@ -1195,7 +1277,9 @@ def test_a_folder_walk_reads_a_png_file_only_with_ocr_on(tmp_path, monkeypatch, 
 
     def texts(enable_ocr):
         tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=enable_ocr)
-        return sorted(d.page_content for d in getattr(tool, reader)(str(folder)))
+        return sorted(
+            d.page_content for d in asyncio.run(getattr(tool, reader)(str(folder)))
+        )
 
     assert texts(False) == ["plain notes"]
     assert texts(True) == ["plain notes", "scanned words"]
@@ -1206,7 +1290,7 @@ def test_a_corrupt_png_file_raises_naming_it(tmp_path):
     path = _write(tmp_path, "files/scan.png", b"these bytes are no image")
 
     with pytest.raises(DocumentProcessingError, match=r"scan\.png") as caught:
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
     assert caught.value.__cause__ is not None
 
 
@@ -1224,7 +1308,7 @@ def test_a_missing_tesseract_binary_fails_the_png_file(tmp_path, monkeypatch):
     path = _write(tmp_path, "files/scan.png", _png_bytes())
 
     with pytest.raises(DocumentProcessingError, match=r"scan\.png") as caught:
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
     assert type(caught.value.__cause__) is pytesseract.TesseractNotFoundError
 
 
@@ -1236,7 +1320,7 @@ def test_a_blank_png_file_is_one_ocr_read_with_no_text_and_no_error(
     ocr_calls = _record_ocr(monkeypatch, "")
     path = _write(tmp_path, "files/blank.png", _png_bytes())
 
-    assert tool.read_file_text(path) == ""
+    assert asyncio.run(tool.read_file_text(path)) == ""
     assert len(ocr_calls) == 1
 
 
@@ -1248,7 +1332,7 @@ def test_a_real_diagram_png_is_read_by_ocr(tmp_path):
     """A rendered architecture diagram's labels come back through real OCR."""
     tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=True)
 
-    text = " ".join(tool.read_file_text(str(_DIAGRAM)).lower().split())
+    text = " ".join(asyncio.run(tool.read_file_text(str(_DIAGRAM))).lower().split())
 
     for label in [
         "core processing unit",
@@ -1327,13 +1411,13 @@ def test_a_real_diagram_in_another_raster_format_is_read_by_ocr(
     data = _image_bytes(_diagram_on_white(), pillow_format, quality=95)
     path = _write(tmp_path, f"files/diagram{ext}", data)
 
-    segments = tool.extract_segments(path)
+    segments = asyncio.run(tool.extract_segments(path))
 
     assert len(segments) == 1
-    text = " ".join(segments[0]["text"].lower().split())
+    text = " ".join(segments[0].page_content.lower().split())
     for label in _DIAGRAM_LABELS:
         assert label in text
-    assert segments[0]["metadata"] == {
+    assert segments[0].metadata == {
         "filename": f"diagram{ext}",
         "page": 1,
         "type": image_type,
@@ -1349,17 +1433,17 @@ def test_a_two_page_tiff_is_read_completely_one_segment_per_page(tmp_path):
     data = _image_bytes(diagram, "TIFF", save_all=True, append_images=[second])
     path = _write(tmp_path, "files/scan.tiff", data)
 
-    segments = tool.extract_segments(path)
+    segments = asyncio.run(tool.extract_segments(path))
 
-    assert [s["metadata"] for s in segments] == [
+    assert [s.metadata for s in segments] == [
         {"filename": "scan.tiff", "page": 1, "type": "tiff"},
         {"filename": "scan.tiff", "page": 2, "type": "tiff"},
     ]
-    first_text = " ".join(segments[0]["text"].lower().split())
+    first_text = " ".join(segments[0].page_content.lower().split())
     for label in _DIAGRAM_LABELS:
         assert label in first_text
     assert "second page findings" not in first_text
-    assert "SECOND PAGE FINDINGS" in segments[1]["text"]
+    assert "SECOND PAGE FINDINGS" in segments[1].page_content
 
 
 def test_every_frame_of_an_animated_gif_is_ocred(tmp_path, monkeypatch):
@@ -1369,9 +1453,9 @@ def test_every_frame_of_an_animated_gif_is_ocred(tmp_path, monkeypatch):
     data = _image_bytes(frames[0], "GIF", save_all=True, append_images=frames[1:])
     path = _write(tmp_path, "files/clip.gif", data)
 
-    segments = tool.extract_segments(path)
+    segments = asyncio.run(tool.extract_segments(path))
 
-    assert [(s["text"], s["metadata"]["page"]) for s in segments] == [
+    assert [(s.page_content, s.metadata["page"]) for s in segments] == [
         ("frame 0", 1),
         ("frame 1", 2),
         ("frame 2", 3),
@@ -1400,7 +1484,7 @@ def test_a_frame_that_cannot_be_ocred_raises_naming_the_file_and_frame(
     with pytest.raises(
         DocumentProcessingError, match=r"page 2 of .*scan\.tiff.*tesseract crashed"
     ) as caught:
-        tool.extract_segments(path)
+        asyncio.run(tool.extract_segments(path))
     assert type(caught.value.__cause__) is OSError
 
 
@@ -1414,13 +1498,10 @@ def test_each_raster_image_file_is_a_document_with_ocr_on(
     data = _image_bytes(_text_page("WORDS", (400, 300)), pillow_format)
     path = _write(tmp_path, f"files/scan{ext}", data)
 
-    segments = tool.extract_segments(path)
+    segments = asyncio.run(tool.extract_segments(path))
 
-    assert segments == [
-        {
-            "text": "frame 0",
-            "metadata": {"filename": f"scan{ext}", "page": 1, "type": image_type},
-        }
+    assert [(s.page_content, s.metadata) for s in segments] == [
+        ("frame 0", {"filename": f"scan{ext}", "page": 1, "type": image_type}),
     ]
 
 
@@ -1438,7 +1519,7 @@ def test_each_raster_image_file_is_refused_when_ocr_is_off(
     with pytest.raises(
         DocumentProcessingError, match=rf"scan\{ext}.*image.*OCR.*enable_ocr"
     ):
-        getattr(tool, reader)(path)
+        asyncio.run(getattr(tool, reader)(path))
 
 
 @pytest.mark.parametrize(
@@ -1456,7 +1537,7 @@ def test_a_folder_walk_passes_over_every_image_file_with_ocr_off(
 
     def texts(enable_ocr):
         tool = _mk_proc(tmp_path, exts=[".txt"], enable_ocr=enable_ocr)
-        return [d.page_content for d in getattr(tool, reader)(str(folder))]
+        return [d.page_content for d in asyncio.run(getattr(tool, reader)(str(folder)))]
 
     assert texts(False) == ["plain notes"]
     assert sorted(texts(True)) == ["frame 0"] * len(_IMAGE_FILE_FORMATS) + [
@@ -1469,5 +1550,5 @@ def test_a_corrupt_jpg_file_raises_naming_it(tmp_path):
     path = _write(tmp_path, "files/photo.jpg", b"these bytes are no image")
 
     with pytest.raises(DocumentProcessingError, match=r"photo\.jpg") as caught:
-        tool.read_file_text(path)
+        asyncio.run(tool.read_file_text(path))
     assert caught.value.__cause__ is not None

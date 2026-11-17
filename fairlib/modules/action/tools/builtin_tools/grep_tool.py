@@ -1,5 +1,4 @@
-# <NOT_REVIEWED>
-# action/tools/builtin_tools/grep_tool.py
+# fairlib/modules/action/tools/builtin_tools/grep_tool.py
 
 """
 The grep tool: search file contents by regular expression.
@@ -17,8 +16,8 @@ from typing import Annotated, List, Optional
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.limits import exception_text
+from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedFileTool,
     checked_relative_path,
@@ -39,7 +38,12 @@ class GrepInput(BaseModel):
     )
     glob: Optional[Annotated[str, AfterValidator(checked_relative_pattern)]] = Field(
         default=None,
-        description="Optional glob to restrict which files are searched, e.g. '*.py'.",
+        description=(
+            "Optional glob to restrict which files are searched, matched at any "
+            "depth below path, so '*.py' chooses every .py file, those directly "
+            "in path included. One pattern per call; leave it out to search "
+            "every file."
+        ),
     )
     ignore_case: bool = Field(
         default=False, description="Match case-insensitively when true."
@@ -67,17 +71,44 @@ class GrepMatch(BaseModel):
     line: str
 
 
+# How many of the files it searched a GrepResult names.
+_NAMED_FILES = 20
+
+
 class GrepResult(ToolOutput):
-    """Per-file match counts followed by the matching lines."""
+    """Per-file match counts followed by the matching lines.
+
+    files_searched names the first 20 of the files it searched, relative to
+    the root and in search order, searched_count counts them all, and glob is
+    the filter the call gave, so a search with no match can say what it
+    searched.
+    """
 
     pattern: str
+    glob: Optional[str] = None
+    files_searched: List[str]
+    searched_count: int
     file_summaries: List[GrepFileSummary]
     matches: List[GrepMatch]
     truncated: bool
 
     def render(self) -> str:
         if not self.matches:
-            return f"No matches for /{self.pattern}/."
+            count = self.searched_count
+            if not count and self.glob is not None:
+                return (
+                    f"No file matched the glob '{self.glob}', "
+                    f"so no file was searched for /{self.pattern}/."
+                )
+            if not count:
+                return f"No file was searched for /{self.pattern}/."
+            names = ", ".join(self.files_searched)
+            if count > len(self.files_searched):
+                names += f", and {count - len(self.files_searched)} more"
+            return (
+                f"No matches for /{self.pattern}/ in the {count} "
+                f"file(s) searched: {names}."
+            )
         summary = "\n".join(f"  {s.path}: {s.match_count}" for s in self.file_summaries)
         bodies = "\n".join(f"{m.path}:{m.line_number}: {m.line}" for m in self.matches)
         header = (
@@ -100,7 +131,9 @@ class GrepTool(RootedFileTool):
     input_schema = GrepInput
     output_schema = GrepResult
 
-    async def acall(self, tool_input: GrepInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: GrepInput, context: ToolCallContext
+    ) -> ToolOutput:
         flags = re.IGNORECASE if tool_input.ignore_case else 0
         try:
             regex = re.compile(tool_input.pattern, flags)
@@ -120,12 +153,14 @@ class GrepTool(RootedFileTool):
 
         matches: List[GrepMatch] = []
         counts: dict = {}
+        searched: List[str] = []
         truncated = False
         for file_path in files:
             if len(matches) >= tool_input.max_matches:
                 truncated = True
                 break
             rel = self._relative(file_path)
+            searched.append(rel)
             for number, line in self._search_file(file_path, regex):
                 if len(matches) >= tool_input.max_matches:
                     truncated = True
@@ -139,6 +174,9 @@ class GrepTool(RootedFileTool):
         ]
         return GrepResult(
             pattern=tool_input.pattern,
+            glob=tool_input.glob,
+            files_searched=searched[:_NAMED_FILES],
+            searched_count=len(searched),
             file_summaries=summaries,
             matches=matches,
             truncated=truncated,

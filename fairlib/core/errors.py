@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# fairlib/core/errors.py
 """Typed exceptions for the framework.
 
 Every failure that crosses a fairlib boundary is a FairlibError subclass so
@@ -17,6 +17,7 @@ Hierarchy:
             ToolInputValidationError
             NetworkEgressDeniedError
             ResourceExhaustedError
+        InputRequired
         EgressPolicyDeniedError
         ResourceBoundExceededError
         SandboxWorkerError
@@ -24,6 +25,7 @@ Hierarchy:
         MaxStepsExceeded
         LoopGuardStoppedError
         InvalidAgentInputError
+            PauseRefused
         ValidatorRejectedError
         ValidatorError
         ActionVerificationError
@@ -43,7 +45,16 @@ Hierarchy:
 
 import math
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Iterable, List, Mapping, Optional, Union
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Union,
+)
 
 from pydantic import ValidationError
 
@@ -51,10 +62,10 @@ from fairlib.core.limits import (
     _EXCEPTION_TEXT_CHARS,
     bounded,
     exact_isinstance,
-    exact_str,
     exception_text,
     exception_type_name,
     limit,
+    object_text,
     type_name,
 )
 from fairlib.core.text_hygiene import collapse_untrusted_text
@@ -62,7 +73,8 @@ from fairlib.core.text_hygiene import collapse_untrusted_text
 if TYPE_CHECKING:
     from fairlib.core.budget import BudgetScope
     from fairlib.core.message import Usage
-    from fairlib.core.sandbox import Bound, IsolationLevel
+    from fairlib.core.sandbox import Bound, IsolationLevel, JsonValue
+    from fairlib.core.session_records import InputRequest
 
 __all__ = [
     "FairlibError",
@@ -73,6 +85,7 @@ __all__ = [
     "MCPError",
     "ToolInvocationError",
     "ToolInputValidationError",
+    "InputRequired",
     "EgressPolicyDeniedError",
     "NetworkEgressDeniedError",
     "ResourceBoundExceededError",
@@ -83,16 +96,21 @@ __all__ = [
     "LeaseLostError",
     "DuplicateJobError",
     "WorkQueueBusyError",
+    "PositionConflict",
+    "JobConflict",
     "CapabilityDeniedError",
     "GrantKind",
     "CapabilityAttenuationError",
+    "AuthorizationDeniedError",
     "MaxStepsExceeded",
     "LoopGuardStoppedError",
     "InvalidAgentInputError",
+    "PauseRefused",
     "ValidatorRejectedError",
     "ValidatorError",
     "ActionVerificationError",
     "LifecycleHookError",
+    "ContextProviderError",
     "EventBusError",
     "ConfigurationError",
     "PromptConfigurationUnsupportedError",
@@ -126,7 +144,9 @@ class PlannerParseError(FairlibError):
     """Raised when the planner cannot extract usable content from the model response.
 
     Planners raise this instead of returning a generic FinalAnswer so the
-    agent can run its corrective-reprompt retry.
+    agent can run its corrective-reprompt retry. The message is the
+    correction the model reads on that retry, so a planner writes it in its
+    own format's terms: what was wrong and what the reply must be instead.
 
     Attributes:
         raw_output: The unparsed LLM response, preserved so callers can
@@ -138,10 +158,6 @@ class PlannerParseError(FairlibError):
             typed signal that the text was cut off by the output budget,
             which the agent's retry treats as a truncation rather than a
             format failure. None when the raiser did not pass one.
-        missing_labels: The wire-format labels a near-miss response was
-            found to omit, in contract order, so a caller can tell which
-            line was missing without reading the message. Empty when the
-            raiser made no line-level diagnosis.
     """
 
     def __init__(
@@ -150,7 +166,6 @@ class PlannerParseError(FairlibError):
         *,
         raw_output: Optional[str] = None,
         usage: Optional["Usage"] = None,
-        missing_labels: tuple[str, ...] = (),
     ) -> None:
         super().__init__(message)
         self.raw_output = (
@@ -159,7 +174,6 @@ class PlannerParseError(FairlibError):
             else None
         )
         self.usage = usage
-        self.missing_labels = tuple(missing_labels)
 
 
 class NoJsonValueError(PlannerParseError):
@@ -197,9 +211,9 @@ class AdapterError(FairlibError):
 class DegradedResponse(AdapterError):
     """Typed degradation signal raised when a provider call fails in a classifiable way.
 
-    Subclasses AdapterError so existing handlers keep catching it. Build one
-    with classify(exc) for a raw provider exception or for_kind(kind, message)
-    when the adapter already knows what went wrong.
+    Subclasses AdapterError so existing handlers keep catching it. Build a new
+    one for each failure, with classify(exc) for a raw provider exception or
+    for_kind(kind, message) when the adapter already knows what went wrong.
 
     retryable and should_compress are independent axes: retryable means
     resending the unchanged request may succeed, should_compress means the
@@ -212,10 +226,13 @@ class DegradedResponse(AdapterError):
         should_compress: True for context-length overflow and local resource exhaustion.
         retry_after: Provider-suggested back-off in seconds, when supplied.
         status_code: The HTTP status behind the failure, when available.
-        usage: The Usage record of a reply the provider billed and the
-            adapter refused (a strict-mode refusal, a reply with no text),
-            so the call's cost budget charges it; None when no reply was
-            billed or the raiser did not pass one.
+        usage: What the call's cost budget charges for this failure: the Usage
+            record of a reply the provider billed and the adapter refused (a
+            strict-mode refusal, a reply with no text), or when the raiser passed
+            none the call's last UsageDelta, which ChatModel fills in. When neither
+            exists, a Usage with no token count on a stream a budget charged its
+            reservation after a chunk reached its caller, and otherwise None, which
+            under a budget means the call was released uncharged.
     """
 
     class Kind(Enum):
@@ -302,6 +319,24 @@ class DegradedResponse(AdapterError):
             raw_output=raw_output,
             provider=provider,
             usage=usage,
+        )
+
+    def retyped(self, kind: "DegradedResponse.Kind") -> "DegradedResponse":
+        """This failure under the kind a provider's own wording states.
+
+        A provider may send a bad key or an overlong prompt as a plain 400, whose status
+        says less than its text; the provider's adapter knows that wording. The message
+        is the classified one, followed by the kind the wording states. It keeps the
+        provider, raw output, retry_after and status, and takes retryable and
+        should_compress from the new kind.
+        """
+        return DegradedResponse.for_kind(
+            kind,
+            f"{self} (read as {kind.value})",
+            provider=self.provider,
+            raw_output=self.raw_output,
+            retry_after=self.retry_after,
+            status_code=self.status_code,
         )
 
     @classmethod
@@ -452,6 +487,14 @@ class MCPError(FairlibError):
 class ToolInvocationError(FairlibError):
     """Raised when a tool's acall fails or the executor cannot dispatch to it.
 
+    A call can fail in two ways. It is refused when a check decided it may
+    not run as asked: its input did not validate, no tool has its name, the
+    capability bag, the egress policy, the external call budget, the
+    input screen on tool input or an authorizer refused it, or the
+    isolation it needs cannot be given here. Every other failure is a call
+    that ran and failed. The kind says which (refused), and the observation
+    the model reads is framed to match (failure_text).
+
     Attributes:
         tool_name: The tool that raised.
         raw_output: The original exception text or partial output.
@@ -461,7 +504,18 @@ class ToolInvocationError(FairlibError):
     """
 
     class Kind(Enum):
-        """What kind of tool failure occurred."""
+        """What kind of tool failure occurred.
+
+        VALIDATION, CAPABILITY_DENIED, EGRESS_DENIED, TOOL_NOT_FOUND and
+        REFUSED are refusals; REFUSED names a refusal no narrower kind
+        names: an authorizer's Deny, the external call budget, the security
+        screen on tool input, or a dispatch whose isolation cannot be given.
+        SANDBOX_FAILED is a call that ran and failed because the separate
+        process it ran in failed for a reason that is not a resource bound;
+        its SandboxWorkerError cause names which part. PAUSED is neither: the
+        call waits for a person's input, and its ToolCallResult holds the
+        pause.
+        """
 
         TIMEOUT = "timeout"
         CONNECTION = "connection"
@@ -471,6 +525,9 @@ class ToolInvocationError(FairlibError):
         RATE_LIMIT = "rate_limit"
         RESOURCE_EXHAUSTED = "resource_exhausted"
         TOOL_NOT_FOUND = "tool_not_found"
+        REFUSED = "refused"
+        SANDBOX_FAILED = "sandbox_failed"
+        PAUSED = "paused"
         UNKNOWN = "unknown"
 
     _RETRYABLE_KINDS = frozenset({Kind.TIMEOUT, Kind.CONNECTION, Kind.RATE_LIMIT})
@@ -493,6 +550,11 @@ class ToolInvocationError(FairlibError):
             retryable = self.kind in self._RETRYABLE_KINDS
         self.retryable = retryable
         self.retry_after = retry_after
+
+    @property
+    def refused(self) -> bool:
+        """Whether a check refused the call, rather than the call running and failing."""
+        return self.kind in _REFUSAL_KINDS
 
     @classmethod
     def classify(cls, exc: Exception, *, tool_name: str) -> "ToolInvocationError":
@@ -535,15 +597,27 @@ class ToolInvocationError(FairlibError):
                 stderr=exc.stderr,
             )
 
+        if exact_isinstance(exc, SandboxUnavailableError):
+            # The dispatch was refused before any child ran. The error's own
+            # text tells the developer what to bind or declare; the model
+            # reads only what cannot be done, and the error stays the cause.
+            return cls(
+                f"Tool '{tool_name}' must run in a separate process at the "
+                f"{exc.required.value} level, and none can be started for it here.",
+                tool_name=tool_name,
+                kind=cls.Kind.REFUSED,
+                retryable=False,
+            )
+
         if exact_isinstance(exc, SandboxWorkerError):
             # A bounded child that died or could not start may run when the
             # call is sent again; every other worker failure would fail alike.
             text = exception_text(exc)
             return cls(
-                f"Tool '{tool_name}' raised: {text}",
+                f"Running tool '{tool_name}' in a separate process failed: {text}",
                 tool_name=tool_name,
                 raw_output=text,
-                kind=cls.Kind.UNKNOWN,
+                kind=cls.Kind.SANDBOX_FAILED,
                 retryable=exc.kind in _RETRYABLE_SANDBOX_KINDS,
             )
 
@@ -619,11 +693,11 @@ class ToolInvocationError(FairlibError):
         return cls.classify(exc, tool_name=tool_name)
 
     def with_tool_name(self, tool_name: str) -> "ToolInvocationError":
-        """Return a copy labeled for a different dispatch boundary tool name."""
+        """Return a copy labeled for a different dispatch boundary tool name, its message kept."""
         if self.tool_name == tool_name:
             return self
         return ToolInvocationError(
-            f"Tool '{tool_name}' raised: {self}",
+            str(self),
             tool_name=tool_name,
             raw_output=self.raw_output,
             kind=self.kind,
@@ -631,24 +705,30 @@ class ToolInvocationError(FairlibError):
             retry_after=self.retry_after,
         )
 
-    def render_observation(self) -> str:
+    def failure_text(self) -> str:
         """Render this failure as the observation string the model sees.
 
         Single owner of the tool-failure observation format: the executor's
         per-call paths, the batch default, and the agent loop all call this,
-        so the text stored in memory and carried on ToolCallPostEvent is
-        identical no matter which boundary caught the failure. The line
-        names the tool and the failure, then says the call did not work and
-        there is no result from it, so a model reading it neither reports a
-        result nor treats the call as done. That sentence follows the failure
-        message after a space when the message ends with '.', '!' or '?'
-        (trailing whitespace aside). A one-line message that does not gets a
-        period first, so the sentence starts a sentence of its own. A message
-        of several lines whose last line does not, such as one that ends with
-        a shown line of a file, gets no period, and the sentence starts on a
-        line of its own, so nothing is added to the text the message shows.
-        Subclasses extend the text with their own guidance after that line
-        (see ToolInputValidationError).
+        so the text stored in the session log and carried on ToolCallPostEvent
+        is identical no matter which boundary caught the failure. A refusal
+        (refused) reads "The call to tool 'x' was refused: " and its reason,
+        then that it has no result and the same call will be refused again, so
+        a model reading it changes the call or its plan instead of resending
+        it. A failure names the tool and the failure, then says the call did
+        not work and there is no result from it, so a model reading it neither
+        reports a result nor treats the call as done. The closing sentence
+        follows the message after a space when the message ends with '.', '!'
+        or '?' (trailing whitespace aside). A one-line message that does not
+        gets a period first, so the sentence starts a sentence of its own. A
+        message of several lines whose last line does not, such as one that
+        ends with a shown line of a file, gets no period, and the sentence
+        starts on a line of its own, so nothing is added to the text the
+        message shows. A refusal with no message reads "was refused." A
+        paused call (PAUSED) reads "The call to tool 'x' is waiting for a
+        person's input: " and the message, then that it has no result until
+        the person answers. Subclasses extend the text with their own guidance
+        after that line (see ToolInputValidationError).
 
         The detail can quote text from whatever the tool talked to (an MCP
         server's error message, an HTTP error body), so when
@@ -663,11 +743,45 @@ class ToolInvocationError(FairlibError):
                 gap = "\n"
             else:
                 detail += "."
+        if self.kind is self.Kind.PAUSED:
+            head = (
+                f"The call to tool '{self.tool_name}' is waiting for a person's "
+                f"input: {detail}{gap}"
+                if detail
+                else f"The call to tool '{self.tool_name}' is waiting for a "
+                "person's input. "
+            )
+            return collapse_untrusted_text(
+                f"{head}It has no result until the person answers.", None
+            )
+        if not self.refused:
+            return collapse_untrusted_text(
+                f"Error in tool '{self.tool_name}': {detail}{gap}The call did not "
+                "work, and there is no result from it.",
+                None,
+            )
+        head = (
+            f"The call to tool '{self.tool_name}' was refused: {detail}{gap}"
+            if detail
+            else f"The call to tool '{self.tool_name}' was refused. "
+        )
         return collapse_untrusted_text(
-            f"Error in tool '{self.tool_name}': {detail}{gap}The call did not "
-            "work, and there is no result from it.",
+            f"{head}It has no result, and the same call will be refused again.",
             None,
         )
+
+
+# The kinds a check gives a call it refused; every other kind is a call that
+# ran and failed.
+_REFUSAL_KINDS = frozenset(
+    {
+        ToolInvocationError.Kind.VALIDATION,
+        ToolInvocationError.Kind.CAPABILITY_DENIED,
+        ToolInvocationError.Kind.EGRESS_DENIED,
+        ToolInvocationError.Kind.TOOL_NOT_FOUND,
+        ToolInvocationError.Kind.REFUSED,
+    }
+)
 
 
 # The model failure kinds a tool kind names; ToolInvocationError.classify
@@ -680,6 +794,29 @@ _TOOL_KIND_OF_MODEL_KIND: Mapping[DegradedResponse.Kind, ToolInvocationError.Kin
         ToolInvocationError.Kind.RESOURCE_EXHAUSTED
     ),
 }
+
+
+class InputRequired(FairlibError):
+    """Raised by a tool's acall to ask a person for input before the call can finish.
+
+    The executor settles the call as paused, a ToolCallResult whose pause
+    holds the requests, and calls the tool again once every request is
+    answered, with the answers in context.responses and state in
+    context.state. It holds what the tool gave, unchecked: the executor
+    checks it, so a raise with no request, a request id the run already
+    knows, or a state that is not JSON settles as a typed failed call.
+
+    Attributes:
+        requests: One InputRequest per question the tool asks.
+        state: JSON the tool wants back on the re-call, or None.
+    """
+
+    def __init__(
+        self, requests: Sequence["InputRequest"], state: "JsonValue" = None
+    ) -> None:
+        super().__init__("A tool asked for a person's input.")
+        self.requests = requests
+        self.state = state
 
 
 class EgressPolicyDeniedError(FairlibError):
@@ -707,7 +844,9 @@ class ResourceBoundExceededError(FairlibError):
             wall-clock bounds, bytes for the memory, output and file size
             bounds.
         stdout: What the run wrote to its standard output before the bound
-            stopped it, or None when it was not captured.
+            stopped it, or None when it was not captured. A named run, a
+            code tool's or a tool's run in fairlib's child, has one output
+            stream: its stdout is empty and what it printed is in stderr.
         stderr: The same for its standard error.
 
     The partial output is never part of the message. Each stream is cut
@@ -755,11 +894,7 @@ def _partial_output(value: object, cap: Optional[int]) -> Optional[str]:
     """A stream's partial output as an exact str cut to cap, None when not captured."""
     if value is None:
         return None
-    try:
-        text = exact_str(value)
-    except Exception:  # a hostile __str__ must not break the error being built
-        text = f"<unrenderable {type_name(value)}>"
-    return bounded(text, cap)
+    return bounded(object_text(value), cap)
 
 
 def _checked_bound(bound: object) -> "Bound":
@@ -855,8 +990,9 @@ class BudgetExceededError(FairlibError):
 
     Attributes:
         scope: Which ceiling failed (BudgetScope member).
-        limit: The configured ceiling.
-        observed: Spend or call count already recorded.
+        limit: The configured ceiling: USD (a float) for SESSION and DAY, a
+            call count (an int) for EXTERNAL_TOOL.
+        observed: Spend or call count already recorded, in the same unit.
         estimate: Estimated additional cost of the refused call, or
             None when the refusal is a hard count (EXTERNAL tools).
     """
@@ -866,8 +1002,8 @@ class BudgetExceededError(FairlibError):
         message: str,
         *,
         scope: "BudgetScope",
-        limit: float,
-        observed: float,
+        limit: Union[int, float],
+        observed: Union[int, float],
         estimate: Optional[float] = None,
     ) -> None:
         super().__init__(message)
@@ -893,7 +1029,7 @@ class LeaseLostError(FairlibError):
 
 
 class DuplicateJobError(FairlibError):
-    """Raised when enqueue reuses a job_id that already exists in the queue."""
+    """Raised when a job store's add, or WorkQueue.enqueue, names a job_id the store holds."""
 
     def __init__(self, message: str, *, job_id: str) -> None:
         super().__init__(message)
@@ -901,7 +1037,48 @@ class DuplicateJobError(FairlibError):
 
 
 class WorkQueueBusyError(FairlibError):
-    """Raised when the work-queue flock cannot be acquired within the wait bound."""
+    """Raised when FileJobStore cannot take its flock within the wait bound."""
+
+
+class JobConflict(FairlibError):
+    """Raised by a job store's swap when it holds no record of the job at the revision named.
+
+    Nothing was written. Another writer swapped first, or the store holds no
+    such job; the caller reads the record again and decides.
+
+    Attributes:
+        job_id: The job the swap named.
+        revision: The revision the swap expected the held record to be at.
+    """
+
+    def __init__(self, job_id: str, revision: int) -> None:
+        super().__init__(
+            f"Job {job_id!r} is not held at revision {revision}; nothing was written."
+        )
+        self.job_id = job_id
+        self.revision = revision
+
+
+class PositionConflict(FairlibError):
+    """Raised by a session store's append when the session is not at the position expected.
+
+    Nothing was written. A second writer appended first, or the caller's view
+    of the session is stale; the caller reads the session again and decides.
+
+    Attributes:
+        session_id: The session the append named.
+        expected: The next position the caller expected.
+        actual: The session's next position, as the store holds it.
+    """
+
+    def __init__(self, session_id: str, expected: int, actual: int) -> None:
+        super().__init__(
+            f"Session {session_id!r} is at position {actual}, not {expected}; "
+            "nothing was written."
+        )
+        self.session_id = session_id
+        self.expected = expected
+        self.actual = actual
 
 
 class CapabilityDeniedError(FairlibError):
@@ -936,13 +1113,13 @@ class CapabilityDeniedError(FairlibError):
         # never part of the message.
         self._published_bus_ids: frozenset[int] = frozenset()
 
-    def _record_published(self, buses: Iterable[object]) -> None:
+    def record_published(self, buses: Iterable[object]) -> None:
         """Record buses this denial was published on."""
         self._published_bus_ids = self.__dict__.get(
             "_published_bus_ids", frozenset()
         ) | frozenset(id(bus) for bus in buses)
 
-    def _published_on(self, bus: object) -> bool:
+    def published_on(self, bus: object) -> bool:
         """Whether this denial was already published on bus.
 
         A subclass that never ran this class's __init__ has published
@@ -1010,7 +1187,9 @@ class ResourceExhaustedError(ToolInvocationError):
         stdout: What the run wrote to its standard output before the bound
             stopped it, carried from the ResourceBoundExceededError the
             boundary classified (already bounded there), or None when it
-            was not captured. Never part of the message.
+            was not captured. Never part of the message. For a tool run in
+            fairlib's child it is empty and what the run printed is in
+            stderr.
         stderr: The same for its standard error.
 
     Args:
@@ -1056,14 +1235,14 @@ class ResourceExhaustedError(ToolInvocationError):
             stderr=self.stderr,
         )
 
-    def render_observation(self) -> str:
+    def failure_text(self) -> str:
         """The base failure text, the partial output, and the bound that stopped the run.
 
         The model reads what the run wrote before it stopped, which bound it
         was, and that resending the same call reaches it again, so its next
         step can be a different one.
         """
-        text = super().render_observation()
+        text = super().failure_text()
         for name, output in (("stdout", self.stdout), ("stderr", self.stderr)):
             if output:
                 shown = collapse_untrusted_text(output, None)
@@ -1132,7 +1311,7 @@ class ToolInputValidationError(ToolInvocationError):
             retry_after=self.retry_after,
         )
 
-    def render_observation(self) -> str:
+    def failure_text(self) -> str:
         """The base failure text plus the tool's expected input shape.
 
         A validation rejection means the model's tool_input did not fit the
@@ -1143,7 +1322,7 @@ class ToolInputValidationError(ToolInvocationError):
         The hint keeps its newlines (it is a field listing). Its length is
         bounded by limits.observation.max_schema_hint_chars when set.
         """
-        text = super().render_observation()
+        text = super().failure_text()
         if self.schema_hint:
             hint = bounded(
                 self.schema_hint,
@@ -1163,7 +1342,17 @@ class ToolInputValidationError(ToolInvocationError):
 
 
 class InvalidAgentInputError(FairlibError):
-    """Raised when an agent entry point receives malformed input, such as a Message whose role is not user."""
+    """Raised when an agent entry point or a session log receives malformed input, such as a Message whose role is not user."""
+
+
+class PauseRefused(InvalidAgentInputError):
+    """Raised when answers to a paused run are refused, with nothing written.
+
+    An answer to no request, one that conflicts with an answer given, two
+    rewrites of one call that differ, a rewrite that does not validate against
+    its tool's schema, or answers to a log with nothing unfinished. The caller
+    reads session_log.pending and answers again.
+    """
 
 
 class MaxStepsExceeded(FairlibError):
@@ -1191,10 +1380,11 @@ class MaxStepsExceeded(FairlibError):
 class LoopGuardStoppedError(FairlibError):
     """Raised when SimpleAgent's loop guard trips and agent.loop_guard.stop_on_trip is on.
 
-    The guard trips on a dispatched call whose tool, input and result equal
-    an earlier call of the run, once that call has been made threshold
-    times. Its LoopGuardTrippedEvent fires first; the run then stops at that
-    first trip with this error, after the turn that made the repeated call
+    The guard trips on a call the model asked for whose tool, input and
+    result equal an earlier call of the run, once that call has been made
+    threshold times, a refused call counting the same as one that ran. Its
+    LoopGuardTrippedEvent fires first; the run then stops at that first trip
+    with this error, after the turn that made the repeated call
     is committed with no note. It is not a MaxStepsExceeded: the run ended
     early by policy, not at its step ceiling.
 
@@ -1280,7 +1470,11 @@ class ActionVerificationError(FairlibError):
 
 
 class LifecycleHookError(FairlibError):
-    """Raised when the consumer-supplied lifecycle hook itself raises; the cause is on __cause__ and the run aborts.
+    """Raised when a lifecycle hook raises anything but a FairlibError, or answers what its point does not allow; a raise is on __cause__.
+
+    It ends the run; a FairlibError the hook raises ends it too, as raised. A
+    post-tool hook's fault ends it before the step commits, so the session log
+    holds no record of the step's calls, which took effect.
 
     Attributes:
         step: Agent loop step when the hook raised.
@@ -1293,8 +1487,25 @@ class LifecycleHookError(FairlibError):
         self.hook_point = hook_point
 
 
+class ContextProviderError(FairlibError):
+    """Raised when a context provider raises anything but a FairlibError; the cause is on __cause__ and the run aborts.
+
+    Attributes:
+        provider_id: The id of the provider that raised.
+    """
+
+    def __init__(self, message: str, *, provider_id: str) -> None:
+        super().__init__(message)
+        self.provider_id = provider_id
+
+
 class EventBusError(FairlibError):
-    """Raised when subscribe receives a non-event type or emit receives a non-event value."""
+    """Raised on misuse of the event types or the bus.
+
+    Subscribe raises it for a non-event type or FairlibEvent itself, emit for a
+    non-event value, and a class subclassing an event other than FairlibEvent
+    raises it where it is defined.
+    """
 
 
 class ConfigurationError(FairlibError):
@@ -1316,13 +1527,10 @@ class PromptConfigurationUnsupportedError(ConfigurationError):
 
 
 class DayLedgerBusyError(FairlibError):
-    """The day-ledger lock was not taken; the message says why.
+    """A cost ledger is temporarily unavailable and nothing took effect.
 
-    Another process held it for the whole wait (30 s), or held it at the
-    one try a step makes when a wait on the same ledger ran out while the
-    step was queued, or the step's caller was cancelled while it waited.
-    A reserve refuses with it; a settle or release keeps its spend in
-    process and writes it with the next ledger transaction.
+    The message says why. CostBudget refuses a reserve with it, and on a settle
+    or release keeps the spend and writes it with its next ledger call.
     """
 
 
@@ -1351,12 +1559,35 @@ class CapabilityAttenuationError(ConfigurationError):
         self.requested = requested
 
 
+class AuthorizationDeniedError(FairlibError):
+    """Raised when an authorizer denies a tool call with Deny(reason, ends_run=True).
+
+    The executor marks it as a security refusal and settles the call with it
+    as its error's __cause__ (ToolCallResult.security_refusal), so the run
+    ends with it, the model never reads it, and a worker's refusal ends the
+    run that delegated to the worker.
+
+    Attributes:
+        reason: The Deny's reason.
+        authorizer: The name of the authorizer that denied.
+        tool_name: The tool the denied call named.
+    """
+
+    def __init__(self, reason: str, *, authorizer: str, tool_name: str) -> None:
+        super().__init__(
+            f"Authorizer '{authorizer}' denied a call of tool '{tool_name}' "
+            f"and ended the run: {reason}"
+        )
+        self.reason = reason
+        self.authorizer = authorizer
+        self.tool_name = tool_name
+
+
 class SandboxUnavailableError(ConfigurationError):
     """Raised when a bounded run is asked for a guarantee that cannot be given here.
 
-    The security manager does not implement bounded runs, the platform
-    cannot enforce them, the required isolation level is not one this
-    manager reaches, an isolated child could not confine itself before its
+    The platform cannot enforce bounded runs, the required isolation level is
+    not one the manager's workspace reaches, an isolated child could not confine itself before its
     entry point was imported, a child at any level could not mark its
     inherited descriptors close-on-exec before its entry point was imported,
     a task bound has no user systemd session to hold it, or a run's result

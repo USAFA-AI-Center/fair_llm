@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/action/test_executor_post_output.py
 """The post event and the batch result carry the tool's typed output.
 
 A subscriber reads a tool's result from ToolCallPostEvent.output, the
@@ -7,7 +7,7 @@ observation text.
 """
 
 import asyncio
-from typing import List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 
 import pytest
 from pydantic import BaseModel
@@ -15,15 +15,20 @@ from pydantic import BaseModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
-from fairlib.core.interfaces.executor import ToolCallResult
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import Action, MediaBlock
+from fairlib.core.tool_executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
+from fairlib.core.tool_observations import attached_media_note
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
+    MediaResult,
     SideEffect,
+    ToolCallContext,
+    ToolCallResult,
     ToolOutput,
 )
-from fairlib.core.message import Action
-from fairlib.modules.action.executor import OBSERVATION_TRUNCATION_MARKER, ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
+from tests.dispatching import dispatch_batch, dispatch_one
+from tests.media_tool import PNG, Snapshot
 
 
 class _CountInput(BaseModel):
@@ -51,7 +56,9 @@ class _CountTool(AbstractTool):
     def __init__(self) -> None:
         self.returned: List[_CountResult] = []
 
-    async def acall(self, tool_input: _CountInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _CountInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.n < 0:
             raise ToolInvocationError("n must not be negative", tool_name=self.name)
         output = _CountResult(
@@ -80,7 +87,7 @@ def test_a_batch_post_event_carries_the_typed_output():
     executor, tool, posts = _wired()
 
     results = asyncio.run(
-        executor.aexecute_batch([Action(tool_name="count", tool_input={"n": 3})])
+        dispatch_batch(executor, [Action(tool_name="count", tool_input={"n": 3})])
     )
 
     assert len(posts) == 1
@@ -105,7 +112,7 @@ def test_a_subscriber_cannot_mutate_the_output_the_result_carries():
 
     bus.subscribe(ToolCallPostEvent, _tamper)
     results = asyncio.run(
-        executor.aexecute_batch([Action(tool_name="count", tool_input={"n": 2})])
+        dispatch_batch(executor, [Action(tool_name="count", tool_input={"n": 2})])
     )
 
     kept = results[0].output
@@ -117,11 +124,12 @@ def test_a_failed_call_carries_no_output():
     executor, _, posts = _wired()
 
     results = asyncio.run(
-        executor.aexecute_batch(
+        dispatch_batch(
+            executor,
             [
                 Action(tool_name="count", tool_input={"n": -1}),
                 Action(tool_name="missing", tool_input={"n": 1}),
-            ]
+            ],
         )
     )
 
@@ -134,7 +142,7 @@ def test_a_failed_call_carries_no_output():
 def test_the_single_call_path_carries_the_typed_output():
     executor, _, posts = _wired()
 
-    observation = asyncio.run(executor.aexecute("count", {"n": 4}))
+    observation = asyncio.run(dispatch_one(executor, "count", {"n": 4}))
 
     assert observation == "counted 4: 0,1,2,3"
     assert len(posts) == 1
@@ -143,10 +151,10 @@ def test_the_single_call_path_carries_the_typed_output():
 
 
 def test_the_output_is_whole_when_the_observation_is_cut():
-    executor, _, posts = _wired(max_observation_chars=40)
+    executor, _, posts = _wired(max_observation_chars=100)
 
     asyncio.run(
-        executor.aexecute_batch([Action(tool_name="count", tool_input={"n": 50})])
+        dispatch_batch(executor, [Action(tool_name="count", tool_input={"n": 50})])
     )
 
     assert posts[0].observation.endswith(OBSERVATION_TRUNCATION_MARKER)
@@ -154,8 +162,8 @@ def test_the_output_is_whole_when_the_observation_is_cut():
     assert posts[0].output.items == list(range(50))
 
 
-def _result(**overrides) -> ToolCallResult:
-    fields = dict(
+def _result(**overrides: Any) -> ToolCallResult:
+    fields: Dict[str, Any] = dict(
         tool_name="count",
         observation="counted 0: ",
         succeeded=True,
@@ -199,3 +207,63 @@ def test_a_failed_result_carries_no_output():
     )
 
     assert result.output is None
+
+
+class _Answering(MediaResult):
+    """A result whose media() answers what the test sets, not its blocks."""
+
+    answer: ClassVar[object] = ()
+
+    def media(self) -> Any:
+        return _Answering.answer
+
+
+class _Odd(Snapshot):
+    name = "odd"
+
+    async def acall(self, tool_input, context) -> ToolOutput:
+        return _Answering(result="a chart")
+
+
+def _snapped(tool: AbstractTool, media_type: str = "") -> ToolCallResult:
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    (result,) = asyncio.run(
+        dispatch_batch(
+            ToolExecutor(registry), [Action(tool.name, {"input": media_type})]
+        )
+    )
+    return result
+
+
+def test_a_results_media_rides_beside_its_text_with_a_note_naming_each_block():
+    result = _snapped(Snapshot())
+    assert result.succeeded and result.media == (MediaBlock("image/png", PNG),)
+    assert result.observation == "a chart" + attached_media_note(result.media)
+    assert "image/png" in result.observation and str(len(PNG)) in result.observation
+
+
+@pytest.mark.parametrize(
+    "answer, fragment",
+    [([MediaBlock("image/png", PNG)], "list"), (("text",), "str")],
+)
+def test_a_media_answer_that_is_not_a_tuple_of_media_blocks_fails_the_call_typed(
+    monkeypatch, answer, fragment
+):
+    monkeypatch.setattr(_Answering, "answer", answer)
+    result = _snapped(_Odd())
+    assert not result.succeeded and result.media == ()
+    assert isinstance(result.error, ToolInvocationError)
+    assert fragment in result.observation
+
+
+def test_media_of_a_type_the_tool_does_not_declare_fails_the_call_typed():
+    result = _snapped(Snapshot(), "image/jpeg")
+    assert not result.succeeded and result.media == ()
+    assert "image/jpeg" in result.observation and "output_media" in result.observation
+
+
+def test_a_text_result_carries_no_media_and_no_note():
+    executor, _, _ = _wired()
+    (result,) = asyncio.run(dispatch_batch(executor, [Action("count", {"n": 2})]))
+    assert result.media == () and result.observation == "counted 2: 0,1"

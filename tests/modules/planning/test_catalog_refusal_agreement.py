@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/planning/test_catalog_refusal_agreement.py
 """The input a catalog entry shows is the input every refusal shows, in every configuration.
 
 For each configuration (key-value, JSON at one action per turn, JSON at
@@ -21,16 +21,24 @@ from typing import Any, List, Tuple
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError, ToolInputValidationError
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
-from fairlib.core.message import FINAL_ANSWER_TOOL, FinalAnswer, ToolCallBatch
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import (
+    FINAL_ANSWER_TOOL,
+    FinalAnswer,
+    Message,
+    Thought,
+    ToolCallBatch,
+)
 from fairlib.core.prompts import render_schema_example, render_schema_hint
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import FinalAnswerInput
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.react_planner import ReActPlanner
-from tests.modules.planning.scripted_model import ReplyModel, SchemaReplyModel
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
+from tests.dispatching import dispatch_one
+from tests.modules.planning.scripted_model import reply_adapter, schema_reply_model
 from tests.modules.planning.test_final_answer_advertised import _shipped_tool_names
 
 
@@ -59,7 +67,7 @@ def _tool(tool_name: str, summary: str, schema: type) -> AbstractTool:
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: Any) -> TextResult:
+        async def acall(self, tool_input: Any, context: ToolCallContext) -> TextResult:
             return TextResult(result=tool_name)
 
     return _Tool()
@@ -100,7 +108,12 @@ def _registry() -> ToolRegistry:
 
 
 def _planner(config: str, path: str, reply: str = "{}") -> ReActPlanner:
-    model = SchemaReplyModel(reply) if path == "constrained" else ReplyModel(reply)
+    # Neither model reports a usage, so a test compares a whole planned step.
+    model = (
+        schema_reply_model(reply)
+        if path == "constrained"
+        else ChatModel(reply_adapter(reply))
+    )
     planner = ReActPlanner(
         llm=model, tool_registry=_registry(), stream=False, **_SETTINGS[config]
     )
@@ -116,7 +129,7 @@ def _format(config: str, path: str) -> ReplyFormat:
 
 
 def _system_prompt(planner: ReActPlanner) -> str:
-    return planner._prepare_and_build_messages([], "go")[0].content
+    return planner._prepare_and_build_messages([], Message.user("go"))[0].text
 
 
 def _entry(prompt: str, name: str) -> str:
@@ -169,7 +182,11 @@ def _null_input_reply(config: str, path: str, name: str) -> str:
 
 
 def _plan(planner: ReActPlanner) -> Any:
-    return asyncio.run(planner.aplan([], "go"))
+    return asyncio.run(
+        planner.aplan(
+            [Message.user("go")], Message.user("go"), step=0, generation_options={}
+        )
+    )
 
 
 def _executor_hint(name: str) -> str:
@@ -178,7 +195,7 @@ def _executor_hint(name: str) -> str:
         return render_schema_hint(FinalAnswerInput)
     bad = {"undeclared": 1} if _SCHEMAS[name] is _ClosedInput else {}
     with pytest.raises(ToolInputValidationError) as caught:
-        asyncio.run(ToolExecutor(_registry()).aexecute(name, bad))
+        asyncio.run(dispatch_one(ToolExecutor(_registry()), name, bad))
     assert caught.value.schema_hint is not None
     return caught.value.schema_hint
 
@@ -220,7 +237,7 @@ def test_a_reply_copied_from_the_example_call_parses(config, path, tool):
         reply = '{"thought": "t", "action": ' + lines[0] + "}"
     step = _plan(_planner(config, path, reply))
     if tool == FINAL_ANSWER_TOOL:
-        assert step == FinalAnswer(text="[text]")
+        assert step == FinalAnswer(text="[text]", thought=Thought(text="t"))
         return
     assert isinstance(step, ToolCallBatch)
     (action,) = step.actions

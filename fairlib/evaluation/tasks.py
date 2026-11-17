@@ -1,25 +1,23 @@
-# <NOT_REVIEWED>
+# fairlib/evaluation/tasks.py
 """The typed task set the evaluation grid runs, each task with a deterministic checker.
 
 Each task is a TaskSpec: a prompt, the grid tools it may use (by registered
 name), the packaged fixtures/ tree its workspace starts from, and a checker
-that decides success from the final answer text and the workspace after the
-run. No checker asks a model: every verdict is a number, a substring or a
+that decides success from the final answer and the workspace after the run.
+No checker asks a model: every verdict is a number, a substring or a
 file on disk. The runner copies the fixture tree into a fresh workspace for
 every task run, so a write in one task never leaks into the next.
 """
 
 from __future__ import annotations
 
-import os
 import re
-import stat
 from pathlib import Path
 from typing import Dict, Optional, Sequence, Tuple
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.evaluation import Checker, TaskSpec
-from fairlib.evaluation._safe_files import _open_under
+from fairlib.core.interfaces.evaluation import Checker
+from fairlib.core.types import CheckContext, CheckResult, TaskSpec
 
 __all__ = [
     "FIXTURES_DIR",
@@ -46,98 +44,84 @@ def numbers_in(text: str) -> Tuple[float, ...]:
 
 
 def _has_numbers(*expected: float) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        found = numbers_in(answer)
-        return all(
-            any(abs(value - want) < 1e-6 for value in found) for want in expected
+    async def check(context: CheckContext) -> CheckResult:
+        found = numbers_in(context.answer)
+        return CheckResult(
+            passed=all(
+                any(abs(value - want) < 1e-6 for value in found) for want in expected
+            )
         )
 
     return check
 
 
 def _has_text(*fragments: str) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        lowered = answer.lower()
-        return all(fragment.lower() in lowered for fragment in fragments)
-
-    return check
-
-
-def _all_of(*checks: Checker) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        return all(one(answer, root) for one in checks)
-
-    return check
-
-
-def _any_of(*checks: Checker) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        return any(one(answer, root) for one in checks)
-
-    return check
-
-
-_MAX_CHECKED_FILE_BYTES = 1 << 20
-
-
-def _read_regular(root: Path, relative: str) -> Optional[str]:
-    """The text of root/relative when it is a regular file of at most 1 MiB, else None.
-
-    The agent ran with write and shell tools in the workspace, so a
-    checked path, or any directory on the way to it, may have become a
-    link, a directory or a pipe. The file is opened through _open_under,
-    which never follows a link and never leaves the root, and the opened
-    descriptor, not the path, must be a regular file; anything else, a file
-    too large, or text that is not UTF-8 reads as a miss.
-    """
-    fd = _open_under(root, relative)
-    if fd is None:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_CHECKED_FILE_BYTES:
-            return None
-        data = os.read(fd, _MAX_CHECKED_FILE_BYTES + 1)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    if len(data) > _MAX_CHECKED_FILE_BYTES:
-        return None
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-
-
-def _file_is(relative: str, content: str) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        text = _read_regular(root, relative)
-        return text is not None and text.strip() == content
-
-    return check
-
-
-def _lines_on_their_own(*expected: float) -> Checker:
-    def check(answer: str, root: Path) -> bool:
-        rows = [numbers_in(line) for line in answer.splitlines() if line.strip()]
-        return all(
-            any(any(abs(v - want) < 1e-6 for v in row) for row in rows)
-            for want in expected
-        ) and not any(
-            sum(any(abs(v - want) < 1e-6 for v in row) for want in expected) > 1
-            for row in rows
+    async def check(context: CheckContext) -> CheckResult:
+        lowered = context.answer.lower()
+        return CheckResult(
+            passed=all(fragment.lower() in lowered for fragment in fragments)
         )
 
     return check
 
 
-def _draft_fixed(answer: str, root: Path) -> bool:
-    text = _read_regular(root, "notes/draft.txt")
-    return text is not None and "teh" not in text and "This is the draft line." in text
+def _all_of(*checks: Checker) -> Checker:
+    async def check(context: CheckContext) -> CheckResult:
+        for one in checks:
+            if not (await one(context)).passed:
+                return CheckResult(passed=False)
+        return CheckResult(passed=True)
+
+    return check
 
 
-_CALC = ("safe_calculator",)
+def _any_of(*checks: Checker) -> Checker:
+    async def check(context: CheckContext) -> CheckResult:
+        for one in checks:
+            if (await one(context)).passed:
+                return CheckResult(passed=True)
+        return CheckResult(passed=False)
+
+    return check
+
+
+def _file_is(relative: str, content: str) -> Checker:
+    async def check(context: CheckContext) -> CheckResult:
+        text = await context.read_text(relative)
+        return CheckResult(passed=text is not None and text.strip() == content)
+
+    return check
+
+
+def _lines_on_their_own(*expected: float) -> Checker:
+    async def check(context: CheckContext) -> CheckResult:
+        rows = [
+            numbers_in(line) for line in context.answer.splitlines() if line.strip()
+        ]
+        return CheckResult(
+            passed=all(
+                any(any(abs(v - want) < 1e-6 for v in row) for row in rows)
+                for want in expected
+            )
+            and not any(
+                sum(any(abs(v - want) < 1e-6 for v in row) for want in expected) > 1
+                for row in rows
+            )
+        )
+
+    return check
+
+
+async def _draft_fixed(context: CheckContext) -> CheckResult:
+    text = await context.read_text("notes/draft.txt")
+    return CheckResult(
+        passed=text is not None
+        and "teh" not in text
+        and "This is the draft line." in text
+    )
+
+
+_CALC = ("simple_calculator",)
 _READ = ("read_file", "list_dir", "glob")
 
 TASKS: Tuple[TaskSpec, ...] = (
@@ -203,7 +187,7 @@ TASKS: Tuple[TaskSpec, ...] = (
     TaskSpec(
         task_id="T09",
         prompt="Read data/prices.csv (columns item,price) and compute the total price.",
-        tools=("read_file", "safe_calculator"),
+        tools=("read_file", "simple_calculator"),
         check=_has_numbers(48.5),
         fixtures=FIXTURES_DIR,
     ),
@@ -247,7 +231,7 @@ TASKS: Tuple[TaskSpec, ...] = (
             "Read config/limits.txt (key=value lines) and compute "
             "max_users * per_user_gb."
         ),
-        tools=("read_file", "safe_calculator"),
+        tools=("read_file", "simple_calculator"),
         check=_has_numbers(250),
         fixtures=FIXTURES_DIR,
     ),
@@ -332,7 +316,7 @@ TASKS: Tuple[TaskSpec, ...] = (
             "Differentiate x**3 + 2*x with respect to x, then evaluate the derivative "
             "at x = 2 with the calculator."
         ),
-        tools=("advanced_calculus_tool", "safe_calculator"),
+        tools=("advanced_calculus_tool", "simple_calculator"),
         check=_has_numbers(14),
         fixtures=FIXTURES_DIR,
     ),

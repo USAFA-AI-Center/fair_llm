@@ -1,30 +1,58 @@
-# <NOT_REVIEWED>
-"""Fixed text the agent gives the model about tool calls.
+# fairlib/core/tool_observations.py
+"""Fixed text the agent gives the model about tool calls and contributed context.
 
-The text for a call whose result the model cannot use, and the note for a
-call that repeats an earlier call of the task with the same result.
+The text for a call whose result the model cannot use, the text for a call
+whose result the input screen withheld, the text for a context provider's
+message the input screen withheld, the note for a call that repeats an
+earlier call of the task with the same result, and the note naming the media
+a result carries.
 """
 
 from typing import Sequence
 
-from fairlib.core.message import quoted_tool_name
+from fairlib.core.message import MediaBlock, quoted_tool_name
 
 
-def synthetic_tool_observation(tool_name: str, reason: str, *, dispatched: bool) -> str:
-    """Return the observation for a tool call that produced no usable result.
+def synthetic_tool_observation(tool_name: str, reason: str) -> str:
+    """Return the observation for a tool call that ran and produced no usable result.
 
-    The text says whether the tool ran, why there is no result, that none
-    exists, and that the model may not state one, so a model reading it
-    reports the missing result instead of inventing one. dispatched is
-    False when the tool never ran (a pre-tool veto) and True when it ran
-    but its result is withheld or missing (a post-tool veto, an output
-    that did not render). The caller bounds reason; the rest is fixed text.
+    The text says why there is no result, that none exists, and that the
+    model may not state one, so a model reading it reports the missing result
+    instead of inventing one, as for an output that did not render. The
+    caller bounds reason; the rest is fixed text.
     """
-    if dispatched:
-        head = f"Tool '{tool_name}' gave no result: {reason}."
-    else:
-        head = f"Tool '{tool_name}' did not run: {reason}."
-    return f"{head} There is no result from it; do not state or guess one."
+    return (
+        f"Tool '{tool_name}' gave no result: {reason}. There is no result from "
+        "it; do not state or guess one."
+    )
+
+
+def withheld_tool_observation(tool_name: str) -> str:
+    """Return the observation for a tool call whose result the input screen withheld.
+
+    The call reached its tool, so the text says it ran and any effect it had
+    stands; it is not a refusal, and the same call is not refused again. The
+    result itself is not shown, and neither is the screen's reason. A loop
+    that screens an observation through ToolExecutor.screen_text gives the
+    model this text on a rejection.
+    """
+    return (
+        f"The call to tool '{tool_name}' ran, but its result is withheld: it holds "
+        "text the security screen does not allow."
+    )
+
+
+def withheld_context(provider_id: str) -> str:
+    """Return the text that stands for a context provider's message the input screen withheld.
+
+    The message itself is not shown, and neither is the screen's reason. A
+    loop that screens a contribution through ToolExecutor.screen_text gives
+    the model this text, stamped Provenance.CONTEXT, on a rejection.
+    """
+    return (
+        f"Context from '{provider_id}' for this request is withheld: it holds "
+        "text the security screen does not allow."
+    )
 
 
 def rejected_tool_observation(tool_name: str, observation: str, feedback: str) -> str:
@@ -63,4 +91,17 @@ def repeated_call_note(tool_names: Sequence[str]) -> str:
         f"Your call to {quoted_tool_name(name)} with this same input was "
         "already made earlier in this task, and it gave this same result."
         for name in tool_names
+    )
+
+
+def attached_media_note(media: Sequence[MediaBlock]) -> str:
+    """Return one line per media block for a result's text to end with.
+
+    Each line names the block's media type and size and says it follows this
+    text, so every reader of the observation's text knows media rides beside it.
+    """
+    return "".join(
+        f"\n[attached {block.media_type} ({len(block.data)} bytes),"
+        " shown after this text]"
+        for block in media
     )

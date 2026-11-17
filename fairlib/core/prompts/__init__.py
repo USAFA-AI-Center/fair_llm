@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# fairlib/core/prompts/__init__.py
 """Prompt construction: item value types, wire models, PromptBuilder, and schema rendering.
 
 The package is split by concern: item value types in items, the wire models

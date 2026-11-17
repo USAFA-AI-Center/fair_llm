@@ -1,35 +1,29 @@
-# <NOT_REVIEWED>
-"""Tests for the event-bus routing on SummarizingMemory.
+# tests/modules/memory/test_summarization_bus_routing.py
+"""Tests for the event-bus routing of a SummarizingCompactor over a log.
 
 Pins these contracts:
 1. When events= is passed, MemorySummarizedEvent fires on the bus.
-2. When no bus is passed, no event is emitted (memory still compresses).
-3. aget_history returns sanitized history (orphan observations dropped).
+2. When no bus is passed, no event is emitted (the view still compresses).
+3. A read returns the sanitized view (orphan observations dropped).
 """
 
 from typing import List
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from fairlib import AgentEventBus, MemorySummarizedEvent, SummarizationReason
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.message import OBSERVATION_MARKER_KEY, Message
-from fairlib.modules.memory.summarization import SummarizingMemory
+from fairlib import AgentEventBus, MemorySummarizedEvent
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.message import Message
+from fairlib.core.session_records import Commit
+from tests.core.compacting_log import summarizing_log
+from tests.core.log_view import observation_of, step_of
+from tests.fake_adapter import FakeAdapter
 
 
-def _summarizer_llm(summary_text="summary text"):
-    llm = MagicMock(spec=AbstractChatModel)
-    llm.ainvoke = AsyncMock(
-        return_value=Message(role="assistant", content=summary_text)
-    )
-    return llm
-
-
-def _fill_memory(memory, n):
+async def _fill(memory, n):
     """Append n distinct user messages to force length over the threshold."""
     for i in range(n):
-        memory.add_message(Message(role="user", content=f"msg {i}"))
+        await memory.commit(Message.user(f"msg {i}"))
 
 
 # Bus routing
@@ -42,30 +36,30 @@ class TestBusRouting:
         received: List[MemorySummarizedEvent] = []
         bus.subscribe(MemorySummarizedEvent, received.append)
 
-        memory = SummarizingMemory(
-            llm=_summarizer_llm(),
+        memory = summarizing_log(
+            llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=5,
             messages_to_keep_at_end=2,
             events=bus,
         )
-        _fill_memory(memory, 8)
+        await _fill(memory, 8)
 
-        await memory.aget_history()
+        await memory.read()
 
         assert len(received) == 1
-        assert received[0].reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
+        assert received[0].cause == "compaction"
 
     @pytest.mark.asyncio
     async def test_no_bus_means_no_event_emission(self):
-        # No bus - no event, no error. Memory still compresses.
-        memory = SummarizingMemory(
-            llm=_summarizer_llm(),
+        # No bus - no event, no error. The view still compresses.
+        memory = summarizing_log(
+            llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=5,
             messages_to_keep_at_end=2,
         )
-        _fill_memory(memory, 8)
+        await _fill(memory, 8)
 
-        history = await memory.aget_history()
+        history = await memory.read()
 
         # Compression still happened (history shrank).
         assert len(history) < 8
@@ -76,74 +70,65 @@ class TestBusRouting:
 
 class TestSanitizationOnRead:
     @pytest.mark.asyncio
-    async def test_aget_history_drops_orphan_observation(self):
-        memory = SummarizingMemory(
-            llm=_summarizer_llm(),
+    async def test_a_read_drops_orphan_observation(self):
+        memory = summarizing_log(
+            llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=20,
             messages_to_keep_at_end=4,
         )
-        # Orphan observation in position 0 (no preceding assistant).
-        memory.history = [
-            Message(
-                role="user",
-                content="Observation: orphaned",
-                metadata={OBSERVATION_MARKER_KEY: True},
-            ),
-            Message(role="user", content="hi"),
-            Message(role="assistant", content="planner action"),
-            Message(
-                role="user",
-                content="Observation: paired",
-                metadata={OBSERVATION_MARKER_KEY: True},
-            ),
-        ]
+        # An observation whose call no step in the view names is an orphan.
+        await memory.session_log.append(
+            [
+                observation_of("gone", "Observation: orphaned"),
+                Commit("user", Message.user("hi")),
+                step_of("planner action", "c1"),
+                observation_of("c1", "Observation: paired"),
+            ]
+        )
 
-        returned = await memory.aget_history()
+        returned = await memory.read()
 
         # Orphan dropped; the rest in order.
         assert len(returned) == 3
-        assert returned[0].content == "hi"
-        assert returned[1].content == "planner action"
-        assert returned[2].content == "Observation: paired"
+        assert returned[0].text == "hi"
+        assert returned[1].text == "planner action"
+        assert returned[2].text == "Observation: paired"
 
     @pytest.mark.asyncio
-    async def test_aget_history_does_not_mutate_stored_history(self):
-        memory = SummarizingMemory(
-            llm=_summarizer_llm(),
+    async def test_a_read_does_not_mutate_the_log(self):
+        memory = summarizing_log(
+            llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=20,
             messages_to_keep_at_end=4,
         )
-        memory.history = [
-            Message(
-                role="user",
-                content="Observation: orphaned",
-                metadata={OBSERVATION_MARKER_KEY: True},
-            ),
-            Message(role="user", content="hi"),
-        ]
-        snapshot = list(memory.history)
+        await memory.session_log.append(
+            [
+                observation_of("gone", "Observation: orphaned"),
+                Commit("user", Message.user("hi")),
+            ]
+        )
+        records = memory.session_log.records
 
-        await memory.aget_history()
+        await memory.read()
 
-        # Internal storage still holds the orphan; sanitation is read-only.
-        assert memory.history == snapshot
+        # The log still holds the orphan; the rule applies on read only.
+        assert memory.session_log.records == records
 
-    def test_get_history_sync_also_sanitizes(self):
-        memory = SummarizingMemory(
-            llm=_summarizer_llm(),
+    @pytest.mark.asyncio
+    async def test_the_view_before_a_compaction_also_sanitizes(self):
+        memory = summarizing_log(
+            llm=ChatModel(FakeAdapter("summary text")),
             max_history_length=20,
             messages_to_keep_at_end=4,
         )
-        memory.history = [
-            Message(
-                role="user",
-                content="Observation: orphaned",
-                metadata={OBSERVATION_MARKER_KEY: True},
-            ),
-            Message(role="user", content="hi"),
-        ]
+        await memory.session_log.append(
+            [
+                observation_of("gone", "Observation: orphaned"),
+                Commit("user", Message.user("hi")),
+            ]
+        )
 
-        returned = memory.get_history()
+        returned = memory.view
 
         assert len(returned) == 1
-        assert returned[0].content == "hi"
+        assert returned[0].text == "hi"

@@ -1,40 +1,40 @@
-# <NOT_REVIEWED>
+# demos/persistence/demo_orchestration_layer.py
 """
-Resume a crashed job from a work queue, with spend tracked by a cost budget.
+Grade a batch of cadet answers in the background with a work queue.
 
 Overview:
-    A calculator job is queued. The first worker claims it, and the host
-    running it dies mid-job once the session holds its first step. A dead
-    worker releases nothing, so the job stays claimed until its lease runs
-    out. The next claim reclaims it, sets aside a corrupt job file it meets
-    in the queue, and a second worker restores the saved conversation and
-    finishes the job. A last job is claimed by workers that die before
-    running it, until its attempts are spent and it is dead-lettered.
+    An instructor queues five cadet answers to grade and moves on. Two
+    workers take jobs from the queue and grade them side by side, each job
+    on its own session. Each grade checks one answer with the calculator.
+    When the queue is empty, the instructor reads every grade back from the
+    queue, and one budget shows what the whole batch cost. A worker that
+    dies loses nothing: its lease runs out and another worker takes the job
+    back (demo_work_queue shows a lost lease).
 
 Teaches:
-    - FileWorkQueue and CheckpointWorkRunner: run_one claims a job, renews
-        its lease and saves the session while the agent works, and resumes
-        the saved session when the job is claimed again
-    - The claim lease (limits.orchestration.claim_lease_seconds): a claim no
-        worker renews expires, and the next claim reclaims the job
-        (JobReclaimedEvent, then JobRestartEvent)
-    - max_attempts (limits.orchestration.max_attempts): a job reclaimed after
-        its last attempt is marked failed (JobDeadLetterEvent)
-    - JobQuarantinedEvent: a job file the queue cannot read is moved into
-        corrupt/ and the queue goes on to the next job
-    - JsonSessionStore: holds the conversation the resumed run restores
-    - stored_history: the resumed agent's messages, the restored ones first
-    - CostBudget: bound to the model, it totals the session's spend
-    - JobClaimedEvent and JobCompletedEvent: each claim, and the answer
+    - WorkQueue(FileJobStore(root)): jobs kept as files, so any number of
+        worker processes on this host can share them
+    - queue.enqueue(payload, job_id=): queue a job and return at once
+    - JobRunner(queue, worker_id=, sessions=).run(agent): claim jobs one
+        after another, run the agent on each goal, and store each answer as
+        its job's result; until_empty=True returns once none is left
+    - FileSessionStore: each job's session on disk, under the job's id
+    - queue.list_jobs(): every job's status and result, read after the
+        workers stop
+    - CostBudget: one budget shared by every agent totals the batch's spend
+    - JobClaimedEvent and JobCompletedEvent: the queue's events, printed
+        as they fire
 
 You will see:
-    Every queue event as it fires, the session the dead worker left on disk,
-    the resumed run's answer (50), the resumed agent's messages with the
-    restored step first, the dead-lettered job's record, and the spend.
+    The five jobs queued. Each claim, with the worker that took it. Each
+    calculator call, with the worker that made it. Each completed job with
+    its grade. A grade table read from the queue: each cadet's answer, the
+    grade (CORRECT, or INCORRECT with the right value) and the worker that
+    graded it. The batch's total spend.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 32 GB (the model is loaded twice)
+    - Hardware: a GPU with about 16 GB
     - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
@@ -47,43 +47,50 @@ import asyncio
 import os
 import tempfile
 from pathlib import Path
+from typing import Dict
 
 from fairlib import (
     AgentEventBus,
-    CheckpointWorkRunner,
+    ChatModel,
     CostBudget,
     CostRates,
     FairlibEvent,
-    FileWorkQueue,
+    FileJobStore,
+    FileSessionStore,
     HuggingFaceAdapter,
     JobClaimedEvent,
     JobCompletedEvent,
-    JobDeadLetterEvent,
-    JobQuarantinedEvent,
-    JobReclaimedEvent,
-    JobRestartEvent,
-    JsonSessionStore,
+    JobRunner,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
-    settings_overlay,
+    WorkQueue,
 )
 
 MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
-# A short lease, so a dead worker's claim expires within the demo.
-LEASE_SECONDS = 0.5
+# Each cadet's answer. Two of them are wrong.
+ANSWERS = {
+    "cadet-1": "6 * 7 + 8 = 50",
+    "cadet-2": "12 * 12 = 154",
+    "cadet-3": "45 / 9 = 5",
+    "cadet-4": "17 + 26 = 43",
+    "cadet-5": "9 * 8 - 10 = 72",
+}
+
+GRADER_ROLE = (
+    "You grade cadet arithmetic. Check the cadet's answer with the calculator. "
+    "Reply CORRECT, or INCORRECT and the right value."
+)
 
 
-def show_tool_call(event: ToolCallPostEvent) -> None:
-    """Print each calculator call, so the arithmetic behind an answer is visible."""
-    status = "ok" if event.succeeded else "failed"
-    print(f"  [{event.tool_name}] {event.tool_input} -> {status}: {event.observation}")
+def grading_job(answer: str) -> Dict[str, str]:
+    """The payload of one grading job; JobRunner reads its goal."""
+    return {"goal": f"A cadet wrote: {answer}. Grade it.", "answer": answer}
 
 
 def show_queue_event(event: FairlibEvent) -> None:
@@ -91,138 +98,76 @@ def show_queue_event(event: FairlibEvent) -> None:
     print(f"  queue: {event}")
 
 
-def build_agent(budget: CostBudget) -> SimpleAgent:
-    """Assemble a calculator agent whose model spend is charged to budget."""
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 128, "do_sample": False}
-    )
-    llm.bind_cost_budget(budget)
+def build_grader(llm: ChatModel, budget: CostBudget, worker_id: str) -> SimpleAgent:
+    """A grading agent for one worker, its calculator calls printed under the worker's name."""
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
-    executor = ToolExecutor(registry)
+    registry.register_tool(SimpleCalculatorTool())
     planner = ReActPlanner(llm, registry)
-    planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a concise calculator assistant. Prefer the calculator tool."
-    )
+    planner.prompt_builder.role_definition = RoleDefinition(GRADER_ROLE)
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=executor,
-        memory=WorkingMemory(),
-        max_steps=6,
+        tool_executor=ToolExecutor(registry),
+        max_steps=4,
         budget=budget,
     )
+
+    def show_tool_call(event: ToolCallPostEvent) -> None:
+        print(
+            f"  [{worker_id}] {event.tool_name} {event.tool_input}: {event.observation}"
+        )
+
     agent.events.subscribe(ToolCallPostEvent, show_tool_call)
     return agent
 
 
 async def main() -> None:
     bus = AgentEventBus()
-    for event_type in (
-        JobClaimedEvent,
-        JobReclaimedEvent,
-        JobRestartEvent,
-        JobQuarantinedEvent,
-        JobDeadLetterEvent,
-        JobCompletedEvent,
-    ):
-        bus.subscribe(event_type, show_queue_event)
+    bus.subscribe(JobClaimedEvent, show_queue_event)
+    bus.subscribe(JobCompletedEvent, show_queue_event)
 
     budget = CostBudget(
         session_usd_ceiling=1.0,
-        rates=CostRates(
+        pricing=CostRates(
             usd_per_prompt_token=0.000001, usd_per_completion_token=0.000002
         ),
         estimated_completion_tokens=64,
-        events=bus,
     )
 
-    # The queue and the runners read their caps from settings.limits.orchestration
-    # when they are built; the overlay sets them for this run.
-    orchestration = {
-        "limits.orchestration.claim_lease_seconds": LEASE_SECONDS,
-        "limits.orchestration.max_attempts": 2,
-        "limits.orchestration.base_backoff_seconds": 0.1,
-        "limits.orchestration.max_backoff_seconds": 1.0,
-    }
-    with tempfile.TemporaryDirectory() as tmp, settings_overlay(orchestration):
+    with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        queue = FileWorkQueue(root / "queue", events=bus)
-        sessions = JsonSessionStore(root / "sessions")
-        queue.enqueue(
-            {"goal": "Calculate 6 * 7, then add 8 to the result."},
-            job_id="job-calc",
+        queue = WorkQueue(FileJobStore(root / "queue"))
+        queue.bind_event_bus(bus)
+        sessions = FileSessionStore(root / "sessions")
+
+        # The instructor queues the batch and moves on.
+        for job_id, answer in ANSWERS.items():
+            await queue.enqueue(grading_job(answer), job_id=job_id)
+        print(f"The instructor queued {len(ANSWERS)} answers to grade.")
+
+        print(f"\nLoading {MODEL_NAME}...")
+        llm = ChatModel(
+            HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 128}
         )
-        queue.enqueue({"goal": "Calculate 3 * 4."}, job_id="job-extra")
 
-        # worker-a claims job-calc and dies mid-job.
-        print(f"Loading {MODEL_NAME} for worker-a...")
-        agent_a = build_agent(budget)
-        runner_a = CheckpointWorkRunner(queue, worker_id="worker-a", sessions=sessions)
-        worker_a = asyncio.create_task(runner_a.run_one(agent_a))
+        # Two workers grade side by side. Here they share one process and one
+        # GPU; a deployment runs each worker in its own process, with
+        # runner.run(agent) and no until_empty, so it waits for new jobs.
+        runner_a = JobRunner(queue, worker_id="worker-a", sessions=sessions)
+        runner_b = JobRunner(queue, worker_id="worker-b", sessions=sessions)
+        print("\nworker-a and worker-b start grading:")
+        await asyncio.gather(
+            runner_a.run(build_grader(llm, budget, "worker-a"), until_empty=True),
+            runner_b.run(build_grader(llm, budget, "worker-b"), until_empty=True),
+        )
 
-        # The runner saves the session each time it renews the lease. Stop
-        # worker-a once that save holds its first step, the way a host can
-        # die mid-job: a dead worker releases nothing.
-        while not worker_a.done():
-            await asyncio.sleep(0.1)
-            if sessions.exists("job-calc") and sessions.load("job-calc").messages:
-                worker_a.cancel()
-                break
-        try:
-            await worker_a
-        except asyncio.CancelledError:
-            print("worker-a died mid-job.")
+        # The instructor reads every grade from the queue.
+        print("\nGrades, read from the queue:")
+        for job in sorted(await queue.list_jobs(), key=lambda record: record.job_id):
+            print(f"  {job.job_id}: {job.payload['answer']}")
+            print(f"    {job.result}  (graded by {job.worker_id})")
 
-        held = queue.get("job-calc")
-        if held is not None:
-            print(
-                f"job-calc in the queue: status={held.status.value} "
-                f"worker={held.worker_id} attempt={held.attempt}"
-            )
-        print("The session worker-a left on disk:")
-        for message in sessions.load("job-calc").messages:
-            print(f"  [{message.role}] {message.content}")
-
-        # A job file that is not JSON lands in the queue's pending folder.
-        broken = root / "queue" / "pending" / "job-broken.json"
-        broken.write_text("{not json", encoding="utf-8")
-        print(f"\nWrote a corrupt job file: {broken.name}")
-
-        # worker-b claims once worker-a's lease runs out.
-        print(f"\nLoading {MODEL_NAME} for worker-b...")
-        agent_b = build_agent(budget)
-        runner_b = CheckpointWorkRunner(queue, worker_id="worker-b", sessions=sessions)
-        await asyncio.sleep(LEASE_SECONDS + 0.1)
-        print("worker-a's lease has run out; worker-b claims:")
-        finished = await runner_b.run_one(agent_b)
-        if finished is not None:
-            print(
-                f"job-calc finished: status={finished.status.value} "
-                f"attempt={finished.attempt} result={finished.result}"
-            )
-        print("worker-b's agent messages (restored, then resumed):")
-        for message in agent_b.memory.stored_history():
-            print(f"  [{message.role}] {message.content}")
-
-        # Every worker that claims job-extra dies before running it.
-        print("\njob-extra: each worker claims it and dies before running it.")
-        for worker_id in ("worker-c", "worker-d", "worker-e"):
-            print(f"{worker_id} claims:")
-            claimed = queue.claim(worker_id=worker_id)
-            if claimed is None:
-                print("  nothing left to claim")
-                break
-            await asyncio.sleep(LEASE_SECONDS + 0.1)
-
-        dead = queue.get("job-extra")
-        if dead is not None:
-            print(
-                f"job-extra in the queue: status={dead.status.value} "
-                f"attempt={dead.attempt} last_error={dead.last_error}"
-            )
-
-        print(f"\nCostBudget session_spent_usd={budget.session_spent_usd:.6f}")
+        print(f"\nThe whole batch cost ${budget.session_spent_usd:.6f}.")
 
 
 if __name__ == "__main__":

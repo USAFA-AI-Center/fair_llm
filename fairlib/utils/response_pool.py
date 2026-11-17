@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# fairlib/utils/response_pool.py
 """Deterministic response-template cycling utilities.
 
 ResponsePool is a tiny primitive for places that need varied but predictable
@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Iterable, Mapping
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.response_pool import ResponsePoolState
+from fairlib.core.types import ResponsePoolState
 
 
 class ResponsePool:

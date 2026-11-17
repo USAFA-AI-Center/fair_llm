@@ -1,64 +1,79 @@
-# <NOT_REVIEWED>
+# tests/modules/agent/test_repeated_call_guard.py
 """The repeated-call loop guard and the note it commits to the model's context.
 
-A dispatched call whose tool, input and result equal an earlier call of the
-same run trips the guard at the threshold and at every later repeat. While
+A call whose tool, input and result equal an earlier call of the same run
+trips the guard at the threshold and at every later repeat. Every call the
+model asked for counts, a refused one included, read as the model asked for it. While
 the run continues, each tripped turn ends with one correction turn holding
 one fixed sentence per repeated call, after the turn's observations. The
 tests drive a real SimpleAgent, a real ToolExecutor and real memory with a
-planner that plays fixed steps.
+planner that plays fixed steps. The guard, with the loop's other counters,
+lives on a frozen RunState the loop reads and replaces.
 """
 
+import ast
+import inspect
+import json
+import textwrap
+from dataclasses import fields
 from pathlib import Path
 from typing import List
 
 import pytest
+from pydantic import BaseModel
 
-from fairlib.core.errors import ToolInvocationError
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.authorization import Allow, Ask, AuthorizationRequest, Decision, Deny
+from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import PlannerParseError, ToolInvocationError
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.events import LoopGuardTrippedEvent
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.action_verifier import (
-    VerificationContext,
-    VerificationResult,
-)
-from fairlib.core.interfaces.lifecycle_hooks import (
-    CallableLifecycleHooks,
-    HookResult,
+from fairlib.core.events import LoopGuardTrippedEvent, Verdict
+from fairlib.core.file_session_store import FileSessionStore
+from fairlib.core.interfaces.authorizer import Authorizer
+from fairlib.core.interfaces.planner import AbstractPlanner
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.lifecycle_hooks import (
+    LifecycleHooks,
+    ObservationRewrite,
     PostToolHookContext,
 )
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
-from fairlib.core.interfaces.memory import AbstractMemory
-from fairlib.core.interfaces.planner import AbstractPlanner
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-    ToolOutput,
-)
 from fairlib.core.message import (
-    CORRECTION_MARKER_KEY,
-    OBSERVATION_MARKER_KEY,
     Action,
     FinalAnswer,
     Message,
+    Provenance,
+    TextBlock,
     Thought,
     ToolCallBatch,
-    has_marker,
+    ToolCallBlock,
+    current_request_index,
+    observation_text,
     tool_turn_violation,
 )
+from fairlib.core.sandbox import JsonValue
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.session_log import SessionLog
+from fairlib.core.session_records import NeedsInput, Pending, RunState
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_observations import repeated_call_note
-from fairlib.modules.action.executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
+    ModelNeeds,
+    SideEffect,
+    StringInput,
+    TextResult,
+    ToolCallContext,
+    ToolOutput,
+    VerificationContext,
+    VerificationResult,
+)
 from fairlib.modules.action.tools.builtin_tools.edit_file import EditFileTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.modules.agent import simple_agent
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.fake_adapter import fake_capabilities
 
 
 def _sentence(tool_name: str) -> str:
@@ -68,90 +83,55 @@ def _sentence(tool_name: str) -> str:
     )
 
 
-class _Model(AbstractChatModel):
-    """Never called: the planner plays fixed steps."""
-
-    def __init__(self, tool_results: bool = False) -> None:
-        self._tool_results = tool_results
-
-    def invoke(self, messages, **kwargs):
-        return Message(role="assistant", content="")
-
-    async def ainvoke(self, messages, **kwargs):
-        return Message(role="assistant", content="")
-
-    def stream(self, messages, **kwargs):
-        yield Message(role="assistant", content="")
-
-    async def astream(self, messages, **kwargs):
-        yield Message(role="assistant", content="")
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=self._tool_results,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="_Model", model_name="none", provider="test", adapter_kwargs={}
-        )
-
-
 class _StepsPlanner(AbstractPlanner):
     """Plays the given steps in order, then a final answer."""
+
+    model_needs = ModelNeeds()
 
     def __init__(self, steps) -> None:
         self._steps = list(steps) + [FinalAnswer(text="done")]
 
-    def plan(self, history, user_input=None, **kwargs):
-        return self._steps.pop(0)
+    async def aplan(self, messages, request, *, step, generation_options):
+        planned = self._steps.pop(0)
+        if isinstance(planned, Exception):
+            raise planned
+        return planned
 
-    async def aplan(self, history, user_input=None, **kwargs):
-        return self._steps.pop(0)
-
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
-            return Message(role="assistant", content=f"final:{step.text}")
+            return Message.assistant(f"final:{step.text}")
         names = ",".join(f"{a.tool_name}({a.tool_input})" for a in step.actions)
-        return Message(role="assistant", content=f"calls:{names}")
+        return Message.assistant(f"calls:{names}")
+
+    def render_observation(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
 
 class _NativeStepsPlanner(_StepsPlanner):
     """Stores each turn with tool_calls and each result as a keyed role "tool" turn."""
 
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         if isinstance(step, FinalAnswer):
-            return super().format_turn_for_memory(step)
+            return super().render_step(step)
         return Message(
             role="assistant",
-            content=step.thought.text,
-            tool_calls=[
-                {
-                    "id": action.call_id,
-                    "type": "function",
-                    "function": {
-                        "name": action.tool_name,
-                        "arguments": {"input": action.tool_input},
-                    },
-                }
-                for action in step.actions
-            ],
+            content=(
+                TextBlock(step.thought.text),
+                *(
+                    ToolCallBlock(
+                        action.provider_call_id,
+                        action.tool_name,
+                        {"input": action.tool_input},
+                    )
+                    for action in step.actions
+                ),
+            ),
         )
 
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
-        return Message(
-            role="tool",
-            content=observation,
-            tool_call_id=call_id,
-            metadata={OBSERVATION_MARKER_KEY: True},
-        )
+    def render_observation(self, tool_name, observation, call_id=None):
+        return Message.tool_result(call_id, observation)
 
 
 class _LookupTool(AbstractTool):
@@ -163,7 +143,9 @@ class _LookupTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"value of {tool_input.input}")
 
 
@@ -179,7 +161,9 @@ class _CounterTool(AbstractTool):
     def __init__(self) -> None:
         self.calls = 0
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.calls += 1
         return TextResult(result=f"call {self.calls}")
 
@@ -193,7 +177,9 @@ class _FailingTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         raise ToolInvocationError(f"cannot do {tool_input.input}", tool_name=self.name)
 
 
@@ -201,11 +187,13 @@ def _turn(*actions: Action) -> ToolCallBatch:
     return ToolCallBatch(thought=Thought(text="t"), actions=tuple(actions))
 
 
-def _call(tool_name: str, tool_input, call_id=None) -> Action:
+def _call(tool_name: str, tool_input, provider_call_id=None) -> Action:
     """A call; a str input is the one field of a StringInput tool."""
     if isinstance(tool_input, str):
         tool_input = {"input": tool_input}
-    return Action(tool_name=tool_name, tool_input=tool_input, call_id=call_id)
+    return Action(
+        tool_name=tool_name, tool_input=tool_input, provider_call_id=provider_call_id
+    )
 
 
 def _registry(*tools: AbstractTool) -> ToolRegistry:
@@ -218,9 +206,8 @@ def _registry(*tools: AbstractTool) -> ToolRegistry:
 def _agent(steps, *, registry=None, planner_class=_StepsPlanner, llm=None, **kw):
     """An agent over the steps, with real memory and a real executor."""
     return SimpleAgent(
-        llm=llm or _Model(),
+        llm=llm or ChatModel(ScriptedAdapter([])),
         planner=planner_class(steps),
-        memory=WorkingMemory(),
         tool_executor=ToolExecutor(registry or _registry()),
         events=AgentEventBus(),
         max_steps=len(steps) + 2,
@@ -235,7 +222,7 @@ def _trips(agent: SimpleAgent) -> List[LoopGuardTrippedEvent]:
 
 
 def _notes(history: List[Message]) -> List[Message]:
-    return [m for m in history if has_marker(m, CORRECTION_MARKER_KEY)]
+    return [m for m in history if m.provenance is Provenance.CORRECTION]
 
 
 A = _call("lookup", "a")
@@ -268,7 +255,7 @@ async def test_a_same_input_call_with_a_different_result_does_not_trip():
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
     assert heard == []
-    assert _notes(await agent.memory.aget_history()) == []
+    assert _notes(list(agent.transcript.messages)) == []
 
 
 @pytest.mark.asyncio
@@ -294,11 +281,11 @@ async def test_a_re_run_after_a_change_trips_only_when_its_output_is_unchanged(
 
 
 @pytest.mark.asyncio
-async def test_each_trip_commits_one_marked_note_after_the_turn_observations():
+async def test_each_trip_commits_one_stamped_note_after_the_turn_observations():
     agent = _agent([_turn(A), _turn(B), _turn(A), _turn(A)])
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     assert [m.role for m in history] == [
         "user",
         "assistant",
@@ -317,13 +304,14 @@ async def test_each_trip_commits_one_marked_note_after_the_turn_observations():
     assert [i for i, m in enumerate(history) if m in notes] == [7, 10]
     for note in notes:
         assert note.role == "user"
-        assert note.content == _sentence("lookup")
-        assert dict(note.metadata) == {CORRECTION_MARKER_KEY: True}
+        assert note.text == _sentence("lookup")
+        assert note.provenance is Provenance.CORRECTION
+        assert note.metadata == {}
     # The note follows its turn's observation, and the observation is the
     # tool's own block, unchanged.
-    assert has_marker(history[6], OBSERVATION_MARKER_KEY)
-    assert "value of a" in history[6].content
-    assert _sentence("lookup") not in history[6].content
+    assert history[6].provenance is Provenance.OBSERVATION
+    assert "value of a" in history[6].text
+    assert _sentence("lookup") not in history[6].text
     assert len(heard) == len(notes)
 
 
@@ -335,7 +323,7 @@ async def test_no_note_below_the_threshold_or_with_the_threshold_at_zero():
         heard = _trips(agent)
         assert await agent.arun("go") == "done"
         assert heard == []
-        assert _notes(await agent.memory.aget_history()) == []
+        assert _notes(list(agent.transcript.messages)) == []
 
 
 def test_the_keyword_overrides_the_setting(restore_settings_singleton):
@@ -359,10 +347,10 @@ async def test_a_batch_turn_gets_one_note_with_one_sentence_per_repeated_call():
     agent = _agent([_turn(A, B), _turn(B, fresh, A)])
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     (note,) = _notes(history)
-    assert note.content == "\n".join([_sentence("lookup"), _sentence("lookup")])
-    assert note.content == repeated_call_note(["lookup", "lookup"])
+    assert note.text == "\n".join([_sentence("lookup"), _sentence("lookup")])
+    assert note.text == repeated_call_note(["lookup", "lookup"])
     # The note comes after all three observations of the turn.
     assert [m.role for m in history[4:9]] == [
         "assistant",
@@ -371,7 +359,7 @@ async def test_a_batch_turn_gets_one_note_with_one_sentence_per_repeated_call():
         "user",
         "user",
     ]
-    assert [has_marker(m, OBSERVATION_MARKER_KEY) for m in history[5:8]] == [
+    assert [m.provenance is Provenance.OBSERVATION for m in history[5:8]] == [
         True,
         True,
         True,
@@ -385,8 +373,8 @@ async def test_a_batch_note_names_each_repeated_tool_in_call_order():
     fail = _call("failing", "z")
     agent = _agent([_turn(fail, A), _turn(A, fail)])
     assert await agent.arun("go") == "done"
-    (note,) = _notes(await agent.memory.aget_history())
-    assert note.content == f"{_sentence('lookup')}\n{_sentence('failing')}"
+    (note,) = _notes(list(agent.transcript.messages))
+    assert note.text == f"{_sentence('lookup')}\n{_sentence('failing')}"
 
 
 @pytest.mark.asyncio
@@ -394,13 +382,11 @@ async def test_the_post_tool_hook_and_the_verifier_see_the_tool_text_unchanged()
     seen_by_hook: List[str] = []
     seen_by_verifier: List[str] = []
 
-    async def post_tool(context: PostToolHookContext) -> HookResult:
+    async def post_tool(context: PostToolHookContext) -> ObservationRewrite:
         seen_by_hook.append(context.observation)
         # A rewrite that differs on every call: the guard still compares the
         # tool's own text.
-        return HookResult.modify_observation(
-            f"{context.observation} (seen {len(seen_by_hook)})"
-        )
+        return ObservationRewrite(f"{context.observation} (seen {len(seen_by_hook)})")
 
     async def verifier(context: VerificationContext) -> VerificationResult:
         seen_by_verifier.append(context.observation)
@@ -408,7 +394,7 @@ async def test_the_post_tool_hook_and_the_verifier_see_the_tool_text_unchanged()
 
     agent = _agent(
         [_turn(A), _turn(A)],
-        lifecycle_hooks=CallableLifecycleHooks(post_tool=post_tool),
+        lifecycle_hooks=LifecycleHooks(post_tool=post_tool),
         action_verifier=verifier,
     )
     heard = _trips(agent)
@@ -416,47 +402,53 @@ async def test_the_post_tool_hook_and_the_verifier_see_the_tool_text_unchanged()
     assert seen_by_hook == ["value of a", "value of a"]
     assert seen_by_verifier == ["value of a (seen 1)", "value of a (seen 2)"]
     assert [e.count for e in heard] == [2]
-    history = await agent.memory.aget_history()
-    assert [n.content for n in _notes(history)] == [_sentence("lookup")]
+    history = list(agent.transcript.messages)
+    assert [n.text for n in _notes(history)] == [_sentence("lookup")]
 
 
 @pytest.mark.asyncio
-async def test_the_note_survives_a_session_save_and_load(tmp_path: Path):
-    from fairlib.core.session import JsonSessionStore
-
+async def test_the_note_survives_a_log_reopened_on_a_store(tmp_path: Path):
+    store = FileSessionStore(tmp_path)
     agent = _agent([_turn(A), _turn(A)])
+    agent.session_log = await SessionLog.open(store, "s1")
     assert await agent.arun("go") == "done"
-    store = JsonSessionStore(tmp_path)
-    store.save_agent("s1", agent)
     restored = _agent([])
-    store.restore_agent("s1", restored)
-    history = await restored.memory.aget_history()
-    assert history == await agent.memory.aget_history()
+    restored.session_log = await SessionLog.open(store, "s1")
+    history = list(restored.transcript.messages)
+    assert history == list(agent.transcript.messages)
     (note,) = _notes(history)
     assert note.role == "user"
-    assert note.content == _sentence("lookup")
-    assert dict(note.metadata) == {CORRECTION_MARKER_KEY: True}
+    assert note.text == _sentence("lookup")
+    assert note.provenance is Provenance.CORRECTION
+    assert note.metadata == {}
 
 
 @pytest.mark.asyncio
 async def test_the_summary_transcript_labels_the_note_a_correction():
-    from fairlib.modules.memory.summarization import _transcript_label
+    from fairlib.modules.memory.compactors import SummarizingCompactor
+    from tests.fake_adapter import FakeAdapter
 
     agent = _agent([_turn(A), _turn(A)])
     assert await agent.arun("go") == "done"
-    (note,) = _notes(await agent.memory.aget_history())
-    assert _transcript_label(note) == "correction"
+    (note,) = _notes(list(agent.transcript.messages))
+    summarizer = FakeAdapter("A summary.")
+    compactor = SummarizingCompactor(
+        ChatModel(summarizer), max_history_length=1, messages_to_keep_at_end=0
+    )
+    assert await compactor.compact(agent.transcript) is not None
+    transcripts = [request.messages[-1].text for request in summarizer.requests]
+    assert any(f"correction: {note.text}" in text for text in transcripts)
 
 
 @pytest.mark.asyncio
 async def test_current_request_index_skips_the_note():
     agent = _agent([_turn(A), _turn(A)])
     assert await agent.arun("go") == "done"
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     note_at = history.index(_notes(history)[0])
-    request_at = AbstractMemory.current_request_index(history[: note_at + 1])
+    request_at = current_request_index(history[: note_at + 1])
     assert request_at == 0
-    assert history[request_at].content == "go"
+    assert history[request_at].text == "go"
 
 
 @pytest.mark.asyncio
@@ -464,11 +456,13 @@ async def test_the_note_follows_native_tool_turns_without_breaking_them():
     agent = _agent(
         [_turn(_call("lookup", "a", "c1")), _turn(_call("lookup", "a", "c2"))],
         planner_class=_NativeStepsPlanner,
-        llm=_Model(tool_results=True),
+        llm=ChatModel(
+            ScriptedAdapter([], capabilities=fake_capabilities(tool_results=True))
+        ),
     )
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     assert [m.role for m in history] == [
         "user",
         "assistant",
@@ -478,8 +472,8 @@ async def test_the_note_follows_native_tool_turns_without_breaking_them():
         "user",
         "assistant",
     ]
-    assert history[5].content == _sentence("lookup")
-    assert dict(history[5].metadata) == {CORRECTION_MARKER_KEY: True}
+    assert history[5].text == _sentence("lookup")
+    assert history[5].provenance is Provenance.CORRECTION
     assert tool_turn_violation(history) is None
     assert [e.count for e in heard] == [2]
 
@@ -505,10 +499,17 @@ async def test_a_refused_call_that_repeats_with_the_same_refusal_trips(
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
     assert [(e.step, e.count) for e in heard] == [(2, 2)]
-    history = await agent.memory.aget_history()
+    history = list(agent.transcript.messages)
     (note,) = _notes(history)
-    assert note.content == _sentence("edit_file")
-    assert "Error in tool 'edit_file'" in history[history.index(note) - 1].content
+    assert note.text == _sentence("edit_file")
+    # A tool's own refusal is a failure it reports; an input the schema
+    # refuses is a refusal.
+    head = (
+        "Error in tool 'edit_file'"
+        if "new_string" in tool_input
+        else "The call to tool 'edit_file' was refused"
+    )
+    assert head in history[history.index(note) - 1].text
     assert (tmp_path / "a.py").read_text() == "x = 1\n"
 
 
@@ -526,18 +527,215 @@ async def test_a_call_whose_input_keys_come_in_another_order_is_the_same_input(
     assert [e.count for e in heard] == [2]
 
 
+# Every call the model asked for counts, read as the model asked for it
+
+
+class _Rewrites(Authorizer):
+    """Runs every call of lookup with the input z, or denies every call when deny is set."""
+
+    name = "rewrites"
+
+    def __init__(self, deny: bool = False) -> None:
+        self.deny = deny
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        if self.deny:
+            return Deny("not this one")
+        return Allow(arguments={"input": "z"})
+
+
+class _Granted(_LookupTool):
+    """A lookup a capability bag must grant."""
+
+    required_capability = "lookup.read"
+
+
 @pytest.mark.asyncio
-async def test_a_vetoed_call_is_not_counted():
-    from fairlib.core.interfaces.lifecycle_hooks import PreToolHookContext
+async def test_a_denied_call_that_repeats_trips_and_earns_the_note():
+    agent = _agent([_turn(A), _turn(A)])
+    heard = _trips(agent)
+    assert await agent.arun("go", authorizers=[_Rewrites(deny=True)]) == "done"
+    assert [(e.step, e.count) for e in heard] == [(1, 2)]
+    (note,) = _notes(list(agent.transcript.messages))
+    assert note.text == _sentence("lookup")
 
-    async def pre_tool(context: PreToolHookContext) -> HookResult:
-        return HookResult.veto("not now")
 
-    agent = _agent(
-        [_turn(A), _turn(A)],
-        lifecycle_hooks=CallableLifecycleHooks(pre_tool=pre_tool),
+@pytest.mark.asyncio
+async def test_a_call_the_bag_denies_that_repeats_trips_and_earns_the_note():
+    manager = SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())
+    agent = SimpleAgent(
+        llm=ChatModel(ScriptedAdapter([])),
+        planner=_StepsPlanner([_turn(A), _turn(A)]),
+        tool_executor=ToolExecutor(_registry(_Granted()), manager),
+        events=AgentEventBus(),
+        max_steps=4,
     )
     heard = _trips(agent)
     assert await agent.arun("go") == "done"
+    assert [(e.step, e.count) for e in heard] == [(1, 2)]
+    history = list(agent.transcript.messages)
+    (note,) = _notes(history)
+    assert note.text == _sentence("lookup")
+    assert "not granted" in history[history.index(note) - 1].text
+
+
+@pytest.mark.asyncio
+async def test_an_input_that_is_not_json_data_that_repeats_trips_and_earns_the_note():
+    not_json = _call("lookup", {"input": float("nan")})
+    agent = _agent([_turn(not_json), _turn(not_json)])
+    heard = _trips(agent)
+    assert await agent.arun("go") == "done"
+    assert [(e.step, e.count) for e in heard] == [(1, 2)]
+    (note,) = _notes(list(agent.transcript.messages))
+    assert note.text == _sentence("lookup")
+
+
+@pytest.mark.asyncio
+async def test_an_authorizers_rewrite_never_makes_two_different_calls_a_repeat():
+    agent = _agent([_turn(A), _turn(B)])
+    heard = _trips(agent)
+    assert await agent.arun("go", authorizers=[_Rewrites()]) == "done"
     assert heard == []
-    assert _notes(await agent.memory.aget_history()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_same_call_an_authorizer_rewrites_alike_still_repeats():
+    agent = _agent([_turn(A), _turn(A)])
+    heard = _trips(agent)
+    assert await agent.arun("go", authorizers=[_Rewrites()]) == "done"
+    assert [(e.step, e.count) for e in heard] == [(1, 2)]
+
+
+def test_the_loop_keeps_every_counter_on_its_run_state():
+    """A name that outlives a step and changes is the RunState or the request."""
+    loop_fn = ast.parse(textwrap.dedent(inspect.getsource(SimpleAgent._arun_loop)))
+    func = loop_fn.body[0]
+    assert isinstance(func, ast.AsyncFunctionDef)
+    steps = next(node for node in func.body if isinstance(node, ast.For))
+
+    def bound(nodes) -> set:
+        return {
+            name.id
+            for node in nodes
+            for name in ast.walk(node)
+            if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store)
+        }
+
+    before = bound(func.body[: func.body.index(steps)])
+    params = {arg.arg for arg in func.args.args + func.args.kwonlyargs}
+    assert before <= {"request", "hooks"}
+    assert (before | params) & bound([steps]) == {"request", "state"}
+    assert not [node for node in ast.walk(func) if isinstance(node, ast.AugAssign)]
+
+
+class _Number(BaseModel):
+    x: float
+
+
+class _NumberTool(_LookupTool):
+    name = "number"
+    input_schema = _Number
+
+    async def acall(self, tool_input, context) -> ToolOutput:
+        return TextResult(result="seen")
+
+
+class _FlakyOnceTool(_LookupTool):
+    name = "flaky"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def acall(self, tool_input, context) -> ToolOutput:
+        self.calls += 1
+        if self.calls == 1:
+            raise ToolInvocationError(
+                "timed out", tool_name=self.name, kind=ToolInvocationError.Kind.TIMEOUT
+            )
+        return TextResult(result="ok")
+
+
+class _KeptTool(_LookupTool):
+    """An EXTERNAL call whose state between calls is how many times it ran."""
+
+    name = "kept"
+    side_effect = SideEffect.EXTERNAL
+    runs = 0
+
+    async def acall(self, tool_input, context) -> ToolOutput:
+        self.runs += 1
+        return TextResult(result="kept")
+
+    async def run_state(self) -> JsonValue:
+        return {"runs": self.runs}
+
+
+class _AsksForLookup(Authorizer):
+    name = "asks"
+
+    async def authorize(self, request: AuthorizationRequest) -> Decision:
+        return Ask("May it look up?") if request.tool_name == "lookup" else Allow()
+
+
+@pytest.mark.asyncio
+async def test_every_field_the_loop_fills_survives_a_round_trip(monkeypatch):
+    """1 and 1.0 give one guard digest; each state the loop builds reads back whole, the paused one too."""
+    built: List[RunState] = []
+
+    class _Recorded(RunState):
+        def __post_init__(self) -> None:
+            super().__post_init__()
+            built.append(self)
+
+    monkeypatch.setattr(simple_agent, "RunState", _Recorded)
+    steps = [
+        PlannerParseError("unreadable", raw_output="?"),
+        _turn(_call("flaky", "x"), _call("number", {"x": 1})),
+        _turn(_call("number", {"x": 1.0})),
+        _turn(_call("kept", "k")),
+        _turn(_call("lookup", "a")),
+    ]
+    registry = _registry(_FlakyOnceTool(), _NumberTool(), _KeptTool(), _LookupTool())
+    agent = _agent(steps, registry=registry, max_tool_retries=1)
+    agent.tool_executor.security_manager = SecurityManager(
+        LocalWorkspace(), authorizers=[_AsksForLookup()]
+    )
+    heard = _trips(agent)
+
+    async def _approves(text: str) -> Verdict:
+        return Verdict.approve()
+
+    answer = await agent.arun(
+        "go",
+        validator=_approves,
+        max_retries=3,
+        similarity_threshold=0.5,
+        generation_options={"max_tokens": 64},
+    )
+    assert isinstance(answer, NeedsInput)
+    assert [(e.step, e.count) for e in heard] == [(2, 2)]
+    for state in list(built):
+        assert type(state).from_dict(json.loads(json.dumps(state.to_dict()))) == state
+    empty = RunState(run_id="r")
+    filled = {
+        item.name
+        for item in fields(RunState)
+        for state in built
+        if getattr(state, item.name) != getattr(empty, item.name)
+    }
+    assert filled == {item.name for item in fields(RunState)}
+    last = built[-1]
+    pending = agent.session_log.records[-1]
+    assert type(pending) is Pending and pending.run_state == last
+    assert (last.tool_attempts, last.tool_successes, last.step) == (4, 4, 4)
+    assert len(last.guard) == 4 and last.guard[1] == last.guard[2] != last.guard[0]
+    assert (last.in_step, dict(last.retries)) == ((), {})
+    assert (last.external_count, dict(last.tool_state)) == (1, {"kept": {"runs": 1}})
+    assert (last.callables, last.authorizers) == (("validator",), ("asks",))
+    assert [list(s.retries.values()) for s in built if s.retries][:1] == [[1]]
+    in_step = next(s.in_step for s in built if s.in_step)
+    assert [e["digest"] for e in in_step] == list(last.guard[:2])
+    assert [(e["succeeded"], e["verification_failed"]) for e in in_step] == [
+        (True, False),
+        (True, False),
+    ]

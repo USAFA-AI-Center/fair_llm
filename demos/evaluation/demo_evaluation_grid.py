@@ -1,14 +1,14 @@
-# <NOT_REVIEWED>
+# demos/evaluation/demo_evaluation_grid.py
 """
 Evaluate your own agent on your own tasks, and compare two versions of it.
 
 Overview:
     An evaluation runs an agent on tasks you declare and records what
     happened. The demo declares three arithmetic word problems as TaskSpec
-    entries, each with a checker that reads only the final answer, and
-    writes one AbstractEvaluationComposition whose build_agent returns a new
-    SimpleAgent for every run. The same composition, built with and without
-    the calculator tool, gives two versions of the agent. arun_cell runs
+    entries, each with an async checker that reads only the final answer, and
+    writes one async builder that returns a new SimpleAgent for every run. The
+    same builder, made with and without the calculator tool, gives two
+    versions of the agent. arun_cell runs
     each version over the three tasks as one cell, named by its label, and
     writes the cell's evidence to a directory of its own. write_report then
     reads every cell under the output folder and writes SUMMARY.md, one row
@@ -17,24 +17,28 @@ Overview:
 Teaches:
     - TaskSpec(task_id=, prompt=, check=): one task the agent is evaluated
         on; the agent receives the prompt and never sees the checker
-    - Checker: a function of the final answer and the run's workspace that
-        decides success after the run
-    - AbstractEvaluationComposition.build_agent: returns a new agent for
-        each run of a task, declared to return BaseAgent
-    - arun_cell(composition, tasks, out_dir=, label=): runs every task once
+    - Checker: an async function that reads a CheckContext (the final answer,
+        the run's workspace and its trace) and returns a CheckResult after the
+        run
+    - CheckResult(passed=, reason=): the verdict, and why, kept as evidence
+    - AgentBuilder: an async function of a task and its workspace that returns
+        a new agent for each run of the task
+    - arun_cell(builder, tasks, out_dir=, label=): runs every task once
         and returns a CellResult
     - CellResult.directory, CellResult.successes and CellResult.tasks: where
         the cell's evidence is (tasks.jsonl, calls.jsonl, cell.json), how
         many tasks passed, and one TaskResult per task
-    - TaskResult: the verdict, the answer, and the step, model-call and
-        tool-call counts read from the run's typed events
+    - TaskResult: the verdict and its reason, the answer, and the step,
+        model-call and tool-call counts read from the run's typed events
     - write_report: writes SUMMARY.md over every cell in the output folder
 
 You will see:
     For each version, the cell's evidence directory and its files, then for
-    each task the verdict, the counts and the agent's answer. Last, the
-    SUMMARY.md table with one row for "calculator" and one for "no-tools".
-    The evidence stays in demos/evaluation/outputs/ to open after the run.
+    each task the verdict, the counts, the agent's answer and the checker's
+    reason. Last, the SUMMARY.md table with one row for "calculator" and one
+    for "no-tools". The evidence stays in demos/evaluation/outputs/ to open
+    after the run. The calculator version passes where the no-tools
+    version's arithmetic fails.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -47,25 +51,28 @@ Run:
 
 import asyncio
 import os
+import re
 from pathlib import Path
 
 from fairlib import (
-    AbstractChatModel,
-    AbstractEvaluationComposition,
-    BaseAgent,
+    AbstractAgent,
+    AgentBuilder,
+    ChatModel,
+    CheckContext,
+    Checker,
+    CheckResult,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     TaskSpec,
     ToolRegistry,
-    WorkingMemory,
     arun_cell,
     write_report,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 OUT_DIR = Path(__file__).parent / "outputs"
 
 ROLE = (
@@ -74,26 +81,21 @@ ROLE = (
 )
 
 
-def mentions(answer: str, number: str) -> bool:
-    """Whether the answer states number, with thousands separators ignored."""
-    return number in answer.replace(",", "")
-
-
-# Each checker reads only the final answer; these tasks write no files, so
+# The checker reads only the final answer; these tasks write no files, so
 # the workspace goes unread.
-def pencils_are_correct(answer: str, workspace: Path) -> bool:
-    """37 boxes of 144 pencils is 5328; 5328 - 1250 = 4078."""
-    return mentions(answer, "4078")
+def states(number: str) -> Checker:
+    """A checker: whether the final answer states number as a number token,
+    thousands separators ignored."""
 
+    async def check(context: CheckContext) -> CheckResult:
+        numbers = re.findall(r"\d+(?:\.\d+)?", context.answer.replace(",", ""))
+        if number in numbers:
+            return CheckResult(passed=True, reason=f"the final answer states {number}")
+        return CheckResult(
+            passed=False, reason=f"the final answer does not state {number}"
+        )
 
-def product_is_correct(answer: str, workspace: Path) -> bool:
-    """3847 * 2916 = 11217852."""
-    return mentions(answer, "11217852")
-
-
-def fuel_is_correct(answer: str, workspace: Path) -> bool:
-    """1374 miles at 28.5 miles per gallon is 48.21 gallons, to two places."""
-    return mentions(answer, "48.21")
+    return check
 
 
 TASKS = [
@@ -103,12 +105,14 @@ TASKS = [
             "A school orders 37 boxes of 144 pencils each and hands out "
             "1250 pencils. How many pencils are left?"
         ),
-        check=pencils_are_correct,
+        # 37 boxes of 144 is 5328; 5328 - 1250 = 4078.
+        check=states("4078"),
     ),
     TaskSpec(
         task_id="product",
         prompt="What is 3847 multiplied by 2916?",
-        check=product_is_correct,
+        # 3847 * 2916 = 11217852.
+        check=states("11217852"),
     ),
     TaskSpec(
         task_id="fuel",
@@ -116,48 +120,45 @@ TASKS = [
             "A truck drives 1374 miles and gets 28.5 miles per gallon. "
             "How many gallons does it use, rounded to two decimal places?"
         ),
-        check=fuel_is_correct,
+        # 1374 / 28.5 = 48.21, to two places.
+        check=states("48.21"),
     ),
 ]
 
 
-class ArithmeticAgents(AbstractEvaluationComposition):
-    """Builds a new arithmetic agent for every run, with or without the calculator."""
+def arithmetic_agents(llm: ChatModel, with_calculator: bool) -> AgentBuilder:
+    """A builder of new arithmetic agents, with or without the calculator."""
 
-    def __init__(self, llm: AbstractChatModel, with_calculator: bool) -> None:
-        self.llm = llm
-        self.with_calculator = with_calculator
-
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
-        # A new registry, planner and memory on every call, so no run sees
-        # another run's history.
+    async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
+        # A new registry, planner and agent, with its own session log, on
+        # every call, so no run sees another run's history.
         registry = ToolRegistry()
-        if self.with_calculator:
-            registry.register_tool(SafeCalculatorTool())
-        planner = ReActPlanner(self.llm, registry)
+        if with_calculator:
+            registry.register_tool(SimpleCalculatorTool())
+        planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(ROLE)
-        return SimpleAgent(
-            llm=self.llm, planner=planner, memory=WorkingMemory(), max_steps=6
-        )
+        return SimpleAgent(llm=llm, planner=planner, max_steps=6)
+
+    return build
 
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     # Two versions of the agent, each run over the same tasks as one cell.
     print("\nRunning the calculator version...")
     calculator_cell = await arun_cell(
-        ArithmeticAgents(llm, with_calculator=True),
+        arithmetic_agents(llm, with_calculator=True),
         TASKS,
         out_dir=OUT_DIR,
         label="calculator",
     )
     print("Running the no-tools version...")
     no_tools_cell = await arun_cell(
-        ArithmeticAgents(llm, with_calculator=False),
+        arithmetic_agents(llm, with_calculator=False),
         TASKS,
         out_dir=OUT_DIR,
         label="no-tools",
@@ -175,6 +176,7 @@ async def main() -> None:
                 f"model calls: {result.model_calls}, tool calls: {result.tool_calls}"
             )
             print(f"    answer: {result.answer}")
+            print(f"    reason: {result.reason}")
             if result.error_type is not None:
                 print(f"    error: {result.error_type}: {result.error_text}")
 

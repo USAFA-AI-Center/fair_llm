@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # fairlib/core/limits.py
 """Read the opt-in caps and hygiene switches from central settings.
 
@@ -19,11 +18,12 @@ exact_isinstance classifies them, and optional_int, optional_float, and
 optional_str keep an untrusted scalar only when it already is that type,
 dropping it to None otherwise, all without trusting the object to
 describe itself. exact_int reads an integer setting or argument the same
-way, refusing what it does not keep.
+way, refusing what it does not keep, and checked refuses an argument whose
+real type is not the one its taker takes.
 """
 
 import math
-from typing import Mapping, Optional, TypeGuard, TypeVar, cast, overload
+from typing import Callable, Mapping, Optional, TypeGuard, TypeVar, cast, overload
 
 __all__ = [
     "bounded",
@@ -37,6 +37,7 @@ __all__ = [
     "limit",
     "limit_float",
     "named_limits",
+    "object_text",
     "optional_float",
     "optional_int",
     "optional_str",
@@ -330,10 +331,13 @@ def exact_isinstance(value: object, types: "type | tuple[type, ...]") -> bool:
     property that raises or returns something else; except clauses match
     on type(value), and so does this. Use it to classify a caught exception
     that a plugin, a provider, or a tool raised. Anything that still raises
-    reads as not an instance.
+    reads as not an instance, except RecursionError: an exhausted stack says
+    nothing of the type, and a walker over nested data has to see it.
     """
     try:
         return issubclass(type(value), types)
+    except RecursionError:
+        raise
     except Exception:
         return False
 
@@ -348,6 +352,22 @@ def type_name(value: object, fallback: str = "object") -> str:
         return exact_str(type(value).__name__)
     except Exception:  # a hostile metaclass must not break the caller's error path
         return fallback
+
+
+def checked(value: object, kind: "type[_T]", owner: str, hint: str = "") -> _T:
+    """Return value when its real type is kind or a subclass, else raise ConfigurationError.
+
+    The refusal names owner, kind and the type got, followed by hint, which
+    says how to make one when the type alone does not.
+    """
+    from fairlib.core.errors import ConfigurationError
+
+    if exact_isinstance(value, kind):
+        return value
+    article = "an" if kind.__name__[0] in "AEIOU" else "a"
+    raise ConfigurationError(
+        f"{owner} takes {article} {kind.__name__}; got {type_name(value)}.{hint}"
+    )
 
 
 def exception_type_name(exc: BaseException) -> str:
@@ -381,6 +401,21 @@ def exception_text(exc: BaseException) -> str:
     except Exception:  # a hostile __str__ must not break the caller's error path
         return f"<unrenderable {exception_type_name(exc)}>"
     return bounded(text, _EXCEPTION_TEXT_CHARS)
+
+
+def object_text(value: object, convert: Callable[[object], str] = exact_str) -> str:
+    """Return convert(value) as an exact str, never raising an Exception.
+
+    An object a plugin, a tool or a worker hands over renders through its own
+    __str__, __repr__ or __format__, and one of those can raise. Such an
+    object reads as "<unrenderable T>", T being its type's name (type_name).
+    convert is exact_str unless the caller names another conversion, such as
+    repr. The text is not bounded; a caller that caps it uses bounded.
+    """
+    try:
+        return exact_str(convert(value))
+    except Exception:  # a hostile conversion must not break the caller's error path
+        return f"<unrenderable {type_name(value)}>"
 
 
 def bounded(text: object, cap: Optional[int]) -> str:

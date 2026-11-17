@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# demos/file_tools/demo_agentic_search.py
 """
 An agent answers questions about a file tree by searching it.
 
@@ -6,38 +6,37 @@ Overview:
     The demo writes a small project into a temporary folder and gives one
     agent ListDirTool, GlobTool, GrepTool and ReadFileTool, all confined to
     that folder. It asks six questions, one per file, each with a fresh
-    WorkingMemory, so the agent finds every answer by listing, searching and
-    reading. A named format instruction, survey_first, tells it to look at
-    every path before narrowing.
+    agent and session log, so the agent finds every answer by searching and
+    reading.
 
 Teaches:
     - ListDirTool, GlobTool, GrepTool and ReadFileTool: read-only file tools
         confined to one folder
-    - ReadFileTool(max_bytes=): the most bytes of a file one read returns
-    - ToolCallPostEvent.output: each call's typed result, a DirListing,
-        GlobMatches, GrepResult or FileContent
+    - ToolCallPostEvent.output: each call's typed result, printed by its fields
     - AgentEventBus: one bus shared by every question's agent
 
 You will see:
     Each tool call with its input and the fields of its typed result (the
-    entries listed, the paths matched, the lines grepped, the text read),
+    paths matched, the lines grepped, the text read),
     then the agent's answer, which names the files it drew on.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 30 GB
-    - Model: Qwen/Qwen2.5-14B-Instruct
+    - Hardware: two GPUs, about 60 GB in total
+    - Model: qwen3-coder-30b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/file_tools/demo_agentic_search.py
 """
 
 import asyncio
+import os
 import tempfile
 from pathlib import Path
 
 from fairlib import (
     AgentEventBus,
+    ChatModel,
     DirListing,
     FileContent,
     GlobMatches,
@@ -54,14 +53,12 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
 # The local model that drives the search
-MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
-# The most bytes of a file one read_file call returns; a longer file comes back
-# cut, with FileContent.truncated set and size_bytes giving its whole size.
+# The most bytes of a file one read_file call returns
 READ_MAX_BYTES = 4096
 
 # A small self-contained project the agent will navigate. Every QUESTION below
@@ -85,7 +82,7 @@ FIXTURE_FILES = {
     "catalog/products.py": (
         'PRODUCTS = {\n    "widget": 9.99,\n    "gadget": 14.50,\n}\n'
     ),
-    "notes.txt": "Remember to revisit the tax rate before launch.\n",
+    "notes.txt": "TODO: revisit the tax rate before launch.\n",
 }
 
 # One question per file in FIXTURE_FILES, each phrased by content rather than by
@@ -125,7 +122,8 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
             print(f"      {match.path}")
     elif isinstance(output, GrepResult):
         print(
-            f"    GrepResult for /{output.pattern}/: {len(output.matches)} lines, "
+            f"    GrepResult for /{output.pattern}/: {output.searched_count} "
+            f"files searched, {len(output.matches)} lines, "
             f"truncated={output.truncated}"
         )
         for match in output.matches:
@@ -157,8 +155,8 @@ async def main():
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -197,13 +195,12 @@ async def main():
             print("=" * 60)
             print(f"Question {index}/{len(QUESTIONS)}:\n  {question}\n")
             print("Running agentic search...\n")
-            # A fresh agent and working memory per question: nothing found for
+            # A fresh agent and session log per question: nothing found for
             # an earlier question is in context, so each answer must be searched.
             agent = SimpleAgent(
                 llm=llm,
                 planner=planner,
                 tool_executor=executor,
-                memory=WorkingMemory(),
                 max_steps=12,
                 events=bus,
             )

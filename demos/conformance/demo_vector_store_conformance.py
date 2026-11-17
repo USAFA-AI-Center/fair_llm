@@ -1,29 +1,33 @@
-# <NOT_REVIEWED>
+# demos/conformance/demo_vector_store_conformance.py
 """
 Write your own vector store, prove it with the conformance suite, then search it from an agent.
 
 Overview:
     The demo writes CosineVectorStore, a vector store in plain Python that
-    ranks documents by cosine similarity and reads metadata filters the way
-    AbstractVectorStore states them. The vector-store conformance suite
+    ranks documents by cosine similarity and reads metadata filters through
+    fairlib's own check. The vector-store conformance suite
     checks it and prints a line per check. The same class then holds a
     small lab handbook embedded with a sentence-transformers model, answers
     one filtered search, and backs an agent's knowledge-base search tool.
 
 Teaches:
-    - AbstractVectorStore: add_documents and similarity_search are the two
-        methods a store implements
-    - AbstractVectorStore.checked_metadata_filter: refuses a filter outside
-        the shared vocabulary and hands the store plain values to match
-    - VectorStoreConformanceCase and check_vector_store_conformance: build
-        a fresh store from the suite's embedder and check every filter rule;
+    - AbstractVectorStore: aadd_documents, asimilarity_search, adelete and
+        aclear are the four async methods a store implements
+    - checked_document_metadata: refuses document metadata that is not scalars
+    - checked_embedding_batch and checked_vector_length: refuse an embedder
+        answer the store cannot keep or compare
+    - checked_metadata_filter and metadata_matches: refuse a filter outside the
+        shared vocabulary, and match a document's metadata against it
+    - VectorStoreCase and check_conformance: make builds a fresh store from
+        the suite's embedder for each check, and every filter rule is checked;
         the report's findings carry each check's status
     - SimpleRetriever and RAGQueryTool: the seams a store is passed to
 
 You will see:
-    The suite's checks, each passed, then the passages a filtered search
-    returns, then the agent's knowledge-base search with the numbered
-    passages it read and its answer, which only the handbook holds.
+    The suite's checks, each passed, then the passages a search returns with
+    no filter and with a filter that leaves out the best hit's topic, then the
+    agent's knowledge-base search with the numbered passages it read and its
+    answer, which only the handbook holds.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,rag]"
@@ -37,12 +41,12 @@ Run:
 import asyncio
 import math
 import os
-from enum import Enum
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, List, Mapping, Optional, Tuple
 
 from fairlib import (
     AbstractEmbedder,
     AbstractVectorStore,
+    ChatModel,
     Document,
     HuggingFaceAdapter,
     RAGQueryTool,
@@ -54,12 +58,16 @@ from fairlib import (
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    VectorStoreConformanceCase,
-    WorkingMemory,
-    check_vector_store_conformance,
+    VectorStoreCase,
+    check_conformance,
+    checked_document_metadata,
+    checked_embedding_batch,
+    checked_metadata_filter,
+    checked_vector_length,
+    metadata_matches,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 HANDBOOK = (
     Document(
@@ -69,7 +77,7 @@ HANDBOOK = (
     ),
     Document(
         "Keys to the printer room are signed out from the lab manager, "
-        "Ms. Ortiz, in room 2J14.",
+        "Austin Smith, in room 2J14.",
         {"topic": "facilities", "page": 4},
     ),
     Document(
@@ -94,25 +102,6 @@ HANDBOOK = (
 QUESTION = "When does the printer room open on Saturdays, and who do I get a key from?"
 
 
-def same_value(actual: Any, wanted: Any) -> bool:
-    """One metadata value against one filter value, by the shared vocabulary."""
-    if isinstance(actual, Enum):
-        actual = actual.value
-    # True == 1 in Python, so a bool is kept apart from a number first.
-    if (type(actual) is bool) != (type(wanted) is bool):
-        return False
-    return actual == wanted
-
-
-def matches(metadata: Mapping[str, Any], checked: Dict[str, Any]) -> bool:
-    """Every filter key matches; a tuple is a membership, anything else equality."""
-    for key, wanted in checked.items():
-        options = wanted if type(wanted) is tuple else (wanted,)
-        if not any(same_value(metadata.get(key), option) for option in options):
-            return False
-    return True
-
-
 def cosine(a: List[float], b: List[float]) -> float:
     norms = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
     return sum(x * y for x, y in zip(a, b)) / norms if norms else 0.0
@@ -125,31 +114,65 @@ class CosineVectorStore(AbstractVectorStore):
         self.embedder = embedder
         self.entries: List[Tuple[Document, List[float]]] = []
 
-    def add_documents(self, documents: List[Document]) -> None:
-        vectors = self.embedder.embed_documents([d.page_content for d in documents])
-        self.entries.extend(zip(documents, vectors))
+    async def aadd_documents(self, documents: List[Document]) -> None:
+        # Metadata is scalars only. Checking every document first means a call
+        # holding a bad one stores nothing.
+        checked = [
+            Document(d.page_content, checked_document_metadata(d.metadata))
+            for d in documents
+        ]
+        # An embedder's short answer would lose a document, and a vector of
+        # another length would cut a comparison short, so fairlib's checks refuse
+        # both before anything is kept.
+        vectors = checked_embedding_batch(
+            await self.embedder.aembed_documents([d.page_content for d in checked]),
+            len(checked),
+        )
+        if checked and self.entries:
+            checked_vector_length(vectors[0], len(self.entries[0][1]))
+        self.entries.extend(zip(checked, vectors))
 
-    def similarity_search(
+    async def asimilarity_search(
         self,
         query: str,
         k: int = 5,
         *,
         metadata_filter: Optional[Mapping[str, Any]] = None,
-        **kwargs: Any,
     ) -> List[Document]:
         # The filter is checked before anything is searched, so a filter
         # outside the vocabulary is refused with ConfigurationError even on
-        # an empty store. What comes back holds only str, int, float, bool
-        # and tuples of them.
-        checked = self.checked_metadata_filter(metadata_filter)
-        query_vector = self.embedder.embed_query(query)
+        # an empty store.
+        checked = checked_metadata_filter(metadata_filter)
+        if not query or k < 1 or not self.entries:
+            return []
+        query_vector = checked_vector_length(
+            await self.embedder.aembed_query(query), len(self.entries[0][1])
+        )
         scored = [
             (cosine(query_vector, vector), document)
             for document, vector in self.entries
-            if matches(document.metadata, checked)
+            if metadata_matches(document.metadata, checked)
         ]
         scored.sort(key=lambda pair: pair[0], reverse=True)
         return [document for _, document in scored[:k]]
+
+    async def adelete(self, metadata_filter: Mapping[str, Any]) -> int:
+        # required=True refuses None and an empty filter, so a delete always
+        # names what it removes.
+        checked = checked_metadata_filter(metadata_filter, required=True)
+        kept = [
+            entry
+            for entry in self.entries
+            if not metadata_matches(entry[0].metadata, checked)
+        ]
+        removed = len(self.entries) - len(kept)
+        self.entries = kept
+        return removed
+
+    async def aclear(self) -> None:
+        # The one call that empties the store, documents with no metadata
+        # included, since no filter can name them.
+        self.entries = []
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -162,29 +185,31 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
 
 async def main() -> None:
     print("The conformance suite")
-    report = check_vector_store_conformance(
-        VectorStoreConformanceCase("CosineVectorStore", CosineVectorStore)
-    )
+    report = await check_conformance(VectorStoreCase(make=CosineVectorStore))
     print(
         f"{report.subject}: {len(report.findings)} checks, "
-        f"{len(report.failures)} failed, {len(report.skipped)} skipped"
+        f"{len(report.failures)} failed, {len(report.not_observed)} not observed"
     )
+    width = max(len(finding.status.value) for finding in report.findings)
     for finding in report.findings:
-        line = f"  {finding.status.value:7} {finding.check}"
-        print(f"{line}: {finding.detail}" if finding.detail else line)
+        print(f"  {finding.status.value:{width}} {finding.check}: {finding.detail}")
 
     print("\nThe handbook in the same store, with a real embedder")
     store = CosineVectorStore(SentenceTransformerEmbedder())
-    store.add_documents(list(HANDBOOK))
+    await store.aadd_documents(list(HANDBOOK))
     search = "Where do I log the filament?"
-    wanted = {"topic": ("facilities", "computing")}
-    print(f"similarity_search({search!r}, k=2, metadata_filter={wanted}):")
-    for document in store.similarity_search(search, k=2, metadata_filter=wanted):
-        print(f"  page {document.metadata['page']}: {document.page_content}")
+    # The filter leaves out the facilities pages, the best hit among them.
+    for wanted in (None, {"topic": ("computing", "social")}):
+        print(f"asimilarity_search({search!r}, k=2, metadata_filter={wanted}):")
+        for document in await store.asimilarity_search(
+            search, k=2, metadata_filter=wanted
+        ):
+            meta = document.metadata
+            print(f"  page {meta['page']} ({meta['topic']}): {document.page_content}")
 
     print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     registry = ToolRegistry()
     registry.register_tool(RAGQueryTool(SimpleRetriever(store), top_k=3))
@@ -197,7 +222,6 @@ async def main() -> None:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=4,
     )
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/wall_clock.py
 """A wall-clock bound for tests that pin a linear cost."""
 
 import signal

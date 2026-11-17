@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/test_dependency_declarations.py
 """The declared dependency set matches what fairlib imports.
 
 Two rules, read from pyproject.toml without installing anything: packages
@@ -125,7 +125,7 @@ def test_the_import_walk_sees_third_party_modules() -> None:
 
 
 # The ruled lightweight base: what fairlib's always-loaded core imports.
-BASE = {"httpx", "pydantic", "pyyaml", "typing-extensions"}
+BASE = {"httpx", "pydantic", "pyyaml"}
 
 # The ruled extras: one per optional backend, an alias, the union and the tools.
 EXTRAS = {
@@ -162,10 +162,9 @@ FLOORS = {
     "httpx": "0.28.1",
     "pydantic": "2.12",
     "pyyaml": "6.0",
-    "typing-extensions": "4.16",
     "openai": "1.60",
     "anthropic": "1.0",
-    "google-genai": "1.30",
+    "google-genai": "1.50.1",
     "sympy": "1.13.1",
     "numpy": "1.26",
     "pandas": "2.2",
@@ -183,7 +182,7 @@ FLOORS = {
     "pdf2image": "1.17",
     "pdfplumber": "0.11",
     "pytesseract": "0.3.10",
-    "mcp": "1.20",
+    "mcp": "1.30",
     "xgrammar": "0.2.0",
 }
 
@@ -263,7 +262,7 @@ def test_every_guard_names_an_extra_that_installs_its_package() -> None:
     for path, extra, package in _guards():
         assert isinstance(package, str), path
         names = {_normalize(name.strip()) for name in package.split(",")}
-        provided = BASE if extra is None else _extra_closure(str(extra))
+        provided = _extra_closure(str(extra))
         if not names <= provided:
             wrong.append(
                 f"{path.relative_to(ROOT)}: {extra} does not install {package}"

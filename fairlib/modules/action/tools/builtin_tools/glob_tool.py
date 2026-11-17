@@ -1,5 +1,4 @@
-# <NOT_REVIEWED>
-# action/tools/builtin_tools/glob_tool.py
+# fairlib/modules/action/tools/builtin_tools/glob_tool.py
 
 """
 The glob tool: find files by name pattern, most-recently-modified first.
@@ -14,7 +13,7 @@ from typing import Annotated, List
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedFileTool,
     checked_relative_pattern,
@@ -73,7 +72,9 @@ class GlobTool(RootedFileTool):
     input_schema = GlobInput
     output_schema = GlobMatches
 
-    async def acall(self, tool_input: GlobInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: GlobInput, context: ToolCallContext
+    ) -> ToolOutput:
         pattern = tool_input.pattern.strip()
         if not pattern:
             raise ToolInvocationError(

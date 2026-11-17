@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/planning/test_final_answer_body.py
 """A key-value final answer's body, read by the parser and the stream filter alike.
 
 The body is the text after tool_input: through the end of the response, and
@@ -15,11 +15,12 @@ import json
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.planner import ReplyFormat
 from fairlib.core.message import FinalAnswer
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
 HEAD = "Thought: I have what I need.\nAction:\ntool_name: final_answer\n"
@@ -132,7 +133,9 @@ def _chunkings(text: str) -> list[list[str]]:
 
 def _key_value_planner() -> ReActPlanner:
     return ReActPlanner(
-        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=ToolRegistry(),
+        reply_format=ReplyFormat.KEY_VALUE,
     )
 
 
@@ -143,7 +146,9 @@ def _key_value_parse(text: str) -> FinalAnswer:
 
 
 def _react_parse(text: str) -> FinalAnswer:
-    step = ReActPlanner(llm=None, tool_registry=ToolRegistry())._parse_response(text)
+    step = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )._parse_response(text)
     assert isinstance(step, FinalAnswer)
     return step
 
@@ -220,7 +225,7 @@ def test_a_whitespace_only_body_is_refused_and_streams_nothing(body):
 def test_the_parser_reads_only_the_text_object(case_id, text, answer):
     planner = _key_value_planner()
     if case_id in _STRICT_READ:
-        assert planner._parse_response(text).text == answer
+        assert _key_value_parse(text).text == answer
         return
     with pytest.raises(PlannerParseError):
         planner._parse_response(text)

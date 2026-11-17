@@ -1,14 +1,13 @@
-# <NEEDS_WORK>
-# fairlib.modules.action/tools/run_python_tool.py
+# fairlib/modules/action/tools/run_python_tool.py
 """
 Run-Python tool.
 
 Runs a Python file of the tool's root as a script in an isolated child, as
 python <file> would from the root. The tool itself runs in the agent's
 process: it reads every file of its root there and runs fairlib's driver,
-code_drivers.run_script, through the security manager's arun_bounded at
+code_drivers.run_script, through the call's workspace, run_entry_point at
 IsolationLevel.ISOLATED. The files reach the driver as its arguments, plain
-data. The driver checks its own confinement, writes the files as copies in a
+data. The driver reads its level, writes the files as copies in a
 run directory of its own, runs the entry file there with runpy, and returns
 its exit code and its captured output, which become a PythonRunResult here.
 """
@@ -19,9 +18,9 @@ from pydantic import AfterValidator, BaseModel, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ResourceBoundExceededError
-from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.limits import bounded
 from fairlib.core.sandbox import Bound, BoundedResult
+from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedCodeTool,
     checked_relative_path,
@@ -146,13 +145,14 @@ class RunPythonTool(RootedCodeTool):
     interpreter's bytecode cache. A link out of the root or to a directory,
     a broken link, a special file, an unreadable file and files past what
     one run may send are refused, typed and naming the path; nothing is
-    skipped silently. The files reach the child through the security
-    manager bound for the dispatch (the executor binds its own): its
-    arun_bounded runs fairlib's driver, code_drivers.run_script, at
-    IsolationLevel.ISOLATED, which runs on Linux x86_64 with Landlock ABI 4
-    or later and seccomp. The driver checks its own confinement, so the
-    run needs fairlib's isolated worker, as ShellTool does. Where no
-    manager is bound, or it cannot reach that level, the call raises
+    skipped silently. The files reach the child through the call's
+    workspace, which the executor builds from its security manager: the
+    tool declares exec_isolation as IsolationLevel.ISOLATED, and
+    context.workspace.run_entry_point runs fairlib's driver,
+    code_drivers.run_script, at that level on the manager's workspace, held
+    to one BoundedRunEvent. The driver reads the level it runs at and
+    refuses below it. Where no manager is bound, or its workspace cannot
+    reach that level, the workspace refuses the call with
     SandboxUnavailableError.
 
     The child is never granted the root, by design: the driver writes the
@@ -162,15 +162,22 @@ class RunPythonTool(RootedCodeTool):
 
     wall_seconds is required and greater than 0, a deliberate exception to
     fairlib's limits being off by default, for the code-running tools only:
-    a run with no wall bound never returns from code that loops forever. A
-    run the wall bound ended is a result with timed_out true. Every other
-    failure of the run passes through as the manager raised it:
+    a run with no wall bound never returns from code that loops forever.
+    The workspace clamps it to the manager's compute_bounds=, limits.compute
+    and an entry named for the tool under bounded_tools= or
+    limits.compute.tools. A run the wall bound ended is a result with
+    timed_out true and an empty stdout; its stderr holds what the file
+    wrote to the process's own descriptors, either of them, before the
+    bound, then a note naming the bound. What it printed through sys.stdout
+    and sys.stderr is lost with the child. Every other failure of the run
+    passes through as the workspace raised it:
     SandboxWorkerError when the child died outside the file (os._exit in
     the file included), SandboxUnavailableError, and
     ResourceBoundExceededError for any bound but the wall.
 
-    The output is what the interpreter's sys.stdout and sys.stderr received;
-    output a program writes to the process's own descriptors is not in it.
+    The output of a run that ends on its own is what the interpreter's
+    sys.stdout and sys.stderr received; output a program writes to the
+    process's own descriptors is not in it.
     In both streams the files read by their paths relative to the root, as
     the model names them to its tools: the driver rewrites the absolute
     path of the child's own run directory out of them, and nothing else.
@@ -193,31 +200,32 @@ class RunPythonTool(RootedCodeTool):
     input_schema = RunPythonInput
     output_schema = PythonRunResult
 
-    async def acall(self, tool_input: RunPythonInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: RunPythonInput, context: ToolCallContext
+    ) -> ToolOutput:
         """Run the file as a script in an isolated child on copies of the root.
 
         Raises:
-            SandboxUnavailableError: No security manager is bound, or it
-                cannot run a child at the isolated level on this host.
+            SandboxUnavailableError: The call's workspace holds no backend,
+                as with no security manager bound, it cannot run a child at
+                the isolated level, or its result reports a weaker level.
             ToolInvocationError: The file is missing, outside the root or not
                 a regular file, or a file of the root cannot be sent.
             SandboxWorkerError: The child failed outside the file.
             ResourceBoundExceededError: A bound other than the wall stopped
                 the run.
         """
-        # A missing manager is refused before the root is read.
-        self._bound_manager()
         entry, files = await self._case_files(tool_input.file)
         try:
-            result = await self._run_driver(
-                _SCRIPT_DRIVER, {"files": files, "entry": entry}
+            result = await context.workspace.run_entry_point(
+                _SCRIPT_DRIVER, {"files": files, "entry": entry}, limits=self._bounds
             )
         except ResourceBoundExceededError as exc:
             if exc.bound is not Bound.WALL:
                 raise
             return PythonRunResult(
                 exit_code=None,
-                stdout=exc.stdout or "",
+                stdout="",
                 stderr=wall_stop_text(exc),
                 timed_out=True,
             )

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# fairlib/core/sandbox.py
 """Public types of the bounded subprocess seam.
 
 A security manager runs a registered entry point in a child process under
@@ -19,6 +19,7 @@ from types import FunctionType, MappingProxyType
 from typing import (
     Any,
     Callable,
+    Iterable,
     Mapping,
     Optional,
     TypeAlias,
@@ -29,7 +30,11 @@ from typing import (
 )
 from weakref import WeakSet
 
-from fairlib.core.errors import ConfigurationError, GrantKind, ToolInvocationError
+from fairlib.core.errors import (
+    ConfigurationError,
+    GrantKind,
+    ToolInvocationError,
+)
 from fairlib.core.limits import (
     _COUNT_CEILING,
     _SECONDS_CEILING,
@@ -50,13 +55,19 @@ __all__ = [
     "BoundedResult",
     "ComputeBounds",
     "DeniedGrant",
+    "ExecConfinement",
+    "ExecResult",
+    "Isolation",
     "IsolationLevel",
     "JsonValue",
     "PathGrants",
     "RaisedInChild",
+    "ToolRoute",
+    "ToolRouteKind",
     "bounded_entry_point",
     "is_bounded_entry_point",
     "isolation_satisfies",
+    "task_bound_refusal",
 ]
 
 
@@ -87,9 +98,10 @@ class IsolationLevel(Enum):
     working directory, changes no file's mode, owner, times or extended
     attributes, opens no network or listening socket
     (only a connected Unix stream pair, which takes no name), reads no
-    /proc, signals nothing outside its own process group, and reaches a
-    host path beyond those only through a capability bag grant. It may
-    still read file metadata, such as whether a path exists and its mode
+    /proc, signals nothing outside its own process group, leaves no process
+    alive once its run has returned, cannot raise its dumpable flag, and
+    reaches a host path beyond those only through a capability bag grant. It
+    may still read file metadata, such as whether a path exists and its mode
     and size. A manager that cannot give a run this guarantee refuses a
     run that requires it, never running it at a weaker level; which hosts
     it can confine on is the manager's to document.
@@ -198,16 +210,6 @@ A string, so the layer that names it never imports the module that
 implements it; the child imports it by this name."""
 
 
-CODE_RUN_ENTRY_POINT = "fairlib.modules.security.code_run:run_code"
-"""The entry point that runs model-written code inside an isolated child.
-
-AbstractSecurityManager.sandbox_code_execution runs it, always at
-IsolationLevel.ISOLATED. Model-written code runs only in an isolated child
-that has checked its own confinement: through this entry point, or through
-a code tool's driver, such as the run_tests CodeExecutionTool runs or the
-run_script RunPythonTool runs."""
-
-
 _SECONDS = "seconds"
 _BYTES = "bytes"
 _TASKS = "tasks"
@@ -230,9 +232,20 @@ never missed by one helper while another handles it. A field with no row is
 refused when a ComputeBounds is built.
 """
 
-_MIN_TASKS = 2
-"""The smallest task bound a child can run under: its leader and its
-watchdog thread."""
+_MIN_TASKS = 3
+"""The smallest task bound a child can start under."""
+
+
+def task_bound_refusal(max_tasks: int) -> Optional[str]:
+    """Why no run can start under this task bound, or None when one can."""
+    if 0 < max_tasks < _MIN_TASKS:
+        return (
+            f"max_tasks must be 0 (unlimited) or at least {_MIN_TASKS}: the child's "
+            "leader, its watcher and the fork that starts the watcher are three "
+            "tasks at once, so no run starts under fewer."
+        )
+    return None
+
 
 _KIND_TEXT: Mapping[str, str] = MappingProxyType(
     {
@@ -298,21 +311,22 @@ class ComputeBounds:
             signal sees the write fail instead, and that failure is its
             own raise.
         max_tasks: The processes and threads the child's whole tree may
-            hold at once, the watchdog thread and any thread a library
+            hold at once, the watcher and any thread a library
             starts included. A user systemd scope holds the tree to it, so
             the run is refused with SandboxUnavailableError where no user
             systemd session with the pids controller is available. A fork
             or a thread past it fails inside the child, which is the entry
-            point's own raise; no bound trips. The child's leader and its
-            watchdog thread are two tasks before the entry point starts
-            any, so a bound of 1 is refused.
+            point's own raise; no bound trips. The child's leader, its
+            watcher and the fork that starts the watcher are three tasks at
+            once before the entry point starts any, so a bound of 1 or 2 is
+            refused.
 
     A seconds field takes an int or a float and is stored as an exact
     float; a byte or task count takes an int no wider than a machine word
     and is stored as an exact int. A negative value, NaN, an infinity (it would
     be a second spelling of 0), a bool, and any other type are refused
-    with ConfigurationError, and so is a max_tasks of 1, below the two
-    tasks every child holds. A count is at most the largest signed 64-bit
+    with ConfigurationError, and so is a max_tasks of 1 or 2, below the three
+    tasks every child starts with. A count is at most the largest signed 64-bit
     integer and a seconds field at most the largest signed 32-bit one, the
     ceilings the settings schema holds the same fields to, so no value
     reaches a kernel call it overflows.
@@ -346,12 +360,9 @@ class ComputeBounds:
                     f"that is at most {ceiling}."
                 )
             object.__setattr__(self, item.name, value)
-        if self.max_tasks == 1:
-            raise ConfigurationError(
-                "ComputeBounds.max_tasks must be 0 (unlimited) or at least "
-                f"{_MIN_TASKS}: the child's leader and its watchdog thread are "
-                f"{_MIN_TASKS} tasks before the entry point starts any."
-            )
+        refusal = task_bound_refusal(self.max_tasks)
+        if refusal is not None:
+            raise ConfigurationError(f"ComputeBounds.{refusal}")
 
     def is_unbounded(self) -> bool:
         """True when every field is 0, so nothing about the run is bounded."""
@@ -413,8 +424,9 @@ class ComputeBounds:
     def named_in_settings(cls, tool_name: str) -> "Optional[ComputeBounds]":
         """Return the entry for tool_name under limits.compute.tools, or None.
 
-        An entry names a tool that runs bounded whether or not it declares
-        an isolation level, and carries that tool's own bounds; a field left
+        An entry carries the named tool's own bounds: a tool declaring
+        exec_isolation and no isolation is held to them in each run it starts,
+        and any other tool runs bounded under them; a field left
         at 0 inherits the global value when the entry is clamped to
         limits.compute by for_tool. The entry is the pydantic model the
         schema declares, or a plain mapping under a test that patched the
@@ -469,7 +481,9 @@ class ComputeBounds:
         runs in a child when it declares an isolation level or when its
         name has an entry under limits.compute.tools (or in named, the
         programmatic form of that map); otherwise the answer is None and
-        the tool runs in-process. The bounds are the tool's own entry
+        the tool runs in-process. A tool declaring exec_isolation and no
+        isolation never reaches here from dispatch_bounds, which runs it
+        in-process whatever is named for it. The bounds are the tool's own entry
         clamped to the ceiling, where the ceiling is limits.compute
         tightened by the ceiling argument (the programmatic form of
         limits.compute); a per-tool value tightens and never widens.
@@ -596,6 +610,167 @@ class PathGrants:
         object.__setattr__(self, "write", _granted_paths("write", self.write))
 
 
+def _walked_grants(read: Iterable[str], write: Iterable[str]) -> PathGrants:
+    """PathGrants of paths one walk has already reached, taken as given.
+
+    PathGrants resolves its paths when it is built, and a second lookup here
+    would follow a link swapped in after the walk that checked them.
+    """
+    grants = object.__new__(PathGrants)
+    object.__setattr__(grants, "read", tuple(sorted(set(read))))
+    object.__setattr__(grants, "write", tuple(sorted(set(write))))
+    return grants
+
+
+_EXEC_STREAMS: frozenset[str] = frozenset({"stdout", "stderr"})
+"""The names ExecResult.truncated may hold."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class Isolation:
+    """What a workspace declares about the runs it can give.
+
+    Attributes:
+        levels: The isolation levels a run there can reach; empty for none.
+        fairlib_inside: True when the workspace shares this host's filesystem,
+            fairlib included, so a tool that reads the host or runs its body in
+            the child can run there. A named run is refused where it is False.
+        unavailable_reason: Why a level is missing here, for a refusal to quote;
+            empty for none.
+    """
+
+    levels: frozenset[IsolationLevel]
+    fairlib_inside: bool
+    unavailable_reason: str = ""
+
+    def __post_init__(self) -> None:
+        if type(self.levels) is not frozenset or any(
+            type(level) is not IsolationLevel for level in self.levels
+        ):
+            raise ConfigurationError(
+                "Isolation.levels must be a frozenset of IsolationLevel, not a "
+                f"{type_name(self.levels)} holding anything else."
+            )
+        if type(self.fairlib_inside) is not bool:
+            raise ConfigurationError(
+                "Isolation.fairlib_inside must be a bool, not a "
+                f"{type_name(self.fairlib_inside)}."
+            )
+        if type(self.unavailable_reason) is not str:
+            raise ConfigurationError(
+                "Isolation.unavailable_reason must be a str, not a "
+                f"{type_name(self.unavailable_reason)}."
+            )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExecConfinement:
+    """What one exec may reach at IsolationLevel.ISOLATED and how its stdout is capped.
+
+    Attributes:
+        programs: Bare names of the host programs the run may start. An
+            allowlist at the isolated level, not enforced below it.
+        code_modules: Dotted names of the Python modules a Python run imports,
+            whose files it may then read. Empty on a plain exec.
+        stdout_cap: Replaces limits.output_bytes for standard output alone,
+            0 meaning no bound. None leaves limits.output_bytes to bound it.
+        paths: Real paths the driver has walked, each one to grant at the
+            isolated level.
+    """
+
+    programs: tuple[str, ...] = ()
+    code_modules: tuple[str, ...] = ()
+    stdout_cap: Optional[int] = None
+    paths: PathGrants = field(default_factory=PathGrants)
+
+    def __post_init__(self) -> None:
+        for name, names in (
+            ("programs", self.programs),
+            ("code_modules", self.code_modules),
+        ):
+            if type(names) is not tuple or any(
+                type(item) is not str or not item for item in names
+            ):
+                raise ConfigurationError(
+                    f"ExecConfinement.{name} must be a tuple of names that are not "
+                    f"empty, not a {type_name(names)} holding anything else."
+                )
+        cap = self.stdout_cap
+        if cap is not None and (type(cap) is not int or not 0 <= cap <= _COUNT_CEILING):
+            raise ConfigurationError(
+                "ExecConfinement.stdout_cap must be None or a whole number of "
+                f"bytes from 0 to {_COUNT_CEILING}."
+            )
+        if type(self.paths) is not PathGrants:
+            raise ConfigurationError(
+                "ExecConfinement.paths must be a PathGrants, not a "
+                f"{type_name(self.paths)}."
+            )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExecResult:
+    """What one exec produced. A refusal and a tripped output bound raise instead.
+
+    Attributes:
+        exit_code: The command's exit status, negative when a signal ended its
+            leader; None exactly when the wall clock ended the run.
+        stdout: What the run kept of its standard output, byte for byte.
+        stderr: What the run kept of its standard error, byte for byte.
+        timed_out: True when the wall clock ended the run.
+        level: The level the run reached.
+        truncated: The names of the streams, stdout or stderr, whose kept bytes
+            are not all the run wrote; empty when each is whole.
+        duration_seconds: Wall-clock seconds from start to exit.
+    """
+
+    exit_code: Optional[int]
+    stdout: bytes
+    stderr: bytes
+    timed_out: bool
+    level: IsolationLevel
+    truncated: frozenset[str]
+    duration_seconds: float
+
+    def __post_init__(self) -> None:
+        if self.exit_code is not None and type(self.exit_code) is not int:
+            raise ConfigurationError(
+                "ExecResult.exit_code must be an int or None, not a "
+                f"{type_name(self.exit_code)}."
+            )
+        for name, data in (("stdout", self.stdout), ("stderr", self.stderr)):
+            if type(data) is not bytes:
+                raise ConfigurationError(
+                    f"ExecResult.{name} must be bytes, not a {type_name(data)}."
+                )
+        if type(self.timed_out) is not bool:
+            raise ConfigurationError(
+                f"ExecResult.timed_out must be a bool, not a {type_name(self.timed_out)}."
+            )
+        if self.timed_out != (self.exit_code is None):
+            raise ConfigurationError(
+                "ExecResult.exit_code is None exactly when timed_out is True; got "
+                f"exit_code {self.exit_code} and timed_out {self.timed_out}."
+            )
+        if type(self.level) is not IsolationLevel:
+            raise ConfigurationError(
+                "ExecResult.level must be an IsolationLevel, not a "
+                f"{type_name(self.level)}."
+            )
+        if type(self.truncated) is not frozenset or not self.truncated <= _EXEC_STREAMS:
+            raise ConfigurationError(
+                "ExecResult.truncated must be a frozenset of stdout and stderr, not "
+                f"a {type_name(self.truncated)} holding anything else."
+            )
+        seconds = _read_field(_SECONDS, self.duration_seconds)
+        if seconds is None or seconds < 0:
+            raise ConfigurationError(
+                "ExecResult.duration_seconds must be a finite number of seconds "
+                "that is 0 or greater."
+            )
+        object.__setattr__(self, "duration_seconds", seconds)
+
+
 @dataclass(frozen=True, kw_only=True)
 class BoundedDispatch:
     """How one dispatch of a tool runs: under which bounds, at which level.
@@ -626,6 +801,41 @@ class BoundedDispatch:
                 "BoundedDispatch.required must be an IsolationLevel, not a "
                 f"{type_name(self.required)}."
             )
+
+
+class ToolRouteKind(Enum):
+    """Where a dispatch of a tool runs.
+
+    IN_PROCESS: acall runs in the agent's process. CHILD: the tool is rebuilt
+    in a bounded child at a level and acall runs there. EXEC: acall runs in
+    the agent's process, and every command it starts through its workspace
+    runs at the level its class declares in exec_isolation. REFUSED: the
+    wiring check, the class rule or the dispatch policy refuses the tool, so
+    no dispatch of it runs. The checks a dispatch makes of its call (the
+    capability, the egress declaration, the input scan and the budget) may
+    still refuse a call of a route of another kind.
+    """
+
+    IN_PROCESS = "in_process"
+    CHILD = "child"
+    EXEC = "exec"
+    REFUSED = "refused"
+
+
+@dataclass(frozen=True)
+class ToolRoute:
+    """How an executor runs one tool, as ToolExecutor.route_for answers it.
+
+    Attributes:
+        kind: Where the dispatch runs.
+        reason: Why nothing of the route can run here, empty when it can:
+            for REFUSED the refusal, and for CHILD or EXEC that no security
+            manager is bound to the executor to run it. A level the bound
+            manager's workspace does not reach is refused by the wiring check.
+    """
+
+    kind: ToolRouteKind
+    reason: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -722,9 +932,13 @@ class BoundedResult:
     Attributes:
         value: The entry point's JSON return value; None when it raised.
         raised: The exception the entry point raised; None when it returned.
-        stdout: The child's standard output, bounded.
-        stderr: The child's standard error, bounded.
-        truncated: The names of the streams that were cut at the bound.
+        stderr: Everything the run printed on either stream, bounded: print,
+            sys.stdout and sys.stderr, file descriptors 1 and 2, and what a
+            process the run started wrote, less what the entry point
+            captured itself. A named run has this one output stream; its
+            standard output carries fairlib's reply.
+        truncated: The names of the streams that were cut at the bound,
+            which is stderr or none.
         isolation: The level the child ran under.
         exit_status: The child's exit status; None when it has none.
         duration_seconds: Wall-clock seconds from spawn to exit.
@@ -737,7 +951,6 @@ class BoundedResult:
 
     value: JsonValue
     raised: Optional[RaisedInChild]
-    stdout: str
     stderr: str
     truncated: frozenset[str]
     isolation: IsolationLevel

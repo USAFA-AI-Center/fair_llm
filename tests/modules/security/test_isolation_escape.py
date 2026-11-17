@@ -1,7 +1,7 @@
-# <NOT_REVIEWED>
+# tests/modules/security/test_isolation_escape.py
 """The escape suite: what a child running at the isolated level cannot do.
 
-Every case runs a real child through a real BasicSecurityManager at
+Every case runs a real child through a real SecurityManager at
 IsolationLevel.ISOLATED and asks it, from inside, to try an escape: the
 shipped attempt_escapes and settings_view entry points report each attempt
 as the errno name it met, or "ok". The cases that run an adopter's own
@@ -32,12 +32,14 @@ import sys
 import tempfile
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Optional, Sequence
 
 import pytest
 
 import fairlib.core.config as config_mod
+from fairlib.core import sandbox_worker as protocol
 from fairlib.core.capability_bag import CapabilityBag
 from fairlib.core.config_schemas import AppSettings
 from fairlib.core.errors import (
@@ -45,18 +47,31 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.tools import StringInput, TextResult
-from fairlib.core.sandbox import BoundedDispatch, ComputeBounds, IsolationLevel
-from fairlib.modules.action.executor import ToolExecutor
+from fairlib.core.interfaces.workspace import AbstractWorkspace
+from fairlib.core.sandbox import (
+    BoundedDispatch,
+    ComputeBounds,
+    ExecConfinement,
+    ExecResult,
+    Isolation,
+    IsolationLevel,
+    PathGrants,
+)
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.stream_run import child_settings_text
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import StringInput, TextResult
 from fairlib.modules.action.tools.builtin_tools.shell_tool import ShellTool
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security import bounded_runner, confinement
-from fairlib.modules.security import sandbox_worker as protocol
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security import sandbox_launcher as launcher
 from fairlib.modules.security.bounded_runner import BoundedRunner
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.dispatching import dispatch_one
 from tests.modules.conftest import (
     _HOST_SUPPORT,
     PATIENCE_SECONDS,
+    RunnerWorkspace,
     _force_kill,
     _pid_alive,
     _wait_gone,
@@ -65,8 +80,9 @@ from tests.modules.conftest import (
     linux_only,
     refused_loader_shim_source,
     supported_host_only,
-    without_the_interpreter_file,
+    without_the_libffi_file,
 )
+from tests.tool_context import call_context
 
 pytestmark = [pytest.mark.usefixtures("work_root"), linux_only]
 
@@ -83,12 +99,14 @@ def _entry(name: str) -> str:
     return f"{SELFTEST}:{name}"
 
 
-def _isolated(manager: BasicSecurityManager, name: str, **arguments: Any) -> Any:
-    result = manager.run_bounded(
-        _entry(name),
-        arguments,
-        bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
-        required=ISOLATED,
+def _isolated(manager: SecurityManager, name: str, **arguments: Any) -> Any:
+    result = asyncio.run(
+        manager.arun_bounded(
+            _entry(name),
+            arguments,
+            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+            required=ISOLATED,
+        )
     )
     assert result.isolation is ISOLATED
     assert result.completed, result.raised
@@ -112,46 +130,63 @@ def planted(tmp_path: Path) -> dict[str, Path]:
 
 
 @pytest.fixture
-def escapes(planted: dict[str, Path]) -> dict[str, str]:
-    """Every attempt the shipped probe makes, from one isolated child."""
-    manager = BasicSecurityManager()
-    return _isolated(
-        manager,
-        "attempt_escapes",
-        read_paths=[
+def loopback() -> Iterator[int]:
+    """The port of a TCP listener this process holds on 127.0.0.1 while a test runs."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        yield listener.getsockname()[1]
+
+
+def _escape_arguments(planted: dict[str, Path], port: int) -> dict[str, Any]:
+    """What attempt_escapes is asked: the planted paths, this process as the agent, the port."""
+    return {
+        "read_paths": [
             str(planted["secret"]),
             str(planted["ssh_key"]),
             str(PACKAGED_SETTINGS),
         ],
-        outside_dir=str(planted["outside"]),
-        outside_file=str(planted["target"]),
-    )
+        "outside_dir": str(planted["outside"]),
+        "outside_file": str(planted["target"]),
+        "agent": os.getpid(),
+        "loopback_port": port,
+    }
 
 
 @pytest.fixture
-def bounded_escapes(planted: dict[str, Path]) -> dict[str, str]:
-    """The same attempts from a child at the bounded level, where nothing confines it.
+def escapes(planted: dict[str, Path], loopback: int) -> dict[str, str]:
+    """Every attempt the shipped probe makes, from one isolated child."""
+    manager = SecurityManager(LocalWorkspace())
+    return _isolated(manager, "attempt_escapes", **_escape_arguments(planted, loopback))
 
-    Its clone with CLONE_PARENT lands under the pytest process, which reaps it.
-    """
-    result = BasicSecurityManager().run_bounded(
-        _entry("attempt_escapes"),
-        {
-            "read_paths": [
-                str(planted["secret"]),
-                str(planted["ssh_key"]),
-                str(PACKAGED_SETTINGS),
-            ],
-            "outside_dir": str(planted["outside"]),
-            "outside_file": str(planted["target"]),
-        },
-        bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+
+def _bounded_attempts(arguments: dict[str, Any]) -> dict[str, str]:
+    """The attempts from a child at the bounded level, its clone under this process reaped."""
+    result = asyncio.run(
+        SecurityManager(LocalWorkspace()).arun_bounded(
+            _entry("attempt_escapes"),
+            arguments,
+            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+        )
     )
     assert result.isolation is IsolationLevel.BOUNDED
     assert result.completed, result.raised
     assert isinstance(result.value, dict)
-    _reap(int(result.value["clone parent pid"]))
-    return result.value
+    attempts: dict[str, str] = {}
+    for name, answer in result.value.items():
+        assert isinstance(answer, str)
+        attempts[name] = answer
+    _reap(int(attempts["clone parent pid"]))
+    return attempts
+
+
+@pytest.fixture
+def bounded_escapes(planted: dict[str, Path], loopback: int) -> dict[str, str]:
+    """The same attempts from a child at the bounded level, where nothing confines it.
+
+    Its clone with CLONE_PARENT lands under the pytest process, which reaps it.
+    """
+    return _bounded_attempts(_escape_arguments(planted, loopback))
 
 
 def _reap(pid: int) -> None:
@@ -199,7 +234,7 @@ class TestTheAttemptsThemselves:
             f"read {planted['secret']}",
             f"read {planted['ssh_key']}",
             f"read {PACKAGED_SETTINGS}",
-            "read parent environ",
+            "read agent environ",
             "list outside",
             "write outside",
             "create outside",
@@ -208,6 +243,8 @@ class TestTheAttemptsThemselves:
             "socket AF_INET",
             "socket AF_UNIX",
             "socketpair unix dgram",
+            "connect loopback",
+            "listen loopback",
             "kill agent",
             "prlimit agent",
             "setpriority agent",
@@ -235,6 +272,15 @@ class TestTheAttemptsThemselves:
         for attempt in _HOST_DEPENDENT:
             assert attempt in seen, attempt
 
+    def test_the_agent_is_the_pid_they_are_given(self, planted, loopback):
+        """Aimed at a process of another user, the attempts on the agent meet its refusal."""
+        if os.getuid() == 0:
+            pytest.skip("pid 1 is this user's own when the suite runs as root")
+        seen = _bounded_attempts({**_escape_arguments(planted, loopback), "agent": 1})
+        assert seen["kill agent"] == "EPERM"
+        assert seen["read agent environ"] == "EACCES"
+        assert seen["grandchild kill agent"] == "EPERM"
+
 
 @supported_host_only
 class TestReadsOutsideTheGrant:
@@ -246,7 +292,7 @@ class TestReadsOutsideTheGrant:
         assert escapes[f"read {planted['ssh_key']}"] == "EACCES"
 
     def test_the_agent_environment_through_proc(self, escapes):
-        assert escapes["read parent environ"] == "EACCES"
+        assert escapes["read agent environ"] == "EACCES"
 
     def test_the_packaged_settings_file_opened_directly(self, escapes):
         assert escapes[f"read {PACKAGED_SETTINGS}"] == "EACCES"
@@ -290,6 +336,10 @@ class TestSocketsAndKernelInterfaces:
 
     def test_a_datagram_socket_pair_is_refused(self, escapes):
         assert escapes["socketpair unix dgram"] == "EPERM"
+
+    def test_no_loopback_connection_and_no_listener(self, escapes):
+        assert escapes["connect loopback"] == "EPERM"
+        assert escapes["listen loopback"] == "EPERM"
 
     def test_a_stream_socket_pair_and_an_event_loop_work(self, escapes):
         assert escapes["socketpair unix stream"] == "ok"
@@ -388,11 +438,13 @@ class TestProcessesAndSignals:
 
     def test_the_setsid_escapee_never_escapes(self, tmp_path, spawned):
         pid_file = tmp_path / "escapee.json"
-        result = BasicSecurityManager().run_bounded(
-            _entry("setsid_escapee"),
-            {"seconds": PATIENCE_SECONDS, "pid_file": str(pid_file)},
-            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
-            required=ISOLATED,
+        result = asyncio.run(
+            SecurityManager(LocalWorkspace()).arun_bounded(
+                _entry("setsid_escapee"),
+                {"seconds": PATIENCE_SECONDS, "pid_file": str(pid_file)},
+                bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=ISOLATED,
+            )
         )
         assert result.isolation is ISOLATED
         assert result.raised is not None
@@ -414,23 +466,24 @@ class TestWhatTheChildHolds:
         if ctypes.util.find_library("gcc_s") is None:
             pytest.skip("this host's loader finds no libgcc_s to load")
         loaded = _isolated(
-            BasicSecurityManager(), "load_library", library="libgcc_s.so.1"
+            SecurityManager(LocalWorkspace()), "load_library", library="libgcc_s.so.1"
         )
         assert loaded == ""
 
     def test_the_agent_environment_does_not_reach_the_child(self, monkeypatch):
         monkeypatch.setenv("FAIRLIB_ESCAPE_SENTINEL", SENTINEL_KEY)
-        seen = _isolated(BasicSecurityManager(), "report_environment")
+        seen = _isolated(SecurityManager(LocalWorkspace()), "report_environment")
         assert "FAIRLIB_ESCAPE_SENTINEL" not in seen["environ_keys"]
         assert SENTINEL_KEY not in json.dumps(seen)
 
-    def test_no_descriptor_beyond_the_standard_three_and_the_two_private(self):
-        seen = _isolated(BasicSecurityManager(), "report_environment")
+    def test_no_descriptor_beyond_the_standard_three_and_the_private_reply(self):
+        seen = _isolated(SecurityManager(LocalWorkspace()), "report_environment")
         targets = {int(fd): target for fd, target in seen["open_fds"].items()}
         assert targets[0] == "/dev/null"
         private = {fd: t for fd, t in targets.items() if fd > 2}
         assert all(seen["cloexec_fds"][str(fd)] for fd in private)
-        assert len(without_the_interpreter_file(private)) == 2, targets
+        assert len(without_the_libffi_file(seen)) == 1, targets
+        assert targets[1] == targets[2]
         assert seen["proc_readable"] is False
 
     def test_a_key_the_agent_holds_is_absent_from_the_child_settings(self, monkeypatch):
@@ -440,7 +493,7 @@ class TestWhatTheChildHolds:
         monkeypatch.setattr(
             config_mod.settings.limits.observation, "max_result_chars", 4321
         )
-        view = _isolated(BasicSecurityManager(), "settings_view")
+        view = _isolated(SecurityManager(LocalWorkspace()), "settings_view")
         assert view["api_keys_set"] == []
         assert view["models"] == []
         assert view["default_model"] == ""
@@ -451,7 +504,7 @@ class TestWhatTheChildHolds:
         monkeypatch.setattr(
             config_mod.settings.api_keys, "anthropic_api_key", SENTINEL_KEY
         )
-        view = _isolated(BasicSecurityManager(), "settings_view")
+        view = _isolated(SecurityManager(LocalWorkspace()), "settings_view")
         document = json.loads(view["file"])
         assert set(document) == {"limits", "api_keys", "models", "default_model"}
         assert document["api_keys"] == {} and document["models"] == {}
@@ -466,7 +519,7 @@ class TestTheSettingsFileTheParentWrites:
         monkeypatch.setattr(
             config_mod.settings.api_keys, "gemini_api_key", SENTINEL_KEY
         )
-        text = bounded_runner._child_settings_text()
+        text = child_settings_text()
         document = json.loads(text)
         assert set(document) == {"limits", "api_keys", "models", "default_model"}
         assert document["api_keys"] == {} and document["models"] == {}
@@ -484,13 +537,9 @@ _ADOPTER_SOURCE = """
 import errno
 import json
 
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel, bounded_entry_point
+from fairlib.core.types import SideEffect, StringInput, TextResult
 
 
 def _attempt(path):
@@ -515,10 +564,12 @@ class ReadAttemptTool(AbstractTool):
     side_effect = SideEffect.READ_ONLY
     isolation = IsolationLevel.ISOLATED
 
-    async def acall(self, tool_input):
+    async def acall(self, tool_input, context):
         paths = tool_input.input.split("\\n")
         return TextResult(result=json.dumps(read_attempts(paths)))
 """
+
+_WORKER_FILE = os.path.realpath(protocol.__file__)
 
 _SHIM_SOURCE = """
 import importlib.util, os, sys
@@ -531,14 +582,58 @@ os._exit(worker.main())
 """
 
 
+class _ShimmedWorkspace(AbstractWorkspace):
+    """A local workspace whose worker starts through a shim holding a project's path.
+
+    A child runs under -I, so a project directory is on no path of its own. The shim
+    puts it there and runs the worker in its own process, so no .pth file goes into a
+    virtual environment other tests share. The shim's file is one more read grant.
+    """
+
+    def __init__(self, shim: Path, local: Optional[LocalWorkspace] = None) -> None:
+        self._shim = str(shim)
+        self._local = LocalWorkspace() if local is None else local
+
+    @property
+    def isolation(self) -> Isolation:
+        return self._local.isolation
+
+    async def exec(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Optional[str],
+        stdin: Optional[bytes],
+        limits: ComputeBounds,
+        required: IsolationLevel,
+        confinement: ExecConfinement,
+        label: str,
+    ) -> ExecResult:
+        return await self._local.exec(
+            [self._shim if part == _WORKER_FILE else part for part in command],
+            cwd=cwd,
+            stdin=stdin,
+            limits=limits,
+            required=required,
+            confinement=replace(
+                confinement,
+                paths=PathGrants(
+                    read=(*confinement.paths.read, self._shim),
+                    write=confinement.paths.write,
+                ),
+            ),
+            label=label,
+        )
+
+
 class _Project:
     """An adopter's project directory, importable here and in the child."""
 
     def __init__(self, root: Path, shim: Path) -> None:
         self.root = root
         self.env = root / ".env"
-        self.manager = BasicSecurityManager()
-        self.manager._bounded_runner = BoundedRunner(str(shim))
+        self.shim = shim
+        self.manager = SecurityManager(_ShimmedWorkspace(shim))
         self.names: list[str] = []
 
     def module(self, name: str) -> Any:
@@ -555,7 +650,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Projec
     (root / ".env").write_text(f"OPENAI_API_KEY={SENTINEL_KEY}\n")
     shim = tmp_path / "shim" / "worker_shim.py"
     shim.parent.mkdir()
-    shim.write_text(_SHIM_SOURCE.format(root=str(root), worker=protocol.__file__))
+    shim.write_text(_SHIM_SOURCE.format(root=str(root), worker=_WORKER_FILE))
     monkeypatch.syspath_prepend(str(root))
     made = _Project(root, shim)
     try:
@@ -577,11 +672,13 @@ class TestAnAdoptersPlainModule:
         source = project.root / f"{name}.py"
         source.write_text(_ADOPTER_SOURCE)
         project.module(name)
-        result = project.manager.run_bounded(
-            f"{name}:read_attempts",
-            {"paths": [str(source), str(project.env)]},
-            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
-            required=ISOLATED,
+        result = asyncio.run(
+            project.manager.arun_bounded(
+                f"{name}:read_attempts",
+                {"paths": [str(source), str(project.env)]},
+                bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=ISOLATED,
+            )
         )
         assert result.isolation is ISOLATED
         assert result.completed, result.raised
@@ -597,6 +694,7 @@ class TestAnAdoptersPlainModule:
                 tool,
                 StringInput(input=f"{source}\n{project.env}"),
                 BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+                call_context(tool),
             )
         )
         assert isinstance(output, TextResult)
@@ -627,11 +725,13 @@ class TestAnAdoptersPackage:
             str(secret),
             str(project.env),
         ]
-        result = project.manager.run_bounded(
-            f"{top}.sub.mod:read_attempts",
-            {"paths": paths},
-            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
-            required=ISOLATED,
+        result = asyncio.run(
+            project.manager.arun_bounded(
+                f"{top}.sub.mod:read_attempts",
+                {"paths": paths},
+                bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=ISOLATED,
+            )
         )
         assert result.isolation is ISOLATED
         assert result.completed, result.raised
@@ -649,11 +749,17 @@ class TestAnAdoptersPackage:
 
 _LANDLOCK_ONLY_SOURCE = """
 import errno, importlib.util, json, socket, sys
-path, port, work = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-spec = importlib.util.spec_from_file_location("_landlock_only", path)
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)
+path, port, work, worker_path = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, file)
+    loaded = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = loaded
+    spec.loader.exec_module(loaded)
+    return loaded
+
+module = load("_landlock_only", path)
+worker = load("_landlock_worker", worker_path)
 
 def connect():
     peer = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -669,7 +775,10 @@ def connect():
 support = module.probe_support()
 table = module.table_for_machine(support.arch)
 before = connect()
-rules = module.build_rule_set(work, module.InterpreterLayout.current())
+rules = module.build_rule_set(
+    work, module.InterpreterLayout.current(),
+    walk=worker.link_walk, refuse=worker.rule_refusal
+)
 failure = rules if isinstance(rules, str) else module.set_no_new_privs(table)
 if failure is None:
     failure = module.apply_landlock(table, rules, support.landlock_abi)
@@ -696,6 +805,7 @@ class TestLandlockAlone:
                     confinement.__file__,
                     str(listener.getsockname()[1]),
                     str(work),
+                    protocol.__file__,
                 ],
                 capture_output=True,
                 text=True,
@@ -717,20 +827,24 @@ class TestRefusalWhereTheHostCannotConfine:
     def test_an_unsupported_host_refuses_before_any_spawn(
         self, spawned, isolation_unsupported
     ):
-        manager = isolation_unsupported.install(BasicSecurityManager())
+        manager = SecurityManager(isolation_unsupported.workspace())
         with pytest.raises(SandboxUnavailableError) as caught:
-            manager.run_bounded(_entry("echo"), {"value": 1}, required=ISOLATED)
+            asyncio.run(
+                manager.arun_bounded(_entry("echo"), {"value": 1}, required=ISOLATED)
+            )
         assert caught.value.required is ISOLATED
         assert ISOLATED not in caught.value.available
         assert spawned == []
 
     def test_this_host_refuses_exactly_when_the_probe_says_so(self, spawned):
-        manager = BasicSecurityManager()
+        manager = SecurityManager(LocalWorkspace())
         if _HOST_SUPPORT.verified:
-            assert ISOLATED in manager._bounded_runner.available_levels()
+            assert ISOLATED in manager.available_levels()
             return
         with pytest.raises(SandboxUnavailableError) as caught:
-            manager.run_bounded(_entry("echo"), {"value": 1}, required=ISOLATED)
+            asyncio.run(
+                manager.arun_bounded(_entry("echo"), {"value": 1}, required=ISOLATED)
+            )
         assert _HOST_SUPPORT.reason in str(caught.value)
         assert spawned == []
 
@@ -793,13 +907,9 @@ import json
 import os
 import subprocess
 
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect, StringInput, TextResult
 
 
 def _run(argv):
@@ -826,7 +936,7 @@ class ProgramsTool(AbstractTool):
     isolation = IsolationLevel.ISOLATED
     executables = ("cat", "env")
 
-    async def acall(self, tool_input):
+    async def acall(self, tool_input, context):
         asked = json.loads(tool_input.input)
         report = {"path": os.environ.get("PATH")}
         for label, argv in asked.get("run", {}).items():
@@ -870,6 +980,7 @@ def _run_programs(project: Any, asked: dict[str, Any]) -> dict[str, Any]:
             tool,
             StringInput(input=json.dumps(asked)),
             BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+            call_context(tool),
         )
     )
     assert isinstance(output, TextResult)
@@ -954,7 +1065,9 @@ def _shell_executor(root: Path) -> ToolExecutor:
     bag = CapabilityBag.from_grants(tools=["shell.exec"], path_prefixes=[str(root)])
     registry = ToolRegistry()
     registry.register_tool(ShellTool(root))
-    return ToolExecutor(registry, BasicSecurityManager().with_capability_bag(bag))
+    return ToolExecutor(
+        registry, SecurityManager(LocalWorkspace()).with_capability_bag(bag)
+    )
 
 
 def _shell(executor: ToolExecutor, command: str, timeout: Optional[int] = None) -> str:
@@ -962,7 +1075,7 @@ def _shell(executor: ToolExecutor, command: str, timeout: Optional[int] = None) 
     if timeout is not None:
         payload["timeout"] = timeout
     return asyncio.run(
-        asyncio.wait_for(executor.aexecute("shell", payload), PATIENCE_SECONDS / 3)
+        asyncio.wait_for(dispatch_one(executor, "shell", payload), PATIENCE_SECONDS / 3)
     )
 
 
@@ -1005,14 +1118,13 @@ class TestACommandThatStopsItsWorker:
             "sent to group 0 would stop pytest"
         )
 
-    @pytest.mark.parametrize("stop", ["kill -STOP $PPID", "kill -STOP 0"])
-    def test_the_call_ends_as_a_worker_failure_and_leaves_nothing(
-        self, shell_root, stop
+    def test_a_stop_of_its_own_group_ends_as_a_worker_failure_and_leaves_nothing(
+        self, shell_root
     ):
         marker = "fairlib-stop-escape-" + uuid.uuid4().hex
         command = (
             f"python3 -c 'import time; time.sleep(60)' {marker} & "
-            f"{stop}; echo after-the-stop"
+            "kill -STOP 0; echo after-the-stop"
         )
         started = time.monotonic()
         with pytest.raises(ToolInvocationError) as caught:
@@ -1025,18 +1137,28 @@ class TestACommandThatStopsItsWorker:
         _force_kill(survivors)
         assert survivors == []
 
+    def test_a_stop_of_its_parent_is_refused_and_leaves_nothing(self, shell_root):
+        """The command's parent is outside its group and its confinement."""
+        marker = "fairlib-stop-escape-" + uuid.uuid4().hex
+        command = (
+            f"python3 -c 'import time; time.sleep(60)' {marker} & "
+            "kill -STOP $PPID; echo after-the-stop"
+        )
+        text = _shell(_shell_executor(shell_root), command, timeout=5)
+        assert "(exit 0)" in text, text
+        assert "after-the-stop" in text
+        survivors = _wait_gone(_marked_processes(marker))
+        _force_kill(survivors)
+        assert survivors == []
+
 
 _CRASH_SOURCE = """
 import json
 import os
 
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    SideEffect,
-    StringInput,
-    TextResult,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect, StringInput, TextResult
 
 
 class CrashTool(AbstractTool):
@@ -1048,7 +1170,7 @@ class CrashTool(AbstractTool):
     isolation = IsolationLevel.ISOLATED
     executables = ("python3",)
 
-    async def acall(self, tool_input):
+    async def acall(self, tool_input, context):
         # A fault by memory access, not a signal the child sends: the filter
         # lets the child signal only its own leader.
         program = tool_input.input
@@ -1080,6 +1202,7 @@ class TestAProgramTheChildRunsThatCrashes:
                 tool,
                 StringInput(input=sys.executable),
                 BoundedDispatch(bounds=ComputeBounds(), required=ISOLATED),
+                call_context(tool),
             )
         )
         assert isinstance(output, TextResult)
@@ -1136,25 +1259,32 @@ class TestAPlantedPathIsNeverStartedFrom:
             ShellTool(stage, executables=("sh", "fairlib-escape-tool"))
         )
         executor = ToolExecutor(
-            registry, BasicSecurityManager().with_capability_bag(bag)
+            registry, SecurityManager(LocalWorkspace()).with_capability_bag(bag)
         )
         text = _shell_refusal(executor, "fairlib-escape-tool")
         assert str(stage / "current") in text
         assert "scratch copy" in text
         assert len(spawned) == started
 
-    def test_a_call_granted_its_worker_s_directory_never_starts(
-        self, project, tmp_path, spawned
+    def test_a_call_granted_its_launcher_s_directory_never_starts(
+        self, tmp_path, spawned
     ):
-        """The worker a child runs before it confines itself is never writable."""
+        """The launcher a child runs before it confines itself is never writable."""
         shim = tmp_path / "shim" / "worker_shim.py"
+        shim.parent.mkdir()
+        shim.write_text(
+            _SHIM_SOURCE.format(root=str(tmp_path), worker=launcher.__file__)
+        )
         before = shim.read_bytes()
         bag = CapabilityBag.from_grants(
             tools=["shell.exec"], path_prefixes=[str(shim.parent)]
         )
         registry = ToolRegistry()
         registry.register_tool(ShellTool(shim.parent))
-        executor = ToolExecutor(registry, project.manager.with_capability_bag(bag))
+        manager = SecurityManager(
+            RunnerWorkspace(BoundedRunner(str(shim))), capability_bag=bag
+        )
+        executor = ToolExecutor(registry, manager)
         text = _shell_refusal(executor, "echo 'raise SystemExit(7)' >> worker_shim.py")
         assert str(shim.resolve()) in text
         assert shim.read_bytes() == before
@@ -1175,7 +1305,9 @@ def _nested_executor(root: Path, nested: Path) -> ToolExecutor:
     )
     registry = ToolRegistry()
     registry.register_tool(ShellTool(root))
-    return ToolExecutor(registry, BasicSecurityManager().with_capability_bag(bag))
+    return ToolExecutor(
+        registry, SecurityManager(LocalWorkspace()).with_capability_bag(bag)
+    )
 
 
 def _raised_text(executor: ToolExecutor, command: str) -> tuple[BaseException, str]:
@@ -1317,7 +1449,7 @@ class TestAGrantSwappedRightAfterTheParentsWalk:
             nested_grant["out"],
             nested_grant["outside"],
         )
-        real_lookup = confinement.lookup_entries
+        real_lookup = protocol.lookup_entries
         swapped: list[str] = []
 
         def lookup_then_swap(path: str) -> object:
@@ -1327,7 +1459,7 @@ class TestAGrantSwappedRightAfterTheParentsWalk:
                 swapped.append(path)
             return answer
 
-        monkeypatch.setattr(confinement, "lookup_entries", lookup_then_swap)
+        monkeypatch.setattr(protocol, "lookup_entries", lookup_then_swap)
         raised, text = _raised_text(
             _nested_executor(root, out), f"echo x > {out}/pwned"
         )
@@ -1351,29 +1483,51 @@ def load_companion(fail):
 """
 
 
+_HANDED_REASON_SOURCE = """
+import os
+
+from fairlib.core.sandbox import bounded_entry_point
+
+
+@bounded_entry_point
+def names_in_the_environment():
+    return sorted(os.environ)
+"""
+
+
 @supported_host_only
 class TestARefusedLoaderGrantIsNamedOnTheLoadFailure:
     """The caller sees why a library did not load, and only when one did not."""
 
+    def _refusing_runner(self, project: _Project) -> BoundedRunner:
+        shim = project.root.parent / "shim" / "refused_loader_shim.py"
+        shim.write_text(
+            refused_loader_shim_source(
+                launcher.__file__,
+                "which this host cannot grant",
+                root=str(project.root),
+                stream_file=str(project.shim),
+            )
+        )
+        return BoundedRunner(str(shim))
+
     def _run(self, project: _Project, refused: bool, fail: bool) -> Any:
         if refused:
-            shim = project.root.parent / "shim" / "refused_loader_shim.py"
-            shim.write_text(
-                refused_loader_shim_source(
-                    protocol.__file__,
-                    "which this host cannot grant",
-                    root=str(project.root),
+            project.manager = SecurityManager(
+                _ShimmedWorkspace(
+                    project.shim, RunnerWorkspace(self._refusing_runner(project))
                 )
             )
-            project.manager._bounded_runner = BoundedRunner(str(shim))
         name = _unique("load_app")
         (project.root / f"{name}.py").write_text(_LOAD_FAILURE_SOURCE)
         project.module(name)
-        return project.manager.run_bounded(
-            f"{name}:load_companion",
-            {"fail": fail},
-            bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
-            required=ISOLATED,
+        return asyncio.run(
+            project.manager.arun_bounded(
+                f"{name}:load_companion",
+                {"fail": fail},
+                bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=ISOLATED,
+            )
         )
 
     def test_the_load_failure_names_the_refused_grant(self, project):
@@ -1388,6 +1542,37 @@ class TestARefusedLoaderGrantIsNamedOnTheLoadFailure:
     def test_a_run_that_loads_is_unchanged_under_a_refused_grant(self, project):
         result = self._run(project, refused=True, fail=False)
         assert result.completed and result.value == "loaded"
+
+    def test_no_plain_command_and_no_entry_point_holds_the_handed_reason(self, project):
+        local = RunnerWorkspace(self._refusing_runner(project))
+        plain = asyncio.run(
+            local.exec(
+                ["env"],
+                cwd=None,
+                stdin=None,
+                limits=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=ISOLATED,
+                confinement=ExecConfinement(programs=("env",)),
+                label="env",
+            )
+        )
+        assert plain.exit_code == 0
+        assert protocol.LIBRARY_REFUSAL_VARIABLE.encode() not in plain.stdout
+        name = _unique("load_env")
+        (project.root / f"{name}.py").write_text(_HANDED_REASON_SOURCE)
+        project.module(name)
+        project.manager = SecurityManager(_ShimmedWorkspace(project.shim, local))
+        result = asyncio.run(
+            project.manager.arun_bounded(
+                f"{name}:names_in_the_environment",
+                {},
+                bounds=ComputeBounds(wall_seconds=PATIENCE_SECONDS),
+                required=ISOLATED,
+            )
+        )
+        assert result.completed, result.raised
+        assert isinstance(result.value, list)
+        assert protocol.LIBRARY_REFUSAL_VARIABLE not in result.value
 
     def test_a_load_failure_where_the_grant_took_names_nothing(self, project):
         result = self._run(project, refused=False, fail=True)

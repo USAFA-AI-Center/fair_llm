@@ -1,5 +1,4 @@
-# <NOT_REVIEWED>
-# fairlib.modules.action/tools/grading_tool.py
+# fairlib/modules/action/tools/grading_tool.py
 """
 Structured grading tools.
 
@@ -13,18 +12,17 @@ assignments.
 
 import json
 from pathlib import Path
-from typing import Annotated, Any, List, Optional, Sequence, Tuple
+from typing import Annotated, Any, List
 
 from pydantic import AfterValidator, BaseModel, Field, ValidationError
 
 from fairlib import AbstractTool, FinalGrade
+from fairlib.core.chat_model import ChatModel, checked_chat_model
 from fairlib.core.errors import (
     FairlibError,
     PlannerParseError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.llm import AbstractChatModel
-from fairlib.core.interfaces.tools import SideEffect, ToolOutput
 from fairlib.core.json_utils import read_leading_json
 from fairlib.core.limits import (
     exact_int,
@@ -36,14 +34,12 @@ from fairlib.core.limits import (
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message
+from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
+from fairlib.core.types import SideEffect, ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedContentTool,
     checked_relative_path,
     looks_binary,
-)
-from fairlib.modules.mal.egress_targets import (
-    declared_egress_for_llm,
-    is_local_llm_adapter,
 )
 
 logger = get_logger(__name__)
@@ -100,25 +96,6 @@ class GradeCodeInput(BaseModel):
     )
 
 
-def _wire_grading_network_egress(
-    tool: AbstractTool,
-    llm: AbstractChatModel,
-    *,
-    network_egress: Optional[Sequence[Tuple[str, int]]] = None,
-) -> None:
-    """Set static egress for grading tools: derived, local sentinel, or fail-closed."""
-    from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS
-
-    if network_egress is not None:
-        tool.network_egress = network_egress
-        return
-    derived = declared_egress_for_llm(llm)
-    if derived is not None:
-        tool.network_egress = derived
-    elif is_local_llm_adapter(llm):
-        tool.network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
-
-
 # How many responses the model gets to produce a valid grade: the first,
 # then one per refusal sent back to it.
 _GRADE_ATTEMPTS = 3
@@ -149,7 +126,7 @@ def _correction_request(reason: str) -> str:
 
 
 async def _generate_grade(
-    tool: AbstractTool, llm: AbstractChatModel, system_prompt: str, request: str
+    tool: AbstractTool, llm: ChatModel, system_prompt: str, request: str
 ) -> GradeResult:
     """Ask the model for a FinalGrade, returning each refusal to it to correct.
 
@@ -171,8 +148,8 @@ async def _generate_grade(
     kind and retryability, and is never retried here.
     """
     messages = [
-        Message(role="system", content=system_prompt),
-        Message(role="user", content=request),
+        Message.system(system_prompt),
+        Message.user(request),
     ]
     reason = ""
     for attempt in range(1, _GRADE_ATTEMPTS + 1):
@@ -180,14 +157,14 @@ async def _generate_grade(
             response = await llm.ainvoke(messages)
         except Exception as exc:
             failure = ToolInvocationError.wrap(tool.name, exc)
-            logger.warning(
+            logger.info(
                 f"{tool.name}: the grading call failed "
                 f"({failure.kind.value}): {exception_type_name(exc)}: "
                 f"{exception_text(exc)}",
                 exc_info=not exact_isinstance(exc, FairlibError),
             )
             raise failure from exc
-        response_text = exact_str(response.content)
+        response_text = exact_str(response.text)
         try:
             data, _ = read_leading_json(response_text)
             return GradeResult(grade=FinalGrade.model_validate(data))
@@ -199,8 +176,8 @@ async def _generate_grade(
         )
         messages = [
             *messages,
-            Message(role="assistant", content=response_text),
-            Message(role="user", content=_correction_request(reason)),
+            Message.assistant(response_text),
+            Message.user(_correction_request(reason)),
         ]
     raise ToolInvocationError(
         f"No grade was produced: {_GRADE_ATTEMPTS} responses were refused. "
@@ -225,32 +202,31 @@ class _RubricGradingTool(RootedContentTool):
     output_schema = GradeResult
     # Calls the LLM to synthesize the grade.
     side_effect = SideEffect.EXTERNAL
-    reaches_network = True
 
     GRADER_INSTRUCTIONS_TEMPLATE: str
     GRADING_REQUEST_TEMPLATE: str
 
-    def __init__(
-        self,
-        llm: AbstractChatModel,
-        root: "str | Path | None",
-        *,
-        network_egress: Optional[Sequence[Tuple[str, int]]] = None,
-    ) -> None:
+    def __init__(self, llm: ChatModel, root: "str | Path | None") -> None:
         """Grade with llm from the files of root, the case folder.
 
+        The tool reaches what llm's transport contacts: the targets llm states, or
+        no network when it states none, as a model running in this process does.
+
         Raises:
-            ConfigurationError: root is missing or not a directory.
+            ConfigurationError: llm is not a ChatModel, its network egress is
+                malformed, or root is missing or not a directory.
         """
         from fairlib.core.config import resolve_setting
 
+        self.llm = checked_chat_model(llm, type_name(self))
         super().__init__(root)
         cap = resolve_setting(None, "limits", "files", "max_read_bytes")
         self._max_read_bytes = exact_int(
             0 if cap is None else cap, f"{type_name(self)} max_read_bytes"
         )
-        self.llm = llm
-        _wire_grading_network_egress(self, llm, network_egress=network_egress)
+        egress = self.llm.network_egress()
+        self.reaches_network = bool(egress)
+        self.network_egress = egress or VERIFIED_NO_AGENT_SIDE_EGRESS
 
     def _read_texts(self, *candidates: str) -> List[str]:
         """The UTF-8 text of each file, each within the read limit.
@@ -268,7 +244,7 @@ class _RubricGradingTool(RootedContentTool):
             if cap is not None and len(data) > cap:
                 raise ToolInvocationError(
                     f"File '{candidate}' is larger than the {cap} bytes a file "
-                    "read may hold (limits.files.max_read_bytes).",
+                    "read may hold.",
                     tool_name=self.name,
                     retryable=False,
                 )
@@ -324,8 +300,8 @@ class GradeEssayFromRubricTool(_RubricGradingTool):
 
     The grading call samples as the model is configured, under the run's
     generation options: to grade greedily, configure the grading model
-    greedy (HuggingFaceAdapter(..., do_sample=False), or temperature 0 for
-    an API model).
+    greedy (ChatModel(HuggingFaceAdapter(..., do_sample=False)), or
+    temperature 0 for an API model).
     """
 
     name = "grade_essay_from_rubric"
@@ -338,7 +314,9 @@ class GradeEssayFromRubricTool(_RubricGradingTool):
     )
     input_schema = GradeEssayInput
 
-    async def acall(self, tool_input: GradeEssayInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: GradeEssayInput, context: ToolCallContext
+    ) -> ToolOutput:
         """
         Generate the structured grade from the case files, sending each
         refusal back to the model.
@@ -402,7 +380,9 @@ class GradeCodeFromRubricTool(_RubricGradingTool):
     )
     input_schema = GradeCodeInput
 
-    async def acall(self, tool_input: GradeCodeInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: GradeCodeInput, context: ToolCallContext
+    ) -> ToolOutput:
         """
         Generate the structured grade from the case files, sending each
         refusal back to the model.

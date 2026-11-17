@@ -1,15 +1,18 @@
-# <NOT_REVIEWED>
+# tests/core/test_posix_file_lock.py
 """The cross-process lock file is opened without following a symbolic link."""
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
 from fairlib.core.budget import CostBudget, CostRates
 from fairlib.core.errors import ConfigurationError
-from fairlib.modules.orchestration import FileWorkQueue
+from fairlib.core.file_cost_ledger import FileCostLedger
+from fairlib.core.types import JobRecord
+from fairlib.modules.orchestration import FileJobStore
 
 pytest.importorskip("fcntl")
 
@@ -18,18 +21,24 @@ def _ledger_user(root: Path) -> tuple[Path, object]:
     ledger = root / "day.json"
     budget = CostBudget(
         day_usd_ceiling=10.0,
-        rates=CostRates(usd_per_prompt_token=0.001),
-        day_ledger_path=ledger,
+        pricing=CostRates(usd_per_prompt_token=0.001),
+        ledger=FileCostLedger(ledger),
     )
-    return ledger.with_suffix(".json.lock"), lambda: budget.settle_usd(0.1)
+    return ledger.with_suffix(".json.lock"), lambda: asyncio.run(
+        budget.reserve_before_call(0.1)
+    )
 
 
-def _queue_user(root: Path) -> tuple[Path, object]:
-    queue = FileWorkQueue(root / "q")
-    return root / "q" / ".queue.lock", lambda: queue.enqueue({"goal": "x"})
+def _job_store_user(root: Path) -> tuple[Path, object]:
+    store = FileJobStore(root / "q")
+    return root / "q" / ".jobs.lock", lambda: asyncio.run(
+        store.add(JobRecord(job_id="j", payload={"goal": "x"}))
+    )
 
 
-@pytest.mark.parametrize("user", [_ledger_user, _queue_user], ids=["ledger", "queue"])
+@pytest.mark.parametrize(
+    "user", [_ledger_user, _job_store_user], ids=["ledger", "job-store"]
+)
 def test_the_lock_open_refuses_a_planted_symlink(tmp_path: Path, user) -> None:
     lock_path, use = user(tmp_path)
     target = tmp_path / "victim"
@@ -55,7 +64,7 @@ def test_an_interrupted_wait_closes_the_lock_descriptor(
     real_open = os.open
 
     def recording_open(*args: object, **kwargs: object) -> int:
-        fd = real_open(*args, **kwargs)  # type: ignore[arg-type]
+        fd = real_open(*args, **kwargs)  # pyright: ignore[reportArgumentType]
         opened.append(fd)
         return fd
 

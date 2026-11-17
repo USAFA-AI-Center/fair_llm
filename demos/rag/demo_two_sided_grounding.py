@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/rag/demo_two_sided_grounding.py
 """
 Two-sided RAG grounding: cite-only retrieval, then citation verification.
 
@@ -14,15 +14,15 @@ Overview:
 
 Teaches:
     - AbstractRetriever: the interface the in-memory knowledge base implements
-    - RAGQueryTool(grounder=): the tool numbers its passages with the grounder it is given
-    - GroundedContextBuilder: the grounder, built with the bus it reports on
+    - numbered_sources: the tool's default grounder, one async function
+    - RAGQueryTool(event_bus=): the bus the tool reports each retrieval on
     - GroundingAppliedEvent: the markers the grounder assigned, as each retrieval happens
     - RAGQueryTool.grounded_context: the sources of the latest run, read after arun
     - GroundedContext and GroundedSource: each source's marker, link and text
     - extract_citations: the citations found in an answer, as ExtractedCitation values
-    - CitationKind: whether a citation is a marker, a URL or a DOI
-    - AbstractSourceLookup: a link catalog of our own that answers with a SourceLookupResult
-    - SourceLookupStatus: found, absent, or unavailable when the catalog cannot say
+    - CitationKind: the kind of each citation; the answers cite markers
+    - SourceLookup: a plain async function over a link catalog of our own, answering with a SourceLookupResult
+    - SourceLookupStatus: found or absent, the catalog's answer for each link
     - CitationVerifier.verify(lookup=): checks each citation and reports a fabrication rate
     - CitationVerificationEvent: the verifier's counts, for any subscriber
     - CitationVerificationError: raised when the lookup itself breaks
@@ -37,8 +37,8 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
+    - Hardware: a GPU with about 30 GB
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/rag/demo_two_sided_grounding.py
@@ -50,22 +50,21 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from typing import List, Optional
-from urllib.parse import urlparse
+from typing import Any, List, Mapping, Optional
 
 from fairlib import (
     AbstractRetriever,
-    AbstractSourceLookup,
     AgentEventBus,
+    ChatModel,
     CitationKind,
     CitationReport,
     CitationVerificationError,
     CitationVerificationEvent,
     CitationVerifier,
+    ConfigurationError,
     Document,
     ExtractedCitation,
     GroundedContext,
-    GroundedContextBuilder,
     GroundedSource,
     GroundingAppliedEvent,
     HuggingFaceAdapter,
@@ -77,11 +76,10 @@ from fairlib import (
     SourceLookupStatus,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     extract_citations,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # The link catalog lives in demos/rag/outputs/; the run removes it at the end.
 CATALOG_PATH = Path(__file__).resolve().parent / "outputs" / "link_catalog.json"
@@ -102,7 +100,6 @@ KNOWLEDGE_BASE = [
 # The pages the catalog knows today. The MAL page has moved, so its old link
 # is absent: a source the model may cite honestly whose link no longer exists.
 CATALOG = {
-    "host": "example.edu",
     "pages": [
         "https://example.edu/fair-llm/readme",
         "https://example.edu/mal-overview",
@@ -120,36 +117,32 @@ class InMemoryRetriever(AbstractRetriever):
     def __init__(self, documents: List[Document]) -> None:
         self._documents = documents
 
-    def retrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
-        return self._documents[:top_k]
+    async def aretrieve(
+        self,
+        query: str,
+        top_k: int = 5,
+        *,
+        metadata_filter: Optional[Mapping[str, Any]] = None,
+    ) -> List[Document]:
+        # supports_metadata_filter stays False on this retriever, and the
+        # contract then has it refuse a filter rather than ignore one.
+        if metadata_filter is not None:
+            raise ConfigurationError("This retriever takes no metadata_filter.")
+        return self._documents[: max(top_k, 0)]
 
-    async def aretrieve(self, query: str, top_k: int = 5, **kwargs) -> List[Document]:
-        return self.retrieve(query, top_k)
 
-
-class LinkCatalogLookup(AbstractSourceLookup):
+async def catalog_lookup(locator: str) -> SourceLookupResult:
     """Answer whether a link exists from a catalog file of known pages.
 
     The file is read on every lookup, so an update to the catalog is seen at
-    once. A link on a host the catalog does not cover is unavailable: the
-    catalog cannot say either way. A missing catalog file is not an answer
-    at all, so its FileNotFoundError propagates and the verifier stops.
+    once. A missing catalog file is not an answer at all, so its
+    FileNotFoundError propagates and the verifier stops.
     """
-
-    def __init__(self, catalog_path: Path) -> None:
-        self.catalog_path = catalog_path
-
-    def lookup(self, locator: str) -> SourceLookupResult:
-        catalog = json.loads(self.catalog_path.read_text(encoding="utf-8"))
-        host = urlparse(locator).netloc
-        if host != catalog["host"]:
-            return SourceLookupResult(
-                SourceLookupStatus.UNAVAILABLE,
-                f"the catalog covers {catalog['host']} only, not {host or locator}",
-            )
-        if locator.rstrip("/") in catalog["pages"]:
-            return SourceLookupResult(SourceLookupStatus.FOUND, "listed")
-        return SourceLookupResult(SourceLookupStatus.ABSENT, "not listed")
+    text = await asyncio.to_thread(CATALOG_PATH.read_text, encoding="utf-8")
+    catalog = json.loads(text)
+    if locator.rstrip("/") in catalog["pages"]:
+        return SourceLookupResult(SourceLookupStatus.FOUND, "listed")
+    return SourceLookupResult(SourceLookupStatus.ABSENT, "not listed")
 
 
 def on_grounding_applied(event: GroundingAppliedEvent) -> None:
@@ -186,40 +179,33 @@ def _print_report(title: str, report: CitationReport) -> None:
 async def main() -> None:
     print("=== Two-sided grounding: agent retrieval + citation verification ===")
     print(f"Loading {MODEL_NAME} via HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
-    # One bus carries both sides: the grounder reports each retrieval on it,
-    # the verifier reports each check on it, and the agent runs on it.
+    # One bus carries both sides: the tool reports each retrieval on it, the
+    # verifier reports each check on it, and the agent runs on it.
     bus = AgentEventBus()
     bus.subscribe(GroundingAppliedEvent, on_grounding_applied)
     bus.subscribe(CitationVerificationEvent, on_citation_verification)
 
-    # The agent's anatomy: one RAG tool with its grounder, an executor,
-    # memory, and a planner.
-    rag_tool = RAGQueryTool(
-        InMemoryRetriever(KNOWLEDGE_BASE),
-        top_k=2,
-        grounder=GroundedContextBuilder(event_bus=bus),
-    )
+    # The agent's anatomy: one RAG tool numbering its passages with
+    # numbered_sources, its default grounder, an executor, and a planner.
+    rag_tool = RAGQueryTool(InMemoryRetriever(KNOWLEDGE_BASE), top_k=2, event_bus=bus)
     tool_registry = ToolRegistry()
     tool_registry.register_tool(rag_tool)
     planner = ReActPlanner(llm, tool_registry)
+    # This user asks for cited answers, since checking citations is the lesson.
     planner.prompt_builder.role_definition = RoleDefinition(
         "You answer questions about the FAIR-LLM framework. You MUST call the "
         "'search_knowledge_base' tool before answering, and your final answer "
         "must cite the passages it returns using only their [S#] markers."
     )
-    # The questions are unrelated, so the agent is stateless: each run starts
-    # from an empty memory, and no earlier run's [S1] can be cited by mistake.
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(tool_registry),
-        memory=WorkingMemory(),
         max_steps=6,
-        stateless=True,
         events=bus,
     )
 
@@ -227,7 +213,6 @@ async def main() -> None:
     verifier = CitationVerifier(event_bus=bus)
     CATALOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CATALOG_PATH.write_text(json.dumps(CATALOG, indent=2), encoding="utf-8")
-    lookup = LinkCatalogLookup(CATALOG_PATH)
 
     questions = [
         "What are the core principles of FAIR-LLM?",
@@ -237,6 +222,9 @@ async def main() -> None:
     runs: list[tuple[str, GroundedContext]] = []
     for question in questions:
         print(f"\nYou: {question}")
+        # The questions are unrelated, so a reset starts each run from an
+        # empty session log, and no earlier run's [S1] can be cited by mistake.
+        await agent.session_log.reset()
         answer = await agent.arun(question)
         print(f"\nAgent: {answer}")
 
@@ -254,7 +242,7 @@ async def main() -> None:
             if source.locator is None:
                 print("       link: none")
                 continue
-            found: SourceLookupResult = lookup.lookup(source.locator)
+            found: SourceLookupResult = await catalog_lookup(source.locator)
             print(
                 f"       link: {source.locator} -> {found.status.value} "
                 f"({found.detail})"
@@ -266,23 +254,22 @@ async def main() -> None:
             print("  none")
         for citation in citations:
             if citation.kind is CitationKind.MARKER:
-                print(f"  marker {citation.text} -> source {citation.marker_index}")
+                print(f"  marker {citation.marker}")
             else:
                 print(f"  {citation.kind.value} {citation.locator}")
 
-        report = verifier.verify(answer, context, lookup=lookup)
+        report = await verifier.verify(answer, context, lookup=catalog_lookup)
         _print_report("Citation verification", report)
         runs.append((answer, context))
 
-    # A lookup that cannot answer returns unavailable, which the report counts
-    # as could_not_check. A lookup that raises has broken, and the verifier
-    # stops with CitationVerificationError rather than guess.
+    # A lookup that raises has broken, and the verifier stops with
+    # CitationVerificationError rather than guess.
     print("\n=== The link catalog file goes missing ===")
     CATALOG_PATH.unlink()
     for answer, context in runs:
         print(f"\nVerifying again: {answer}")
         try:
-            verifier.verify(answer, context, lookup=lookup)
+            await verifier.verify(answer, context, lookup=catalog_lookup)
         except CitationVerificationError as error:
             print(f"CitationVerificationError: {error}")
             cause = error.__cause__

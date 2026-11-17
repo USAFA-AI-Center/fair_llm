@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# fairlib/modules/mal/schema_dialects.py
 """The JSON Schema dialects of the providers that constrain a reply to a schema.
 
 A model that declares response_schema sends the call's JSON Schema to its
@@ -7,15 +7,15 @@ keyword of each schema node: a keyword the provider enforces (the dialect's
 carried set) is sent; a value constraint the provider cannot enforce but
 validation still judges (a numeric or length bound, an item count, a
 pattern, a format, propertyNames) or an annotation (title, default,
-examples) is left out of what is sent; any other keyword is refused, naming
-the keyword and its JSON pointer, so a provider never receives a schema it
-would reject or silently enforce only in part. The keywords covered are the
-ones fairlib.core.tool_input_schema.input_json_schema writes for the tool
-input shapes it accepts. Beside the keyword rule a dialect refuses the
-structures its provider cannot express: an open object (additionalProperties
-not false, a map included) and a schema with no type on OpenAI strict and
-Anthropic, a recursive schema on Anthropic, and on OpenAI strict a field
-that admits null and has a default other than null.
+examples, any key starting "x-") is left out of what is sent; any other
+keyword is refused, naming the keyword and its JSON pointer, so a provider
+never receives a schema it would reject or silently enforce only in part.
+The keywords covered are the ones tool_input_schema.input_json_schema
+writes for the tool input shapes it accepts. Beside the keyword rule a
+dialect refuses the structures its provider cannot express: an open object
+(additionalProperties not false, a map included) and a schema with no type
+on OpenAI strict and Anthropic, a recursive schema on Anthropic, and on
+OpenAI strict a field that admits null and has a default other than null.
 
 OpenAI strict mode requires every property of an object: an optional field
 that does not admit null is sent as required and nullable, and the null the
@@ -226,12 +226,15 @@ class PreparedSchema:
     schema is the JSON Schema the provider receives. A key of a nullable
     field OpenAI strict mode added is removed from the reply when the model
     wrote null for it (without_added_nulls); the dialects that send the
-    schema as given hold none.
+    schema as given hold none. The nulls are keyed by node identity and follow
+    from schema and dialect, so two equal schemas in one dialect compare equal.
     """
 
     schema: Dict[str, Any]
     dialect: str
-    _added_nulls: Mapping[int, frozenset[str]] = field(default_factory=dict, repr=False)
+    _added_nulls: Mapping[int, frozenset[str]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     @property
     def adds_nulls(self) -> bool:
@@ -440,7 +443,7 @@ class _Walk:
         for key, value in schema.items():
             if type(key) is not str:
                 raise self.refuse("a keyword that is not text", pointer)
-            if key in self.dropped:
+            if key in self.dropped or key.startswith("x-"):
                 continue
             if key not in self.carried:
                 raise self.refuse(f"the keyword {_quoted(key)}", pointer)

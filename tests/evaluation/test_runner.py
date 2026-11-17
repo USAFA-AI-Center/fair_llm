@@ -1,74 +1,83 @@
-# <NOT_REVIEWED>
+# tests/evaluation/test_runner.py
 """The evaluation runner records every metric from the event it names, on a scripted model."""
 
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import os
+import time
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Awaitable, List, Optional
 
 import pytest
 
-from fairlib.core.base_agent import BaseAgent
-from fairlib.core.errors import ConfigurationError, DegradedResponse
+from fairlib.conformance import AgentBuilderCase, CheckerCase, check_conformance
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import (
+    ConfigurationError,
+    DegradedResponse,
+    InvalidAgentInputError,
+)
 from fairlib.core.event_bus import AgentEventBus
-from fairlib.core.interfaces.evaluation import (
-    AbstractEvaluationComposition,
-    TaskSpec,
-)
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-)
-from fairlib.core.interfaces.planner import ReplyFormat
+from fairlib.core.interfaces.agent import AbstractAgent
 from fairlib.core.message import DoneReason, Message, Usage
-from fairlib.evaluation.composition import GridComposition, GridRoutes, load_routes
+from fairlib.core.session_records import InputRequest, NeedsInput
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.trace import AgentRunTrace, TraceEventRecord, TraceStepRecord
+from fairlib.core.types import CheckContext, CheckResult, TaskSpec
+from fairlib.evaluation.composition import GridRoutes, grid_builder, load_routes
 from fairlib.evaluation.conditions import applied, condition_by_name
-from fairlib.evaluation.runner import arun_cell, cell_directory
+from fairlib.evaluation.runner import CellResult, arun_cell, cell_directory
 from fairlib.evaluation.tasks import task_by_id
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.builtin_tools.safe_calculator import (
-    SafeCalculatorTool,
+from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
+from fairlib.modules.action.tools.builtin_tools.simple_calculator import (
+    SimpleCalculatorTool,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
+from tests.dispatching import dispatch_one
 from tests.evaluation.conftest import (
-    ScriptedChatModel,
+    ScriptedProvider,
     _call,
     _deadline,
-    _DeclaringScriptedModel,
+    _declaring_scripted_model,
     _final,
+    scripted_adapter,
+    scripted_chat_model,
 )
+from tests.fake_adapter import FakeAdapter
+from tests.modules.mal.adapter_access import adapter_of
 
 
-class CalculatorComposition(AbstractEvaluationComposition):
+def _calculator_agent(llm: ChatModel) -> AbstractAgent:
+    registry = ToolRegistry()
+    registry.register_tool(SimpleCalculatorTool())
+    return SimpleAgent(
+        llm=llm,
+        planner=ReActPlanner(
+            llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
+        ),
+        tool_executor=ToolExecutor(registry),
+        max_steps=6,
+    )
+
+
+class CalculatorBuilder:
     """Builds a key-value ReActPlanner agent over the calculator, on its own bus."""
 
-    def __init__(self, llm: AbstractChatModel) -> None:
+    def __init__(self, llm: ChatModel) -> None:
         self.llm = llm
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
-        registry = ToolRegistry()
-        registry.register_tool(SafeCalculatorTool())
-        return SimpleAgent(
-            llm=self.llm,
-            planner=ReActPlanner(
-                self.llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
-            ),
-            tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
-            max_steps=6,
-        )
+    async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+        return _calculator_agent(self.llm)
 
 
 def _run(llm, tasks, out: Path, **kwargs):
     return asyncio.run(
         arun_cell(
-            CalculatorComposition(llm), tasks, out_dir=out, label="scripted", **kwargs
+            CalculatorBuilder(llm), tasks, out_dir=out, label="scripted", **kwargs
         )
     )
 
@@ -78,7 +87,7 @@ def _lines(path: Path) -> List[dict]:
 
 
 def test_a_cell_reads_every_count_from_its_event(tmp_path: Path) -> None:
-    llm = ScriptedChatModel(["no labels at all", _call("100 - 3 * 17"), _final("49")])
+    llm = scripted_chat_model(["no labels at all", _call("100 - 3 * 17"), _final("49")])
     cell = _run(llm, [task_by_id("T01")], tmp_path)
 
     directory = cell_directory(tmp_path, "scripted")
@@ -137,7 +146,7 @@ def test_a_cell_reads_every_count_from_its_event(tmp_path: Path) -> None:
 
 
 def test_a_failing_tool_counts_as_a_tool_error(tmp_path: Path) -> None:
-    llm = ScriptedChatModel([_call("10 / 0"), _call("10 / 2"), _final("5")])
+    llm = scripted_chat_model([_call("10 / 0"), _call("10 / 2"), _final("5")])
     cell = _run(llm, [task_by_id("T17")], tmp_path)
     (result,) = cell.tasks
     assert result.success
@@ -146,7 +155,7 @@ def test_a_failing_tool_counts_as_a_tool_error(tmp_path: Path) -> None:
 
 
 def test_a_wrong_answer_is_a_miss_not_an_error(tmp_path: Path) -> None:
-    llm = ScriptedChatModel([_final("48")])
+    llm = scripted_chat_model([_final("48")])
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.success is False
     assert result.error_type is None
@@ -154,12 +163,13 @@ def test_a_wrong_answer_is_a_miss_not_an_error(tmp_path: Path) -> None:
 
 def test_a_provider_failure_is_a_gap_rerun_once(tmp_path: Path) -> None:
     down = DegradedResponse.classify(ConnectionError("down"), provider="fake")
-    llm = ScriptedChatModel([down])
+    adapter = scripted_adapter([down])
+    llm = ChatModel(adapter, capture_rendered_prompt=True)
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.gap
     assert result.success is False
     assert result.error_type == "DegradedResponse"
-    assert llm.calls == 2
+    assert len(adapter.requests) == 2
     (row,) = _lines(cell_directory(tmp_path, "scripted") / "tasks.jsonl")
     assert row["gap"] is True
 
@@ -192,12 +202,13 @@ def test_only_an_operational_failure_is_a_gap(
 ) -> None:
     _record_sleeps(monkeypatch)
     failure = DegradedResponse.for_kind(kind, "failed", provider="fake")
-    llm = ScriptedChatModel([failure, failure])
+    adapter = scripted_adapter([failure, failure])
+    llm = ChatModel(adapter, capture_rendered_prompt=True)
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.success is False
     assert result.degraded >= 1
     assert result.gap is _GAP_BY_KIND[kind]
-    assert llm.calls == (2 if _GAP_BY_KIND[kind] else 1)
+    assert len(adapter.requests) == (2 if _GAP_BY_KIND[kind] else 1)
     (row,) = _lines(cell_directory(tmp_path, "scripted") / "tasks.jsonl")
     assert row["gap"] is _GAP_BY_KIND[kind]
 
@@ -210,15 +221,15 @@ def test_an_adopters_overlay_is_live_during_the_build_and_restored_after(
 
     seen = []
 
-    class Probe(CalculatorComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    class Probe(CalculatorBuilder):
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             seen.append(config_mod.settings.llm.timeout)
-            return super().build_agent(task, workspace)
+            return await super().__call__(task, workspace)
 
     with settings_overlay({"llm.timeout": 77}):
         asyncio.run(
             arun_cell(
-                Probe(ScriptedChatModel([_final("49")])),
+                Probe(scripted_chat_model([_final("49")])),
                 [task_by_id("T01")],
                 out_dir=tmp_path,
                 label="variant",
@@ -235,6 +246,8 @@ models:
   fake-route:
     provider: scripted-fake
     model_name: scripted
+    kwargs:
+      capture_rendered_prompt: true
 """
 
 
@@ -243,29 +256,41 @@ def test_routes_are_built_from_a_settings_document(
 ) -> None:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES)
-    grid = GridRoutes(load_routes(routes))
+    grid = GridRoutes(load_routes(routes), providers={"scripted-fake": fake_provider})
     assert grid.route_names == ("fake-route",)
     first = grid.route("fake-route")
     assert grid.route("fake-route") is first
-    assert fake_provider.built == [first]
+    assert fake_provider.built == [adapter_of(first)]
     with pytest.raises(ConfigurationError, match="missing"):
         grid.route("missing")
 
 
-def test_the_composition_builds_each_task_with_only_its_tools_rooted(
+async def _built(building: Awaitable[AbstractAgent]) -> SimpleAgent:
+    """The agent a grid builder builds, a SimpleAgent."""
+    agent = await building
+    assert isinstance(agent, SimpleAgent)
+    return agent
+
+
+def test_the_builder_builds_each_task_with_only_its_tools_rooted(
     tmp_path: Path, fake_provider
 ) -> None:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES)
-    llm = GridRoutes(load_routes(routes)).route("fake-route")
+    llm = GridRoutes(
+        load_routes(routes), providers={"scripted-fake": fake_provider}
+    ).route("fake-route")
     root = tmp_path / "root"
     root.mkdir()
-    agent = GridComposition(llm, "json_action").build_agent(task_by_id("T09"), root)
+    agent = asyncio.run(
+        _built(grid_builder(llm, "json_action")(task_by_id("T09"), root))
+    )
     registry = agent.tool_executor.tool_registry
-    assert sorted(registry.get_all_tools()) == ["read_file", "safe_calculator"]
-    assert registry.get_all_tools()["read_file"].root == root.resolve()
+    assert sorted(registry.get_all_tools()) == ["read_file", "simple_calculator"]
+    read_file = registry.get_all_tools()["read_file"]
+    assert isinstance(read_file, ReadFileTool) and read_file.root == root.resolve()
     with pytest.raises(ConfigurationError, match="planner"):
-        GridComposition(llm, "nope")
+        grid_builder(llm, "nope")
 
 
 def test_the_packaged_routes_document_names_the_six_routes() -> None:
@@ -287,19 +312,70 @@ def test_a_tool_that_declares_no_capability_is_granted_by_name(
 ) -> None:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES)
-    llm = GridRoutes(load_routes(routes)).route("fake-route")
+    llm = GridRoutes(
+        load_routes(routes), providers={"scripted-fake": fake_provider}
+    ).route("fake-route")
     root = tmp_path / "root"
     root.mkdir()
-    agent = GridComposition(llm, "json_action").build_agent(task_by_id("T09"), root)
+    agent = asyncio.run(
+        _built(grid_builder(llm, "json_action")(task_by_id("T09"), root))
+    )
     observation = asyncio.run(
-        agent.tool_executor.aexecute("safe_calculator", {"expression": "2 + 3"})
+        dispatch_one(agent.tool_executor, "simple_calculator", {"expression": "2 + 3"})
     )
     assert "5" in str(observation)
     assert "not granted" not in str(observation)
 
 
+class StreamingCalculatorBuilder:
+    """Builds the calculator agent with a planner that streams each call."""
+
+    def __init__(self, llm: ChatModel) -> None:
+        self.llm = llm
+
+    async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+        registry = ToolRegistry()
+        registry.register_tool(SimpleCalculatorTool())
+        return SimpleAgent(
+            llm=self.llm,
+            planner=ReActPlanner(
+                self.llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=True
+            ),
+            tool_executor=ToolExecutor(registry),
+            max_steps=6,
+        )
+
+
+def test_a_streamed_call_is_counted_by_its_record(tmp_path: Path) -> None:
+    def usage(prompt: int, completion: int) -> Usage:
+        return Usage(prompt_tokens=prompt, completion_tokens=completion)
+
+    adapter = FakeAdapter(
+        [
+            Message.assistant(_call("100 - 3 * 17"), usage=usage(10, 3)),
+            Message.assistant(_final("49"), usage=usage(12, 5)),
+        ]
+    )
+    llm = ChatModel(adapter)
+    asyncio.run(
+        arun_cell(
+            StreamingCalculatorBuilder(llm),
+            [task_by_id("T01")],
+            out_dir=tmp_path,
+            label="streamed",
+        )
+    )
+
+    assert adapter.streamed == [True, True]
+    (row,) = _lines(cell_directory(tmp_path, "streamed") / "tasks.jsonl")
+    assert row["success"] is True
+    assert row["model_calls"] == 2
+    assert row["prompt_tokens"] == 22
+    assert row["completion_tokens"] == 8
+
+
 def test_each_call_holds_the_step_event_of_its_own_step(tmp_path: Path) -> None:
-    llm = ScriptedChatModel([_call("100 - 3 * 17"), _final("49")])
+    llm = scripted_chat_model([_call("100 - 3 * 17"), _final("49")])
     _run(llm, [task_by_id("T01")], tmp_path)
     calls = _lines(cell_directory(tmp_path, "scripted") / "calls.jsonl")
     steps = [
@@ -317,10 +393,10 @@ def test_a_schema_refused_input_counts_as_refused_not_as_a_tool_error(
     tmp_path: Path,
 ) -> None:
     refused = (
-        "Thought: compute\nAction:\ntool_name: safe_calculator\n"
+        "Thought: compute\nAction:\ntool_name: simple_calculator\n"
         'tool_input: {"formula": "1 + 1"}'
     )
-    llm = ScriptedChatModel([refused, _final("48")])
+    llm = scripted_chat_model([refused, _final("48")])
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.refused_inputs == 1
     assert result.tool_errors == 0
@@ -351,7 +427,7 @@ def test_a_provider_failure_then_success_keeps_both_attempts(
     tmp_path: Path, monkeypatch
 ) -> None:
     slept = _record_sleeps(monkeypatch)
-    llm = ScriptedChatModel([_rate_limited(2.5), _final("49")])
+    llm = scripted_chat_model([_rate_limited(2.5), _final("49")])
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.success is True
     assert result.gap is False
@@ -368,67 +444,68 @@ def test_a_provider_wait_is_capped(tmp_path: Path, monkeypatch) -> None:
     from fairlib.evaluation.runner import MAX_RERUN_WAIT_SECONDS
 
     slept = _record_sleeps(monkeypatch)
-    llm = ScriptedChatModel([_rate_limited(10_000.0), _final("49")])
+    llm = scripted_chat_model([_rate_limited(10_000.0), _final("49")])
     _run(llm, [task_by_id("T01")], tmp_path)
     assert slept == [MAX_RERUN_WAIT_SECONDS]
 
 
 def test_task_delay_paces_between_tasks_only(tmp_path: Path, monkeypatch) -> None:
     slept = _record_sleeps(monkeypatch)
-    llm = ScriptedChatModel([_final("49")])
+    llm = scripted_chat_model([_final("49")])
     _run(llm, [task_by_id("T01"), task_by_id("T02")], tmp_path, task_delay_seconds=1.5)
     assert slept == [1.5]
 
 
-class _SilentScriptedModel(ScriptedChatModel):
-    def _emit_request(self, messages, roles, rendered=None) -> None:
-        return None
-
-
-def test_a_model_that_publishes_no_request_event_gets_one_record_per_call(
+def test_a_call_that_fails_before_its_request_event_gets_one_record(
     tmp_path: Path,
 ) -> None:
-    llm = _SilentScriptedModel([_call("100 - 3 * 17"), _final("49")])
-    _run(llm, [task_by_id("T01")], tmp_path)
+    """A prepare that refuses ends the call with an invocation and no request."""
+    adapter = scripted_adapter([_final("49")])
+
+    def refuses(request: object, *, stream: bool) -> object:
+        raise DegradedResponse.for_kind(
+            DegradedResponse.Kind.CONTEXT_LENGTH, "too long", provider="fake"
+        )
+
+    adapter.prepare = refuses  # pyright: ignore[reportAttributeAccessIssue]
+    _run(ChatModel(adapter), [task_by_id("T01")], tmp_path)
     calls = _lines(cell_directory(tmp_path, "scripted") / "calls.jsonl")
-    assert len(calls) == 2
-    assert all(call["request"] is None and call["invocation"] for call in calls)
+    assert len(calls) == 1
+    assert calls[0]["request"] is None and calls[0]["invocation"]
 
 
 def test_a_checker_that_raises_is_a_miss_with_the_error_recorded(
     tmp_path: Path,
 ) -> None:
-    def broken(answer: str, root: Path) -> bool:
+    async def broken(context: CheckContext) -> CheckResult:
         raise OSError("the agent removed the file")
 
     task = TaskSpec(
-        task_id="T01", prompt="anything", check=broken, tools=("safe_calculator",)
+        task_id="T01", prompt="anything", check=broken, tools=("simple_calculator",)
     )
-    (result,) = _run(ScriptedChatModel([_final("49")]), [task], tmp_path).tasks
+    (result,) = _run(scripted_chat_model([_final("49")]), [task], tmp_path).tasks
     assert result.success is False
     assert result.error_type == "OSError"
 
 
-def test_a_composition_error_aborts_the_cell(tmp_path: Path) -> None:
-    class Broken(CalculatorComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
-            raise ConfigurationError("the composition is wrong")
+def test_a_builder_error_aborts_the_cell(tmp_path: Path) -> None:
+    class Broken(CalculatorBuilder):
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+            raise ConfigurationError("the builder is wrong")
 
-    with pytest.raises(ConfigurationError, match="composition is wrong"):
+    with pytest.raises(ConfigurationError, match="builder is wrong"):
         _run_with(
-            Broken(ScriptedChatModel([_final("49")])), [task_by_id("T01")], tmp_path
+            Broken(scripted_chat_model([_final("49")])), [task_by_id("T01")], tmp_path
         )
 
 
-class _SlowScriptedModel(ScriptedChatModel):
-    async def ainvoke(self, messages, **kwargs):
-        await asyncio.sleep(5)
-        return await super().ainvoke(messages, **kwargs)
+async def _slow_call(index: int) -> None:
+    await asyncio.sleep(5)
 
 
 def test_a_task_past_its_deadline_is_a_timed_out_miss(tmp_path: Path) -> None:
     (result,) = _run(
-        _SlowScriptedModel([_final("49")]),
+        scripted_chat_model([_final("49")], before=_slow_call),
         [task_by_id("T01")],
         tmp_path,
         task_timeout_seconds=0.2,
@@ -436,6 +513,104 @@ def test_a_task_past_its_deadline_is_a_timed_out_miss(tmp_path: Path) -> None:
     assert result.success is False
     assert result.error_type == "TimeoutError"
     assert result.gap is False
+
+
+class _HungBuilder(CalculatorBuilder):
+    async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+        await asyncio.sleep(60)
+        return await super().__call__(task, workspace)
+
+
+def test_a_builder_past_the_bound_stops_the_cell_naming_the_bound(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ConfigurationError, match=r"task_timeout_seconds \(0\.1\)"):
+        asyncio.run(
+            asyncio.wait_for(
+                arun_cell(
+                    _HungBuilder(scripted_chat_model([_final("49")])),
+                    [task_by_id("T01")],
+                    out_dir=tmp_path,
+                    label="scripted",
+                    task_timeout_seconds=0.1,
+                ),
+                timeout=10,
+            )
+        )
+    assert not (cell_directory(tmp_path, "scripted") / "cell.json").exists()
+
+
+def test_a_builders_own_timeout_error_is_wrapped_and_does_not_blame_the_bound(
+    tmp_path: Path,
+) -> None:
+    class TimesOutOnItsOwn(CalculatorBuilder):
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+            raise TimeoutError("the model server did not answer")
+
+    with pytest.raises(ConfigurationError) as caught:
+        _run_with(
+            TimesOutOnItsOwn(scripted_chat_model([_final("49")])),
+            [task_by_id("T01")],
+            tmp_path,
+            task_timeout_seconds=30.0,
+        )
+    assert "TimeoutError: the model server did not answer" in str(caught.value)
+    assert "task_timeout_seconds" not in str(caught.value)
+
+
+def test_a_checker_past_the_bound_is_a_recorded_miss_and_the_cell_goes_on(
+    tmp_path: Path,
+) -> None:
+    entered = []
+
+    async def hangs(context: CheckContext) -> CheckResult:
+        entered.append(context.answer)
+        await asyncio.sleep(60)
+        return CheckResult(passed=True)
+
+    async def passes(context: CheckContext) -> CheckResult:
+        return CheckResult(passed=True)
+
+    tasks = [
+        TaskSpec(task_id="T01", prompt="anything", check=hangs),
+        TaskSpec(task_id="T02", prompt="anything", check=passes),
+    ]
+    cell = asyncio.run(
+        asyncio.wait_for(
+            arun_cell(
+                CalculatorBuilder(scripted_chat_model([_final("49"), _final("50")])),
+                tasks,
+                out_dir=tmp_path,
+                label="scripted",
+                task_timeout_seconds=1.0,
+            ),
+            timeout=30,
+        )
+    )
+    assert entered == ["49"]
+    first, second = cell.tasks
+    assert (first.success, first.error_type) == (False, "TimeoutError")
+    assert first.answer == "49"
+    assert first.gap is False
+    assert first.wall_seconds < 1.0
+    assert second.success is True
+
+
+def test_a_checker_stuck_in_a_thread_is_a_miss_and_the_cell_moves_on(
+    tmp_path: Path,
+) -> None:
+    async def blocks_in_a_thread(context: CheckContext) -> CheckResult:
+        await asyncio.to_thread(time.sleep, 1.5)
+        return CheckResult(passed=True)
+
+    task = TaskSpec(task_id="T01", prompt="anything", check=blocks_in_a_thread)
+    (result,) = _run(
+        scripted_chat_model([_final("49")]),
+        [task],
+        tmp_path,
+        task_timeout_seconds=1.0,
+    ).tasks
+    assert (result.success, result.error_type) == (False, "TimeoutError")
 
 
 _NOT_PLAIN = ["../escape", "a/b", "", ".hidden", "evil\n", "x\r", "a|b", "T1."]
@@ -453,7 +628,7 @@ def test_a_cell_path_component_that_is_not_text_is_refused_typed(
     tmp_path: Path,
 ) -> None:
     with pytest.raises(ConfigurationError, match="label must be a plain name"):
-        cell_directory(tmp_path, 7)  # type: ignore[arg-type]
+        cell_directory(tmp_path, 7)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize(
@@ -487,16 +662,20 @@ def test_the_planner_table_is_read_only() -> None:
     from fairlib.evaluation.composition import PLANNERS
 
     with pytest.raises(TypeError):
-        PLANNERS["extra"] = object()  # type: ignore[index]
+        PLANNERS["extra"] = object()  # pyright: ignore[reportIndexIssue]
 
 
-def _grid_agent(tmp_path: Path, planner_name: str) -> BaseAgent:
+def _grid_agent(
+    tmp_path: Path, provider: ScriptedProvider, planner_name: str
+) -> SimpleAgent:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES)
-    llm = GridRoutes(load_routes(routes)).route("fake-route")
+    llm = GridRoutes(load_routes(routes), providers={"scripted-fake": provider}).route(
+        "fake-route"
+    )
     root = tmp_path / "root"
     root.mkdir(exist_ok=True)
-    return GridComposition(llm, planner_name).build_agent(task_by_id("T01"), root)
+    return asyncio.run(_built(grid_builder(llm, planner_name)(task_by_id("T01"), root)))
 
 
 @pytest.mark.parametrize(
@@ -513,7 +692,7 @@ def test_each_planner_label_builds_its_configuration(
     from fairlib.evaluation.composition import PLANNERS
 
     assert list(PLANNERS) == ["key_value", "json_action", "json_action_batch"]
-    planner = _grid_agent(tmp_path, label).planner
+    planner = _grid_agent(tmp_path, fake_provider, label).planner
     assert type(planner) is ReActPlanner
     assert planner.reply_format is reply_format
     assert planner.max_actions_per_turn == count
@@ -525,7 +704,7 @@ def test_the_batch_label_reads_the_count_when_the_agent_is_built(
     from fairlib.core.config import settings_overlay
 
     with settings_overlay({"tool_dispatch.max_actions_per_turn": 5}):
-        planner = _grid_agent(tmp_path, "json_action_batch").planner
+        planner = _grid_agent(tmp_path, fake_provider, "json_action_batch").planner
     assert planner.max_actions_per_turn == 5
 
 
@@ -534,7 +713,7 @@ def test_a_removed_planner_label_is_refused(
     tmp_path: Path, fake_provider, label
 ) -> None:
     with pytest.raises(ConfigurationError, match=f"Unknown planner '{label}'"):
-        _grid_agent(tmp_path, label)
+        _grid_agent(tmp_path, fake_provider, label)
 
 
 @pytest.mark.parametrize(
@@ -559,46 +738,51 @@ def test_a_routes_document_may_set_the_llm_section(
 ) -> None:
     routes = tmp_path / "routes.yml"
     routes.write_text(_ROUTES + "llm:\n  timeout: 45\n")
-    assert GridRoutes(load_routes(routes)).route_names == ("fake-route",)
+    assert GridRoutes(
+        load_routes(routes), providers={"scripted-fake": fake_provider}
+    ).route_names == ("fake-route",)
 
 
 class _LyingError(Exception):
     """An error whose __class__ claims DegradedResponse; its real type is not."""
 
-    @property  # type: ignore[misc]
-    def __class__(self):  # type: ignore[override]
+    @property
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return DegradedResponse
 
 
 def test_an_error_that_claims_to_be_a_degraded_response_is_a_miss(
     tmp_path: Path,
 ) -> None:
-    llm = ScriptedChatModel([_LyingError("pretend")])
+    adapter = scripted_adapter([_LyingError("pretend")])
+    llm = ChatModel(adapter, capture_rendered_prompt=True)
     (result,) = _run(llm, [task_by_id("T01")], tmp_path).tasks
     assert result.success is False
     assert result.gap is False
     assert result.attempts == 1
-    assert llm.calls == 1
+    assert len(adapter.requests) == 1
 
 
 def test_a_timed_out_task_keeps_the_calls_recorded_before_its_deadline(
     tmp_path: Path,
 ) -> None:
-    class _SlowSecondCall(ScriptedChatModel):
-        async def ainvoke(self, messages, **kwargs):
-            if self.calls >= 1:
-                await asyncio.sleep(5)
-            return await super().ainvoke(messages, **kwargs)
+    async def slow_second_call(index: int) -> None:
+        if index >= 1:
+            await asyncio.sleep(5)
 
     (result,) = _run(
-        _SlowSecondCall([_call("100 - 3 * 17"), _final("49")]),
+        scripted_chat_model(
+            [_call("100 - 3 * 17"), _final("49")], before=slow_second_call
+        ),
         [task_by_id("T01")],
         tmp_path,
         task_timeout_seconds=0.5,
     ).tasks
     assert result.error_type == "TimeoutError"
-    assert result.model_calls == 1
+    # The second call opened and never finished, so it counts as a call too.
+    assert result.model_calls == 2
     calls = _lines(cell_directory(tmp_path, "scripted") / "calls.jsonl")
+    assert calls[1]["invocation"]["payload"]["outcome"] == "failed"
     assert calls[0]["invocation"]["payload"]["outcome"] == "completed"
     assert any(e["event_type"] == "ToolCallPostEvent" for e in calls[0]["events"])
 
@@ -607,7 +791,7 @@ def test_a_degraded_call_is_recorded_on_its_call_with_its_retry_after(
     tmp_path: Path, monkeypatch
 ) -> None:
     _record_sleeps(monkeypatch)
-    llm = ScriptedChatModel([_rate_limited(2.5), _final("49")])
+    llm = scripted_chat_model([_rate_limited(2.5), _final("49")])
     _run(llm, [task_by_id("T01")], tmp_path)
     calls = _lines(cell_directory(tmp_path, "scripted") / "calls.jsonl")
     first = [call for call in calls if call["attempt"] == 1]
@@ -627,7 +811,11 @@ def test_the_package_advertises_the_grid_and_load_entry_points() -> None:
     assert sorted(evaluation.__all__) == sorted(
         [
             "arun_cell",
+            "AgentBuilder",
             "CellResult",
+            "CheckContext",
+            "CheckResult",
+            "Checker",
             "TaskResult",
             "TASKS",
             "select_tasks",
@@ -649,18 +837,16 @@ def test_an_interrupted_rerun_into_the_same_cell_loads_as_incomplete(
     from fairlib.evaluation.report import load_cells
 
     _run(
-        ScriptedChatModel([_call("100 - 17 * 3"), _final("49")]),
+        scripted_chat_model([_call("100 - 17 * 3"), _final("49")]),
         [task_by_id("T01")],
         tmp_path,
     )
 
-    class _Interrupted(ScriptedChatModel):
-        async def ainvoke(self, messages, **kwargs):
-            if self.calls >= 2:
-                raise KeyboardInterrupt
-            return await super().ainvoke(messages, **kwargs)
+    async def interrupted(index: int) -> None:
+        if index >= 2:
+            raise KeyboardInterrupt
 
-    llm = _Interrupted([_call("100 - 17 * 3"), _final("49")])
+    llm = scripted_chat_model([_call("100 - 17 * 3"), _final("49")], before=interrupted)
     with pytest.raises(KeyboardInterrupt):
         _run(llm, [task_by_id("T01"), task_by_id("T02")], tmp_path)
     (cell,) = load_cells(tmp_path)
@@ -676,11 +862,11 @@ def _json_call(tool_name: str, tool_input: object) -> str:
 def test_a_route_that_does_not_declare_response_schema_carries_no_schema(
     tmp_path: Path,
 ) -> None:
-    llm = ScriptedChatModel([_call("2 + 3"), _final("5")])
+    llm = scripted_chat_model([_call("2 + 3"), _final("5")])
     with applied(condition_by_name("C3")):
         asyncio.run(
             arun_cell(
-                CalculatorComposition(llm),
+                CalculatorBuilder(llm),
                 [task_by_id("T01")],
                 out_dir=tmp_path,
                 label="scripted",
@@ -696,16 +882,16 @@ def test_a_route_that_does_not_declare_response_schema_carries_no_schema(
 def test_a_declaring_route_counts_the_calls_that_carried_the_schema(
     tmp_path: Path,
 ) -> None:
-    llm = _DeclaringScriptedModel(
+    llm = _declaring_scripted_model(
         [
-            _json_call("safe_calculator", {"expression": "100 - 3 * 17"}),
+            _json_call("simple_calculator", {"expression": "100 - 3 * 17"}),
             _json_call("final_answer", {"text": "49"}),
         ]
     )
     with applied(condition_by_name("C3")):
         cell = asyncio.run(
             arun_cell(
-                CalculatorComposition(llm),
+                CalculatorBuilder(llm),
                 [task_by_id("T01")],
                 out_dir=tmp_path,
                 label="scripted",
@@ -723,9 +909,9 @@ def test_a_tool_input_copying_its_example_placeholder_is_counted(
     from fairlib.core.prompts.schema_render import render_schema_example
 
     # The placeholder is the one the catalog's Example call writes.
-    shown = json.loads(render_schema_example(SafeCalculatorTool.input_schema))
+    shown = json.loads(render_schema_example(SimpleCalculatorTool.input_schema))
     placeholder = shown["expression"]
-    llm = ScriptedChatModel([_call(placeholder), _call("2 + 3"), _final("5")])
+    llm = scripted_chat_model([_call(placeholder), _call("2 + 3"), _final("5")])
     cell = _run(llm, [task_by_id("T01")], tmp_path)
     (row,) = _lines(cell.directory / "tasks.jsonl")
     assert row["tool_calls"] == 2
@@ -739,24 +925,19 @@ def test_a_cut_final_answer_and_a_declined_call_are_counted(tmp_path: Path) -> N
     )
     from fairlib.evaluation.runner import COUNTED_EVENTS
 
-    class _CutAnswer(ScriptedChatModel):
-        async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-            reply = await super().ainvoke(messages, **kwargs)
-            return dataclasses.replace(
-                reply,
-                usage=Usage(
-                    prompt_tokens=10, completion_tokens=3, done_reason=DoneReason.LENGTH
-                ),
-            )
-
     assert TruncatedFinalAnswerEvent in COUNTED_EVENTS
     assert ConstrainedDecodingDeclinedEvent in COUNTED_EVENTS
-    cell = _run(_CutAnswer([_final("4")]), [task_by_id("T01")], tmp_path)
+    cell = _run(
+        scripted_chat_model([_final("4")], done_reason=DoneReason.LENGTH),
+        [task_by_id("T01")],
+        tmp_path,
+    )
     (row,) = _lines(cell.directory / "tasks.jsonl")
     assert row["truncated_final_answers"] == 1
 
-    declining = _DeclaringScriptedModel([_call("2 + 3"), _final("5")])
-    declining.response_schema_refusal = lambda schema: "no recursion"  # type: ignore[method-assign]
+    declining = _declaring_scripted_model(
+        [_call("2 + 3"), _final("5")], refusal="no recursion"
+    )
     other = tmp_path / "declined"
     cell = _run(declining, [task_by_id("T01")], other)
     (row,) = _lines(cell.directory / "tasks.jsonl")
@@ -767,18 +948,35 @@ def test_a_cut_final_answer_and_a_declined_call_are_counted(tmp_path: Path) -> N
 def test_placeholder_copies_that_cannot_be_judged_are_recorded_as_none() -> None:
     from fairlib.evaluation import runner
 
-    class _NoExecutor:
-        tool_executor = object()
-
-    assert runner._tool_fields(_NoExecutor()) is None
+    assert runner._tool_fields(_NoExecutorAgent()) is None
     result = runner._task_result(
-        task_by_id("T01"), [], "49", None, True, 0.1, tool_fields=None
+        task_by_id("T01"),
+        [],
+        "49",
+        None,
+        CheckResult(passed=True),
+        0.1,
+        tool_fields=None,
     )
     assert result.placeholder_inputs is None
     judged = runner._task_result(
-        task_by_id("T01"), [], "49", None, True, 0.1, tool_fields={}
+        task_by_id("T01"), [], "49", None, CheckResult(passed=True), 0.1, tool_fields={}
     )
     assert judged.placeholder_inputs == 0
+
+
+def test_a_step_event_whose_step_is_not_an_int_is_not_counted() -> None:
+    from fairlib.core.events import AgentStepEvent
+    from fairlib.evaluation import runner
+
+    events = [
+        AgentStepEvent(step=step, max_steps=5, history_length=1)  # pyright: ignore[reportArgumentType]
+        for step in ("9", True, 2.5, 1)
+    ]
+    result = runner._task_result(
+        task_by_id("T01"), events, "49", None, None, 0.1, tool_fields=None
+    )
+    assert result.steps == 2
 
 
 def test_a_tool_whose_schema_cannot_be_read_leaves_the_copies_unjudged(
@@ -791,12 +989,11 @@ def test_a_tool_whose_schema_cannot_be_read_leaves_the_copies_unjudged(
 
     monkeypatch.setattr(runner, "input_json_schema", unreadable)
     registry = ToolRegistry()
-    registry.register_tool(SafeCalculatorTool())
+    registry.register_tool(SimpleCalculatorTool())
 
-    class _Agent:
-        tool_executor = ToolExecutor(registry)
-
-    assert runner._tool_fields(_Agent()) is None
+    agent = _NoExecutorAgent()
+    agent.tool_executor = ToolExecutor(registry)
+    assert runner._tool_fields(agent) is None
 
 
 def test_the_report_shows_an_unjudged_placeholder_total_as_unknown() -> None:
@@ -810,14 +1007,14 @@ def test_the_report_shows_an_unjudged_placeholder_total_as_unknown() -> None:
 def test_the_strict_condition_reaches_the_planner_of_a_real_cell(
     tmp_path: Path,
 ) -> None:
-    bare = "Thought: t\nAction:\ntool_name: safe_calculator\ntool_input: 2 + 3"
+    bare = "Thought: t\nAction:\ntool_name: simple_calculator\ntool_input: 2 + 3"
     script = [bare, _call("2 + 3"), _final("5")]
 
     def run(condition: str) -> dict:
         with applied(condition_by_name(condition)):
             cell = asyncio.run(
                 arun_cell(
-                    CalculatorComposition(ScriptedChatModel(list(script))),
+                    CalculatorBuilder(scripted_chat_model(list(script))),
                     [task_by_id("T01")],
                     out_dir=tmp_path,
                     label="scripted",
@@ -833,33 +1030,37 @@ def test_the_strict_condition_reaches_the_planner_of_a_real_cell(
     assert strict["first_attempt_parse_failures"] == 1
 
 
-class _RecordingComposition(CalculatorComposition):
+class _RecordingBuilder(CalculatorBuilder):
     """Records, for every agent it builds, the files its workspace starts with."""
 
     def __init__(self) -> None:
-        super().__init__(ScriptedChatModel([_final("49")]))
+        super().__init__(scripted_chat_model([_final("49")]))
         self.seen: List[List[str]] = []
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         self.seen.append(
             sorted(p.relative_to(workspace).as_posix() for p in workspace.rglob("*"))
         )
-        return super().build_agent(task, workspace)
+        return await super().__call__(task, workspace)
+
+
+async def _passes(context: CheckContext) -> CheckResult:
+    return CheckResult(passed=True)
 
 
 def _calc_task(task_id: str = "T01", **fields: Any) -> TaskSpec:
     return TaskSpec(
         task_id=task_id,
         prompt="anything",
-        check=lambda answer, root: True,
-        tools=("safe_calculator",),
+        check=_passes,
+        tools=("simple_calculator",),
         **fields,
     )
 
 
-def _run_with(composition, tasks, out: Path, **kwargs):
+def _run_with(builder, tasks, out: Path, **kwargs):
     return asyncio.run(
-        arun_cell(composition, tasks, out_dir=out, label="scripted", **kwargs)
+        arun_cell(builder, tasks, out_dir=out, label="scripted", **kwargs)
     )
 
 
@@ -871,29 +1072,30 @@ def _fixture_tree(tmp_path: Path) -> Path:
 
 
 def test_a_task_without_fixtures_starts_in_an_empty_workspace(tmp_path: Path) -> None:
-    composition = _RecordingComposition()
-    _run_with(composition, [_calc_task()], tmp_path)
-    assert composition.seen == [[]]
+    builder = _RecordingBuilder()
+    _run_with(builder, [_calc_task()], tmp_path)
+    assert builder.seen == [[]]
 
 
 def test_each_run_gets_a_fresh_copy_of_its_fixtures(tmp_path: Path) -> None:
     tree = _fixture_tree(tmp_path)
 
-    def writes_into_the_workspace(answer: str, root: Path) -> bool:
+    async def writes_into_the_workspace(context: CheckContext) -> CheckResult:
+        root = context.workspace
         (root / "notes" / "a.txt").write_text("changed by the first run\n")
         (root / "leak.txt").write_text("leak\n")
-        return True
+        return CheckResult(passed=True)
 
     first = TaskSpec(
         task_id="T01",
         prompt="anything",
         check=writes_into_the_workspace,
-        tools=("safe_calculator",),
+        tools=("simple_calculator",),
         fixtures=tree,
     )
-    composition = _RecordingComposition()
-    _run_with(composition, [first, _calc_task("T02", fixtures=tree)], tmp_path / "out")
-    assert composition.seen == [["notes", "notes/a.txt"], ["notes", "notes/a.txt"]]
+    builder = _RecordingBuilder()
+    _run_with(builder, [first, _calc_task("T02", fixtures=tree)], tmp_path / "out")
+    assert builder.seen == [["notes", "notes/a.txt"], ["notes", "notes/a.txt"]]
     assert sorted(p.name for p in tree.rglob("*")) == ["a.txt", "notes"]
     assert (tree / "notes" / "a.txt").read_text() == "alpha\n"
 
@@ -912,10 +1114,10 @@ def test_a_fixture_tree_holding_a_link_is_refused_before_any_agent_is_built(
         (tree / "elsewhere").symlink_to(outside, target_is_directory=True)
     else:
         (tree / "gone").symlink_to(tmp_path / "missing")
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     with pytest.raises(ConfigurationError, match="link"):
-        _run_with(composition, [_calc_task(fixtures=tree)], tmp_path / "out")
-    assert composition.seen == []
+        _run_with(builder, [_calc_task(fixtures=tree)], tmp_path / "out")
+    assert builder.seen == []
     assert not (tmp_path / "out").exists()
 
 
@@ -925,21 +1127,21 @@ def test_a_fixture_tree_holding_a_pipe_is_refused_with_a_typed_error(
     tree = _fixture_tree(tmp_path)
     pipe = tree / "notes" / "pipe"
     os.mkfifo(pipe)
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     try:
         with pytest.raises(ConfigurationError, match="special file at 'notes/pipe'"):
-            _run_with(composition, [_calc_task(fixtures=tree)], tmp_path / "out")
+            _run_with(builder, [_calc_task(fixtures=tree)], tmp_path / "out")
     finally:
         # A pipe left behind blocks whatever later reads the temp tree.
         pipe.unlink()
-    assert composition.seen == []
+    assert builder.seen == []
 
 
 def test_a_fixture_tree_holding_a_socket_is_refused(tmp_path: Path) -> None:
     import socket
     import tempfile
 
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     # A short directory: a socket path is limited to about a hundred bytes.
     with tempfile.TemporaryDirectory() as short:
         tree = _fixture_tree(Path(short))
@@ -949,10 +1151,10 @@ def test_a_fixture_tree_holding_a_socket_is_refused(tmp_path: Path) -> None:
             with pytest.raises(
                 ConfigurationError, match="special file at 'notes/sock'"
             ):
-                _run_with(composition, [_calc_task(fixtures=tree)], tmp_path / "out")
+                _run_with(builder, [_calc_task(fixtures=tree)], tmp_path / "out")
         finally:
             listener.close()
-    assert composition.seen == []
+    assert builder.seen == []
 
 
 @pytest.mark.parametrize("kind", ["file", "missing"])
@@ -962,16 +1164,16 @@ def test_a_fixtures_path_that_is_not_a_directory_is_refused(
     fixtures = tmp_path / "fixtures"
     if kind == "file":
         fixtures.write_text("not a tree\n")
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     with pytest.raises(ConfigurationError, match="fixtures"):
-        _run_with(composition, [_calc_task(fixtures=fixtures)], tmp_path / "out")
-    assert composition.seen == []
+        _run_with(builder, [_calc_task(fixtures=fixtures)], tmp_path / "out")
+    assert builder.seen == []
 
 
 def test_every_tasks_fixtures_are_checked_before_any_evidence_is_touched(
     tmp_path: Path,
 ) -> None:
-    _run_with(_RecordingComposition(), [_calc_task()], tmp_path)
+    _run_with(_RecordingBuilder(), [_calc_task()], tmp_path)
     directory = cell_directory(tmp_path, "scripted")
     before = {
         name: (directory / name).read_bytes()
@@ -979,12 +1181,10 @@ def test_every_tasks_fixtures_are_checked_before_any_evidence_is_touched(
     }
     tree = _fixture_tree(tmp_path / "bad")
     (tree / "link").symlink_to(tree / "notes")
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     with pytest.raises(ConfigurationError, match="link"):
-        _run_with(
-            composition, [_calc_task(), _calc_task("T02", fixtures=tree)], tmp_path
-        )
-    assert composition.seen == []
+        _run_with(builder, [_calc_task(), _calc_task("T02", fixtures=tree)], tmp_path)
+    assert builder.seen == []
     assert {name: (directory / name).read_bytes() for name in before} == before
 
 
@@ -1004,22 +1204,22 @@ skip_as_root = pytest.mark.skipif(
 def test_an_unreadable_fixture_file_is_refused_before_any_evidence_is_touched(
     tmp_path: Path,
 ) -> None:
-    _run_with(_RecordingComposition(), [_calc_task()], tmp_path)
+    _run_with(_RecordingBuilder(), [_calc_task()], tmp_path)
     directory = cell_directory(tmp_path, "scripted")
     before = _evidence(directory)
     tree = _fixture_tree(tmp_path / "bad")
     secret = tree / "notes" / "secret.txt"
     secret.write_text("unreadable\n")
     secret.chmod(0)
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     try:
         with pytest.raises(
             ConfigurationError, match="cannot be read at 'notes/secret.txt'"
         ):
-            _run_with(composition, [_calc_task(fixtures=tree)], tmp_path)
+            _run_with(builder, [_calc_task(fixtures=tree)], tmp_path)
     finally:
         secret.chmod(0o644)
-    assert composition.seen == []
+    assert builder.seen == []
     assert _evidence(directory) == before
 
 
@@ -1029,13 +1229,13 @@ def test_an_unreadable_fixture_directory_is_refused(tmp_path: Path) -> None:
     locked = tree / "locked"
     locked.mkdir()
     locked.chmod(0)
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     try:
         with pytest.raises(ConfigurationError, match="cannot be read"):
-            _run_with(composition, [_calc_task(fixtures=tree)], tmp_path / "out")
+            _run_with(builder, [_calc_task(fixtures=tree)], tmp_path / "out")
     finally:
         locked.chmod(0o755)
-    assert composition.seen == []
+    assert builder.seen == []
 
 
 @pytest.mark.parametrize("inside", ["root", "below"])
@@ -1044,10 +1244,10 @@ def test_an_output_directory_inside_a_fixture_tree_is_refused(
 ) -> None:
     tree = _fixture_tree(tmp_path)
     out = tree if inside == "root" else tree / "notes" / "out"
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     with pytest.raises(ConfigurationError, match="evidence"):
-        _run_with(composition, [_calc_task(fixtures=tree)], out)
-    assert composition.seen == []
+        _run_with(builder, [_calc_task(fixtures=tree)], out)
+    assert builder.seen == []
     assert sorted(p.relative_to(tree).as_posix() for p in tree.rglob("*")) == [
         "notes",
         "notes/a.txt",
@@ -1058,9 +1258,9 @@ def test_a_linked_fixtures_root_is_resolved_and_copied(tmp_path: Path) -> None:
     tree = _fixture_tree(tmp_path)
     link = tmp_path / "linked"
     link.symlink_to(tree, target_is_directory=True)
-    composition = _RecordingComposition()
-    cell = _run_with(composition, [_calc_task(fixtures=link)], tmp_path / "out")
-    assert composition.seen == [["notes", "notes/a.txt"]]
+    builder = _RecordingBuilder()
+    cell = _run_with(builder, [_calc_task(fixtures=link)], tmp_path / "out")
+    assert builder.seen == [["notes", "notes/a.txt"]]
     assert cell.successes == 1
 
 
@@ -1075,18 +1275,16 @@ def test_a_fixture_copy_that_fails_raises_a_typed_error(
     monkeypatch.setattr(runner.shutil, "copytree", fails)
     tree = _fixture_tree(tmp_path)
     with pytest.raises(ConfigurationError, match="cannot be copied: PermissionError"):
-        _run_with(
-            _RecordingComposition(), [_calc_task(fixtures=tree)], tmp_path / "out"
-        )
+        _run_with(_RecordingBuilder(), [_calc_task(fixtures=tree)], tmp_path / "out")
 
 
 def test_a_fixtures_root_that_is_a_link_loop_is_refused(tmp_path: Path) -> None:
     loop = tmp_path / "loop"
     loop.symlink_to(loop)
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     with pytest.raises(ConfigurationError, match="do not resolve"):
-        _run_with(composition, [_calc_task(fixtures=loop)], tmp_path / "out")
-    assert composition.seen == []
+        _run_with(builder, [_calc_task(fixtures=loop)], tmp_path / "out")
+    assert builder.seen == []
 
 
 def test_a_link_planted_after_the_first_check_is_refused_by_the_next_run(
@@ -1097,23 +1295,21 @@ def test_a_link_planted_after_the_first_check_is_refused_by_the_next_run(
     outside.mkdir()
     (outside / "secret.txt").write_text("outside the tree\n")
 
-    def plants_a_link(answer: str, root: Path) -> bool:
+    async def plants_a_link(context: CheckContext) -> CheckResult:
         (tree / "planted").symlink_to(outside, target_is_directory=True)
-        return True
+        return CheckResult(passed=True)
 
     first = TaskSpec(
         task_id="T01",
         prompt="anything",
         check=plants_a_link,
-        tools=("safe_calculator",),
+        tools=("simple_calculator",),
         fixtures=tree,
     )
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     with pytest.raises(ConfigurationError, match="link at 'planted'"):
-        _run_with(
-            composition, [first, _calc_task("T02", fixtures=tree)], tmp_path / "out"
-        )
-    assert composition.seen == [["notes", "notes/a.txt"]]
+        _run_with(builder, [first, _calc_task("T02", fixtures=tree)], tmp_path / "out")
+    assert builder.seen == [["notes", "notes/a.txt"]]
 
 
 def test_a_fixture_tree_shared_by_tasks_is_walked_once_up_front(
@@ -1137,12 +1333,12 @@ def test_a_fixture_tree_shared_by_tasks_is_walked_once_up_front(
         _calc_task("T02", fixtures=alias),
         _calc_task("T03", fixtures=tree),
     ]
-    _run_with(_RecordingComposition(), tasks, tmp_path / "out")
+    _run_with(_RecordingBuilder(), tasks, tmp_path / "out")
     # One walk before the evidence is touched, then one per run's workspace.
     assert walked == [tree.resolve()] * 4
 
 
-class _NoExecutorAgent(BaseAgent):
+class _NoExecutorAgent(AbstractAgent):
     """An agent with no tool executor: its placeholder copies cannot be judged."""
 
     def __init__(self, bus: Optional[AgentEventBus] = None) -> None:
@@ -1152,8 +1348,8 @@ class _NoExecutorAgent(BaseAgent):
         return "49"
 
 
-class _NoExecutorComposition(AbstractEvaluationComposition):
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+class _NoExecutorBuilder:
+    async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         return _NoExecutorAgent()
 
 
@@ -1162,7 +1358,7 @@ def test_an_agent_without_a_tool_executor_reports_unjudged_placeholders(
 ) -> None:
     from fairlib.evaluation.report import load_cells, render_summary
 
-    cell = _run_with(_NoExecutorComposition(), [task_by_id("T01")], tmp_path)
+    cell = _run_with(_NoExecutorBuilder(), [task_by_id("T01")], tmp_path)
     (row,) = _lines(cell.directory / "tasks.jsonl")
     assert row["placeholder_inputs"] is None
     lines = [
@@ -1176,14 +1372,45 @@ def test_an_agent_without_a_tool_executor_reports_unjudged_placeholders(
     assert values[header.index("success")] == "1/1"
 
 
-def _change_is_correct(answer: str, workspace: Path) -> bool:
-    return "49" in answer
+class _WrongExecutorAgent(_NoExecutorAgent):
+    """An agent whose declared tool_executor holds a value of another type."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tool_executor = object()  # pyright: ignore[reportAttributeAccessIssue]
+        self.runs = 0
+
+    async def arun(self, user_input, **kwargs) -> str:
+        self.runs += 1
+        return "49"
 
 
-class _AnswerAgents(AbstractEvaluationComposition):
-    """An adopter's composition: a plain BaseAgent with no tool executor."""
+def test_a_tool_executor_of_another_type_is_refused_before_the_run(
+    tmp_path: Path,
+) -> None:
+    built: List[_WrongExecutorAgent] = []
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    class _Builder:
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+            built.append(_WrongExecutorAgent())
+            return built[-1]
+
+    with pytest.raises(
+        ConfigurationError,
+        match="_WrongExecutorAgent.tool_executor takes a ToolExecutor; got object",
+    ):
+        _run_with(_Builder(), [task_by_id("T01")], tmp_path)
+    assert len(built) == 1 and built[0].runs == 0
+
+
+async def _change_is_correct(context: CheckContext) -> CheckResult:
+    return CheckResult(passed="49" in context.answer)
+
+
+class _AnswerAgents:
+    """An adopter's builder: a plain AbstractAgent with no tool executor."""
+
+    async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         return _NoExecutorAgent()
 
 
@@ -1226,7 +1453,7 @@ class _TrackingBus(AgentEventBus):
         super().__init__()
         self.live: set = set()
 
-    def subscribe(self, event_type, callback):  # type: ignore[override]
+    def subscribe(self, event_type, callback):
         handle = super().subscribe(event_type, callback)
         self.live.add(handle)
         return handle
@@ -1241,45 +1468,44 @@ def test_a_bus_shared_by_every_agent_is_counted_once_per_task_and_left_clean(
 ) -> None:
     shared = _TrackingBus()
 
-    class SharedBus(CalculatorComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    class SharedBus(CalculatorBuilder):
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             registry = ToolRegistry()
-            registry.register_tool(SafeCalculatorTool())
+            registry.register_tool(SimpleCalculatorTool())
             return SimpleAgent(
                 llm=self.llm,
                 planner=ReActPlanner(
                     self.llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
                 ),
                 tool_executor=ToolExecutor(registry),
-                memory=WorkingMemory(),
                 max_steps=6,
                 events=shared,
             )
 
-    llm = ScriptedChatModel([_final("49")])
+    llm = scripted_chat_model([_final("49")])
     cell = _run_with(SharedBus(llm), [_calc_task("T01"), _calc_task("T02")], tmp_path)
     assert [task.model_calls for task in cell.tasks] == [1, 1]
     assert [task.steps for task in cell.tasks] == [1, 1]
     assert shared.live == set()
 
 
-def test_a_composition_that_returns_no_base_agent_is_refused(tmp_path: Path) -> None:
-    class NotAnAgent(AbstractEvaluationComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
-            return object()  # type: ignore[return-value]
+def test_a_builder_that_returns_no_agent_is_refused(tmp_path: Path) -> None:
+    class NotAnAgent:
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+            return object()  # pyright: ignore[reportReturnType]
 
-    with pytest.raises(ConfigurationError, match="BaseAgent; got object"):
+    with pytest.raises(ConfigurationError, match="AbstractAgent; got object"):
         _run_with(NotAnAgent(), [_calc_task()], tmp_path)
 
 
-class _Pool(AbstractEvaluationComposition):
+class _Pool:
     """Hands out agents from a fixed rotation, which the runner must refuse."""
 
     def __init__(self, size: int) -> None:
         self.agents = [_NoExecutorAgent() for _ in range(size)]
         self.calls = 0
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         agent = self.agents[self.calls % len(self.agents)]
         self.calls += 1
         return agent
@@ -1301,43 +1527,108 @@ def test_the_gap_rerun_refuses_the_agent_of_the_first_attempt(
 ) -> None:
     _record_sleeps(monkeypatch)
     down = DegradedResponse.classify(ConnectionError("down"), provider="fake")
-    llm = ScriptedChatModel([down])
-    first: List[BaseAgent] = []
+    adapter = scripted_adapter([down])
+    llm = ChatModel(adapter, capture_rendered_prompt=True)
+    first: List[AbstractAgent] = []
 
-    class SameAgentTwice(CalculatorComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    class SameAgentTwice(CalculatorBuilder):
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             if not first:
-                first.append(super().build_agent(task, workspace))
+                first.append(await super().__call__(task, workspace))
             return first[0]
 
     with pytest.raises(ConfigurationError, match="returned before"):
         _run_with(SameAgentTwice(llm), [task_by_id("T01")], tmp_path)
-    assert llm.calls == 1
+    assert len(adapter.requests) == 1
 
 
 def test_an_agent_without_an_event_bus_is_refused(tmp_path: Path) -> None:
-    class Busless(BaseAgent):
+    class Busless(AbstractAgent):
         async def arun(self, user_input, **kwargs) -> str:
             return "49"
 
-    class BuildsBusless(AbstractEvaluationComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    class BuildsBusless:
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             return Busless()
 
-    with pytest.raises(ConfigurationError, match="no event bus"):
+    with pytest.raises(ConfigurationError, match="not an AgentEventBus"):
         _run_with(BuildsBusless(), [_calc_task()], tmp_path)
 
 
-def test_a_composition_that_does_not_implement_the_interface_is_refused(
+class _TraceAgent(_NoExecutorAgent):
+    """Its run returns or raises what the test gives it."""
+
+    def __init__(
+        self,
+        *,
+        returns: object = None,
+        raises: Optional[Exception] = None,
+    ) -> None:
+        super().__init__()
+        self._returns = returns
+        self._raises = raises
+
+    async def arun(self, user_input, **kwargs) -> Any:
+        if self._raises is not None:
+            raise self._raises
+        return self._returns
+
+
+class _FirstTaskAgent:
+    """Builds the given agent for T01 and a plain working agent for the rest."""
+
+    def __init__(self, first: AbstractAgent) -> None:
+        self._first = first
+
+    async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
+        return self._first if task.task_id == "T01" else _NoExecutorAgent()
+
+
+_TWO_TASKS = [_calc_task("T01"), _calc_task("T02")]
+
+
+def test_a_run_that_returns_a_pause_is_that_tasks_failure(tmp_path: Path) -> None:
+    pause = NeedsInput((InputRequest(prompt="Which region?"),))
+    agent = _TraceAgent(returns=pause)
+
+    cell = _run_with(_FirstTaskAgent(agent), _TWO_TASKS, tmp_path)
+
+    first, second = _lines(cell.directory / "tasks.jsonl")
+    assert first["success"] is False
+    assert first["answer"] is None
+    assert first["error_type"] == "ConfigurationError"
+    assert "NeedsInput" in first["error_text"]
+    assert second["success"] is True
+    assert second["error_type"] is None
+
+
+def test_a_failed_run_records_its_own_failure(
     tmp_path: Path,
 ) -> None:
-    class DuckTyped:
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
-            return _NoExecutorAgent()
+    agent = _TraceAgent(raises=InvalidAgentInputError("boom"))
 
-    with pytest.raises(ConfigurationError, match="AbstractEvaluationComposition"):
-        _run_with(DuckTyped(), [_calc_task()], tmp_path)
-    assert not (tmp_path / "scripted").exists()
+    cell = _run_with(_FirstTaskAgent(agent), [_calc_task("T01")], tmp_path)
+
+    (row,) = _lines(cell.directory / "tasks.jsonl")
+    assert row["error_type"] == "InvalidAgentInputError"
+    assert row["error_text"] == "boom"
+
+
+def test_an_agent_that_cannot_be_written_on_keeps_its_own_failure(
+    tmp_path: Path,
+) -> None:
+    class _ReadOnlyAgent(_TraceAgent):
+        @property
+        def last_trace(self) -> None:
+            return None
+
+    agent = _ReadOnlyAgent(raises=InvalidAgentInputError("boom"))
+
+    cell = _run_with(_FirstTaskAgent(agent), [_calc_task("T01")], tmp_path)
+
+    (row,) = _lines(cell.directory / "tasks.jsonl")
+    assert row["error_type"] == "InvalidAgentInputError"
+    assert row["error_text"] == "boom"
 
 
 def _non_plain_task() -> TaskSpec:
@@ -1389,27 +1680,27 @@ def _non_plain_task() -> TaskSpec:
 def test_a_refused_cell_leaves_the_earlier_evidence_untouched(
     tmp_path: Path, tasks, kwargs, message
 ) -> None:
-    _run_with(_RecordingComposition(), [_calc_task()], tmp_path)
+    _run_with(_RecordingBuilder(), [_calc_task()], tmp_path)
     directory = cell_directory(tmp_path, "scripted")
     before = _evidence(directory)
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     call = {"label": "scripted", **kwargs}
     with pytest.raises(ConfigurationError, match=message):
-        asyncio.run(arun_cell(composition, tasks, out_dir=tmp_path, **call))
-    assert composition.seen == []
+        asyncio.run(arun_cell(builder, tasks, out_dir=tmp_path, **call))
+    assert builder.seen == []
     assert _evidence(directory) == before
     assert sorted(p.name for p in tmp_path.iterdir()) == ["scripted"]
 
 
 class _BrokenUnsubscribeBus(AgentEventBus):
-    """A plugin bus whose unsubscribe raises for the runner's own subscriptions."""
+    """A bus whose unsubscribe raises for the runner's own subscriptions."""
 
     def __init__(self, broken: int) -> None:
         super().__init__()
         self.broken = broken
         self.handles: List[object] = []
 
-    def subscribe(self, event_type, callback):  # type: ignore[override]
+    def subscribe(self, event_type, callback):
         handle = super().subscribe(event_type, callback)
         self.handles.append(handle)
         return handle
@@ -1427,15 +1718,15 @@ def test_an_unsubscribe_that_raises_is_logged_and_never_masks_the_run(
 
     from fairlib.evaluation.runner import COUNTED_EVENTS
 
-    class FailingRun(BaseAgent):
+    class FailingRun(AbstractAgent):
         def __init__(self) -> None:
             self.events = _BrokenUnsubscribeBus(len(COUNTED_EVENTS))
 
         async def arun(self, user_input, **kwargs) -> str:
             raise ConfigurationError("the run failed")
 
-    class BuildsFailingRun(AbstractEvaluationComposition):
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    class BuildsFailingRun:
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             return FailingRun()
 
     caplog.set_level(logging.WARNING, logger="fairlib.evaluation.runner")
@@ -1457,26 +1748,56 @@ def test_an_output_directory_that_is_a_link_loop_is_refused_typed(
 ) -> None:
     loop = tmp_path / "loop"
     loop.symlink_to(loop)
-    composition = _RecordingComposition()
-    with pytest.raises(ConfigurationError, match="does not resolve"):
-        _run_with(composition, [_calc_task()], loop)
-    assert composition.seen == []
+    builder = _RecordingBuilder()
+    with pytest.raises(ConfigurationError, match="leads into a link loop"):
+        _run_with(builder, [_calc_task()], loop)
+    assert builder.seen == []
+
+
+def test_a_link_loop_of_two_links_is_refused_for_that_reason(tmp_path: Path) -> None:
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.symlink_to(second)
+    second.symlink_to(first)
+    builder = _RecordingBuilder()
+    with pytest.raises(ConfigurationError, match="leads into a link loop"):
+        _run_with(builder, [_calc_task()], first)
+    assert builder.seen == []
+
+
+def test_a_directory_beneath_a_link_loop_is_refused_for_that_reason(
+    tmp_path: Path,
+) -> None:
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    builder = _RecordingBuilder()
+    with pytest.raises(ConfigurationError, match="leads into a link loop"):
+        _run_with(builder, [_calc_task()], loop / "deeper" / "out")
+    assert builder.seen == []
+
+
+def test_an_output_directory_that_does_not_exist_yet_is_written(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "not" / "yet" / "there"
+    _run_with(_RecordingBuilder(), [_calc_task()], out)
+    assert (out / "scripted" / "rep1" / "cell.json").is_file()
 
 
 def test_an_out_dir_that_is_not_a_path_is_refused_typed(tmp_path: Path) -> None:
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     with pytest.raises(ConfigurationError, match="out_dir must be a str or"):
         asyncio.run(
-            arun_cell(composition, [_calc_task()], out_dir=7, label="scripted")  # type: ignore[arg-type]
+            arun_cell(builder, [_calc_task()], out_dir=7, label="scripted")  # pyright: ignore[reportArgumentType]
         )
-    assert composition.seen == []
+    assert builder.seen == []
 
 
-class _RaisesOnBuild(AbstractEvaluationComposition):
+class _RaisesOnBuild:
     def __init__(self, error: BaseException) -> None:
         self.error = error
 
-    def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
         raise self.error
 
 
@@ -1485,7 +1806,7 @@ def test_a_raw_build_failure_is_wrapped_as_a_configuration_error(
 ) -> None:
     with pytest.raises(
         ConfigurationError,
-        match="_RaisesOnBuild.build_agent raised ValueError: no such model",
+        match="The agent builder raised ValueError: no such model",
     ) as caught:
         _run_with(_RaisesOnBuild(ValueError("no such model")), [_calc_task()], tmp_path)
     assert isinstance(caught.value.__cause__, ValueError)
@@ -1510,7 +1831,7 @@ def test_a_typed_build_failure_propagates_as_it_is(
 class _AlwaysEqualAgent(_NoExecutorAgent):
     """An agent equal to every object and unhashable: only identity tells two apart."""
 
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None  # pyright: ignore[reportAssignmentType]
 
     def __eq__(self, other: object) -> bool:
         return True
@@ -1519,19 +1840,19 @@ class _AlwaysEqualAgent(_NoExecutorAgent):
 def test_an_unhashable_agent_equal_to_every_other_runs_its_cell(
     tmp_path: Path,
 ) -> None:
-    class BuildsAlwaysEqual(AbstractEvaluationComposition):
+    class BuildsAlwaysEqual:
         # Holding every agent keeps the runner's weak record of them alive.
         def __init__(self) -> None:
-            self.built: List[BaseAgent] = []
+            self.built: List[AbstractAgent] = []
 
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+        async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
             self.built.append(_AlwaysEqualAgent())
             return self.built[-1]
 
-    composition = BuildsAlwaysEqual()
-    cell = _run_with(composition, [_calc_task("T1"), _calc_task("T2")], tmp_path)
+    builder = BuildsAlwaysEqual()
+    cell = _run_with(builder, [_calc_task("T1"), _calc_task("T2")], tmp_path)
     assert [task.task_id for task in cell.tasks] == ["T1", "T2"]
-    assert len(composition.built) == 2
+    assert len(builder.built) == 2
 
 
 @pytest.mark.parametrize("name", ["calls.jsonl", "tasks.jsonl", "cell.json"])
@@ -1539,7 +1860,7 @@ def test_an_evidence_file_that_is_a_link_is_refused_and_its_target_untouched(
     tmp_path: Path, name: str
 ) -> None:
     out = tmp_path / "out"
-    _run_with(_RecordingComposition(), [_calc_task()], out)
+    _run_with(_RecordingBuilder(), [_calc_task()], out)
     directory = cell_directory(out, "scripted")
     victim = tmp_path / "victim.txt"
     victim.write_text("precious\n")
@@ -1550,10 +1871,10 @@ def test_an_evidence_file_that_is_a_link_is_refused_and_its_target_untouched(
         for other in ("calls.jsonl", "tasks.jsonl", "cell.json")
         if other != name
     }
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     with pytest.raises(ConfigurationError, match="not a regular file"):
-        _run_with(composition, [_calc_task()], out)
-    assert composition.seen == []
+        _run_with(builder, [_calc_task()], out)
+    assert builder.seen == []
     assert victim.read_text() == "precious\n"
     assert {other: (directory / other).read_bytes() for other in before} == before
 
@@ -1562,14 +1883,14 @@ def test_a_pipe_in_place_of_calls_jsonl_is_refused_without_blocking(
     tmp_path: Path,
 ) -> None:
     out = tmp_path / "out"
-    _run_with(_RecordingComposition(), [_calc_task()], out)
+    _run_with(_RecordingBuilder(), [_calc_task()], out)
     directory = cell_directory(out, "scripted")
     before = _evidence(directory)
     (directory / "calls.jsonl").unlink()
     os.mkfifo(directory / "calls.jsonl")
     try:
         with _deadline(5), pytest.raises(ConfigurationError, match="not a regular"):
-            _run_with(_RecordingComposition(), [_calc_task()], out)
+            _run_with(_RecordingBuilder(), [_calc_task()], out)
     finally:
         (directory / "calls.jsonl").unlink()
     assert (directory / "tasks.jsonl").read_bytes() == before["tasks.jsonl"]
@@ -1591,10 +1912,10 @@ def test_a_cell_directory_reached_through_a_link_is_refused(
     else:
         (out / "C0" / "scripted").mkdir(parents=True)
         (out / "C0" / "scripted" / "rep1").symlink_to(outside, target_is_directory=True)
-    composition = _RecordingComposition()
+    builder = _RecordingBuilder()
     with pytest.raises(ConfigurationError, match="through a link"):
-        _run_with(composition, [_calc_task()], out, condition="C0")
-    assert composition.seen == []
+        _run_with(builder, [_calc_task()], out, condition="C0")
+    assert builder.seen == []
     assert sorted(p.name for p in outside.rglob("*")) == []
 
 
@@ -1602,7 +1923,7 @@ def test_an_out_dir_that_is_itself_a_link_is_followed(tmp_path: Path) -> None:
     real = tmp_path / "real"
     real.mkdir()
     (tmp_path / "linked").symlink_to(real, target_is_directory=True)
-    cell = _run_with(_RecordingComposition(), [_calc_task()], tmp_path / "linked")
+    cell = _run_with(_RecordingBuilder(), [_calc_task()], tmp_path / "linked")
     assert (real / "scripted" / "rep1" / "cell.json").is_file()
     assert cell.successes == 1
 
@@ -1622,7 +1943,7 @@ def test_a_link_raced_in_after_the_check_is_never_written_through(
     # The up-front check is bypassed, as if the link landed just after it.
     monkeypatch.setattr(runner_mod, "_check_evidence_paths", lambda out, d: None)
     with pytest.raises(ConfigurationError, match="became a link or a special file"):
-        _run_with(_RecordingComposition(), [_calc_task()], out)
+        _run_with(_RecordingBuilder(), [_calc_task()], out)
     assert victim.read_text() == "precious\n"
 
 
@@ -1631,48 +1952,47 @@ def test_the_adopters_path_imports_from_the_root_alone(
 ) -> None:
     """The README's calculator path runs on names the package root exports."""
     from fairlib import (
-        AbstractEvaluationComposition,
+        AgentBuilder,
+        CheckResult,
         ReActPlanner,
         ReplyFormat,
-        SafeCalculatorTool,
         SimpleAgent,
+        SimpleCalculatorTool,
         TaskSpec,
         ToolRegistry,
-        WorkingMemory,
         arun_cell,
         settings_overlay,
         write_report,
     )
 
-    def change_is_correct(answer: str, workspace: Path) -> bool:
-        return "49" in answer
+    async def change_is_correct(context: CheckContext) -> CheckResult:
+        return CheckResult(passed="49" in context.answer)
 
-    class CalculatorAgents(AbstractEvaluationComposition):
-        def __init__(self, llm: AbstractChatModel) -> None:
-            self.llm = llm
-
-        def build_agent(self, task: TaskSpec, workspace: Path) -> BaseAgent:
+    def calculator_agents(llm: ChatModel) -> AgentBuilder:
+        async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
             registry = ToolRegistry()
-            registry.register_tool(SafeCalculatorTool())
+            registry.register_tool(SimpleCalculatorTool())
             planner = ReActPlanner(
-                self.llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
+                llm, registry, reply_format=ReplyFormat.KEY_VALUE, stream=False
             )
-            return SimpleAgent(llm=self.llm, planner=planner, memory=WorkingMemory())
+            return SimpleAgent(llm=llm, planner=planner)
 
-    async def main() -> object:
+        return build
+
+    async def main() -> CellResult:
         tasks = [
             TaskSpec(task_id="change", prompt="How much?", check=change_is_correct)
         ]
-        script = [_call("60 - 3 * 3 - 2 * 1"), _final("49")]
+        script: list[object] = [_call("60 - 3 * 3 - 2 * 1"), _final("49")]
         cell = await arun_cell(
-            CalculatorAgents(ScriptedChatModel(script)),
+            calculator_agents(scripted_chat_model(script)),
             tasks,
             out_dir=tmp_path,
             label="calculator",
         )
         with settings_overlay({"planner.constrained_decoding": False}):
             await arun_cell(
-                CalculatorAgents(ScriptedChatModel(script)),
+                calculator_agents(scripted_chat_model(script)),
                 tasks,
                 out_dir=tmp_path,
                 label="text-path",
@@ -1690,3 +2010,218 @@ def test_the_adopters_path_imports_from_the_root_alone(
         if line.startswith("| ")
     ][1:]
     assert sorted(labels) == ["calculator", "text-path"]
+
+
+def _rows(cell) -> List[dict]:
+    return _lines(cell.directory / "tasks.jsonl")
+
+
+def test_a_checker_receives_the_answer_the_workspace_and_the_runs_trace(
+    tmp_path: Path,
+) -> None:
+    seen = []
+
+    async def check(context: CheckContext) -> CheckResult:
+        seen.append((context, context.workspace.is_dir()))
+        return CheckResult(passed=True)
+
+    task = TaskSpec(task_id="T01", prompt="anything", check=check)
+    _run(scripted_chat_model([_final("49")]), [task], tmp_path)
+    ((context, was_a_directory),) = seen
+    assert was_a_directory
+    assert context.answer == "49"
+    assert context.trace.status == "ok"
+    assert context.trace.output == "49"
+    assert context.trace.input == "anything"
+    assert context.trace.events
+
+
+def test_a_verdicts_score_and_reason_are_evidence_on_the_row(tmp_path: Path) -> None:
+    async def check(context: CheckContext) -> CheckResult:
+        return CheckResult(passed=False, score=0.25, reason="one of four")
+
+    task = TaskSpec(task_id="T01", prompt="anything", check=check)
+    cell = _run(scripted_chat_model([_final("49")]), [task], tmp_path)
+    (result,) = cell.tasks
+    assert (result.success, result.score, result.reason) == (
+        False,
+        0.25,
+        "one of four",
+    )
+    (row,) = _rows(cell)
+    assert (row["success"], row["score"], row["reason"]) == (
+        False,
+        0.25,
+        "one of four",
+    )
+    assert row["error_type"] is None
+
+
+def test_a_run_with_no_verdict_records_no_score_and_no_reason(tmp_path: Path) -> None:
+    async def check(context: CheckContext) -> CheckResult:
+        raise ConfigurationError("this checker has broken")
+
+    task = TaskSpec(task_id="T01", prompt="anything", check=check)
+    cell = _run(scripted_chat_model([_final("49")]), [task], tmp_path)
+    (row,) = _rows(cell)
+    assert row["success"] is False
+    assert row["score"] is None
+    assert row["reason"] == ""
+    assert row["error_type"] == "ConfigurationError"
+
+
+class _ForgedResult(CheckResult):
+    """A CheckResult subclass that skips the refusals, so passed holds text."""
+
+    def __post_init__(self) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [True, None, "passed", {"passed": True}, _ForgedResult(passed="yes")],  # pyright: ignore[reportArgumentType]
+    ids=["bool", "none", "text", "dict", "forged"],
+)
+def test_a_checker_answering_anything_but_a_check_result_is_refused_typed(
+    answer: object, tmp_path: Path
+) -> None:
+    async def check(context: CheckContext) -> Any:
+        return answer
+
+    async def passes(context: CheckContext) -> CheckResult:
+        return CheckResult(passed=True)
+
+    tasks = [
+        TaskSpec(task_id="T01", prompt="anything", check=check),
+        TaskSpec(task_id="T02", prompt="anything", check=passes),
+    ]
+    cell = _run(scripted_chat_model([_final("49"), _final("50")]), tasks, tmp_path)
+    (first, second) = _rows(cell)
+    assert first["success"] is False
+    assert first["error_type"] == "ConfigurationError"
+    assert "CheckResult" in first["error_text"]
+    assert second["success"] is True
+
+
+def test_a_checker_that_is_not_async_is_refused_typed(tmp_path: Path) -> None:
+    def check(context: CheckContext) -> CheckResult:
+        return CheckResult(passed=True)
+
+    task = TaskSpec(task_id="T01", prompt="anything", check=check)  # pyright: ignore[reportArgumentType]
+    cell = _run(scripted_chat_model([_final("49")]), [task], tmp_path)
+    (row,) = _rows(cell)
+    assert row["success"] is False
+    assert row["error_type"] == "ConfigurationError"
+    assert "async" in row["error_text"]
+
+
+@pytest.mark.parametrize(
+    "builder",
+    ["a function", None, 7],
+    ids=["text", "none", "number"],
+)
+def test_a_builder_that_is_not_callable_is_refused_before_any_evidence(
+    builder: object, tmp_path: Path
+) -> None:
+    with pytest.raises(ConfigurationError, match="builder"):
+        asyncio.run(
+            arun_cell(
+                builder,  # pyright: ignore[reportArgumentType]
+                [task_by_id("T01")],
+                out_dir=tmp_path,
+                label="refused",
+            )
+        )
+    assert not cell_directory(tmp_path, "refused").exists()
+
+
+def test_a_builder_that_is_not_async_is_refused_typed(tmp_path: Path) -> None:
+    llm = scripted_chat_model([])
+
+    def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
+        return _calculator_agent(llm)
+
+    with pytest.raises(ConfigurationError, match="builder"):
+        asyncio.run(
+            arun_cell(
+                build,  # pyright: ignore[reportArgumentType]
+                [task_by_id("T01")],
+                out_dir=tmp_path,
+                label="sync",
+            )
+        )
+
+
+def test_a_plain_async_function_is_a_builder(tmp_path: Path) -> None:
+    llm = scripted_chat_model([_final("49")])
+    seen = []
+
+    async def build(task: TaskSpec, workspace: Path) -> AbstractAgent:
+        seen.append((task.task_id, workspace.is_dir()))
+        return _calculator_agent(llm)
+
+    cell = asyncio.run(
+        arun_cell(build, [task_by_id("T01")], out_dir=tmp_path, label="plain")
+    )
+    assert seen == [("T01", True)]
+    assert cell.successes == 1
+
+
+def test_the_grid_builder_conforms_and_a_shipped_checker_survives_the_workspace() -> (
+    None
+):
+    """A matrix row: what the grid ships, through the contracts' own suites."""
+    llm = scripted_chat_model([_json_call("final_answer", {"text": "49"})])
+    builder = asyncio.run(
+        check_conformance(
+            AgentBuilderCase(
+                make=lambda: grid_builder(llm, "json_action"),
+                task=task_by_id("T01"),
+                failing_arguments=(
+                    TaskSpec(
+                        task_id="T99",
+                        prompt="p",
+                        check=task_by_id("T01").check,
+                        tools=("no_such_tool",),
+                    ),
+                    Path("."),
+                ),
+            )
+        )
+    )
+    assert builder.ok, builder.render()
+    checker = asyncio.run(
+        check_conformance(
+            CheckerCase(
+                make=lambda: task_by_id("T15").check,
+                answer="hello agent",
+                checked_path="out/hello.txt",
+                checked_text="hello agent",
+                never_fails=True,
+            )
+        )
+    )
+    assert checker.ok, checker.render()
+
+
+def test_the_evaluation_runner_reads_a_trace_through_its_members() -> None:
+    from fairlib.evaluation.runner import _trace_records
+
+    when = "2026-01-01T00:00:00+00:00"
+    event = TraceEventRecord(
+        sequence=0, event_type="AgentStepEvent", timestamp=when, payload={}, run_id="r1"
+    )
+    trace = AgentRunTrace(
+        run_id="r1",
+        status="completed",
+        started_at=when,
+        ended_at=when,
+        input="go",
+        output="done",
+        events=(event,),
+        steps=(TraceStepRecord(run_id=None, step=1, events=(event,)),),
+    )
+    records = _trace_records(trace)
+    assert [(r["sequence"], r["event_type"]) for r in records] == [
+        (0, "AgentStepEvent")
+    ]

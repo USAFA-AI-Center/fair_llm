@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/evaluation/test_report.py
 """Two fixed evidence directories aggregate into the expected SUMMARY and DIFF tables."""
 
 from __future__ import annotations
@@ -529,3 +529,11 @@ def test_a_summary_link_is_replaced_and_its_target_left_as_it_was(
     for name in ("SUMMARY.md", "DIFF.md"):
         assert not (root / name).is_symlink()
         assert (root / name).read_text().startswith("# Evaluation")
+
+
+def test_the_summary_legend_explains_every_count_column():
+    lines = render_summary([]).splitlines()
+    legend, header = lines[2].lower(), lines[4]
+    columns = [column.strip() for column in header.strip("|").split("|")]
+    named = {"label", "reps", "success"}
+    assert [c for c in columns if c not in named and c not in legend] == []

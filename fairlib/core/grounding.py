@@ -1,9 +1,10 @@
-# <NOT_REVIEWED>
+# fairlib/core/grounding.py
 """Value types and helpers for two-sided RAG grounding.
 
-Retrieved documents are numbered [S1]..[Sn] before generation, and extracted
-citations are checked against that set (and an optional external lookup)
-afterwards. The fabrication rate excludes citations that could not be checked.
+Retrieved documents become sources with markers before generation, and the
+citations extracted from an answer are checked against those sources (and an
+optional external lookup) afterwards. The fabrication rate excludes citations
+that could not be checked.
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ from enum import Enum
 from typing import Mapping, Optional, Sequence
 from urllib.parse import urlparse, urlunparse
 
-from fairlib.core.types import Document
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import exact_isinstance, exact_str, type_name
 
 # Trailing punctuation commonly glued to a URL in prose.
 _URL_TRAIL = ".,;:)]}>'\""
@@ -92,14 +94,21 @@ class CitationKind(Enum):
 
 @dataclass(frozen=True)
 class GroundedSource:
-    """One retrieved hit exposed to the model with a stable marker."""
+    """One retrieved hit exposed to the model with a stable marker, a non-empty str."""
 
     marker: str
     content: str
     metadata: Mapping[str, object]
     locator: Optional[str] = None
-    index: int = 1
     extra_locators: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not exact_isinstance(self.marker, str):
+            raise ConfigurationError(
+                f"A GroundedSource's marker is a str; got a {type_name(self.marker)}."
+            )
+        if not exact_str(self.marker):
+            raise ConfigurationError("A GroundedSource's marker is not empty.")
 
 
 @dataclass(frozen=True)
@@ -109,12 +118,10 @@ class GroundedContext:
     sources: tuple[GroundedSource, ...]
     prompt_block: str
 
-    def source_by_index(self, index: int) -> Optional[GroundedSource]:
-        """Return the source whose marker index equals index, or None."""
-        if index < 1:
-            return None
+    def source_by_marker(self, marker: str) -> Optional[GroundedSource]:
+        """Return the source carrying exactly this marker, or None."""
         for source in self.sources:
-            if source.index == index:
+            if source.marker == marker:
                 return source
         return None
 
@@ -149,11 +156,16 @@ class GroundedContext:
 
 @dataclass(frozen=True)
 class ExtractedCitation:
-    """One citation span pulled from generated text."""
+    """One citation span pulled from generated text.
+
+    marker is what a citation of kind MARKER names: a marker of the context, or
+    the canonical [S<n>] form of what the grammar read. It is None for a URL, a
+    DOI, and a marker group the grammar could not read.
+    """
 
     text: str
     kind: CitationKind
-    marker_index: Optional[int] = None
+    marker: Optional[str] = None
     locator: Optional[str] = None
 
 
@@ -260,10 +272,13 @@ def normalize_locator(locator: str) -> str:
 
 
 def escape_grounding_delimiters(text: str) -> str:
-    """Break delimiter tokens and [S#] markers inside untrusted retrieved text.
+    """Neutralize what a retrieved passage could forge in a grounded block.
 
-    Uses the same marker grammar as extract_citations so no marker form
-    survives into the prompt.
+    It rewrites the delimiter tokens BEGIN_GROUNDED_SOURCES, END_GROUNDED_SOURCES
+    and END_SOURCE, in any case, and every marker of the [S<n>] family, in the
+    grammar extract_citations reads, so [S1], [ s2 ], [S1, S3] and [S1-S3] do not
+    survive as markers. A builder whose markers take another form neutralizes that
+    form itself.
     """
     escaped = text
     for token, replacement in _DELIMITER_ESCAPES:
@@ -340,19 +355,6 @@ def merge_locator_tuples(*groups: Sequence[str]) -> tuple[str, ...]:
     return tuple(ordered)
 
 
-def documents_from_hits(hits: Sequence[object]) -> list[Document]:
-    """Normalize retriever hits to Document objects."""
-    documents: list[Document] = []
-    for item in hits:
-        if isinstance(item, Document):
-            documents.append(item)
-        elif isinstance(item, str):
-            documents.append(Document(page_content=item))
-        else:
-            documents.append(Document(page_content=str(item)))
-    return documents
-
-
 def _indices_from_marker_group(inner: str) -> list[int]:
     """Expand a marker-group interior into 1-based source indices."""
     indices: list[int] = []
@@ -379,11 +381,17 @@ def _indices_from_marker_group(inner: str) -> list[int]:
     return indices
 
 
-def extract_citations(text: str) -> tuple[ExtractedCitation, ...]:
-    """Extract [S#] markers, URLs, and DOIs from generated text, in left-to-right order.
+def extract_citations(
+    text: str, markers: Sequence[str] = ()
+) -> tuple[ExtractedCitation, ...]:
+    """Extract markers, URLs, and DOIs from generated text, in left-to-right order.
 
-    Marker grammar covers lists, ranges, optional whitespace, and lowercase s.
-    A span inside a larger URL match is not emitted twice.
+    Each of markers occurring verbatim is a citation of that marker, the longest
+    first so one marker cannot match inside another. Only the [S<n>] family also
+    has a grammar, covering lists, ranges, optional whitespace and lowercase s,
+    and it reads as canonical [S<n>] markers. So an invented [S9] is extracted and
+    a checker can call it not found, while an invented marker of another form is
+    not seen. A span inside a larger URL match is not emitted twice.
     """
     if not text:
         return ()
@@ -411,34 +419,45 @@ def extract_citations(text: str) -> tuple[ExtractedCitation, ...]:
         spans.append((match.start(), end, citation))
         occupied.append((match.start(), end))
 
+    # One alternation, longest first, so at any position the longest marker wins.
+    literal = sorted({marker for marker in markers if marker}, key=len, reverse=True)
+    if literal:
+        for match in re.finditer("|".join(map(re.escape, literal)), text):
+            if _overlaps(match.start(), match.end()):
+                continue
+            occupied.append((match.start(), match.end()))
+            citation = ExtractedCitation(
+                text=match.group(0),
+                kind=CitationKind.MARKER,
+                marker=match.group(0),
+            )
+            spans.append((match.start(), match.end(), citation))
+
     for match in _MARKER_GROUP_RE.finditer(text):
         if _overlaps(match.start(), match.end()):
             continue
         occupied.append((match.start(), match.end()))
         indices = _indices_from_marker_group(match.group(1))
         if not indices:
-            # An unparseable group such as [S1-S3-S5] stays visible as a marker with no index.
+            # An unparseable group such as [S1-S3-S5] stays visible, naming no marker.
             spans.append(
                 (
                     match.start(),
                     match.end(),
-                    ExtractedCitation(
-                        text=match.group(0),
-                        kind=CitationKind.MARKER,
-                        marker_index=None,
-                    ),
+                    ExtractedCitation(text=match.group(0), kind=CitationKind.MARKER),
                 )
             )
             continue
         for index in indices:
+            marker = f"[S{index}]"
             spans.append(
                 (
                     match.start(),
                     match.end(),
                     ExtractedCitation(
-                        text=f"[S{index}]",
+                        text=marker,
                         kind=CitationKind.MARKER,
-                        marker_index=index,
+                        marker=marker,
                     ),
                 )
             )

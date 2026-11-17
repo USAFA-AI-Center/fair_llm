@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# fairlib/core/config.py
 """Settings loading: YAML file -> validated AppSettings singleton, plus resolve_setting."""
 
 import os
@@ -7,11 +7,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import (
     Dict,
-    Iterator,
+    Generator,
     Literal,
     Mapping,
     Optional,
-    Tuple,
     TypeVar,
     Union,
     overload,
@@ -102,28 +101,31 @@ def configure_settings(path: Optional[Union[str, Path]] = None) -> AppSettings:
     return settings
 
 
-def _with_value(section: BaseModel, path: Tuple[str, ...], value: object) -> BaseModel:
-    """A copy of section with the field at path set to value, validated by its schema."""
+def _with_value(section: BaseModel, dotted: str, value: object) -> BaseModel:
+    """A copy of section with the field dotted names set to value, validated by its schema."""
+    *path, name = dotted.split(".")[1:]
     data = section.model_dump()
     cursor = data
-    for key in path[:-1]:
+    for key in path:
         nested = cursor.get(key)
         if not isinstance(nested, dict):
             raise ConfigurationError(
-                f"Overlay path segment {key!r} does not name a settings section."
+                f"Overlay path {dotted!r} does not name a settings section at {key!r}."
             )
         cursor = nested
-    if path[-1] not in cursor:
+    if name not in cursor:
+        owner = dotted.rsplit(".", 1)[0]
         raise ConfigurationError(
-            f"Overlay path field {path[-1]!r} does not exist in its section."
+            f"Overlay path {dotted!r} names no settings field: {owner!r} has no "
+            f"field {name!r}."
         )
-    cursor[path[-1]] = value
+    cursor[name] = value
     try:
         return type(section).model_validate(data)
     except ValidationError as exc:
         raise ConfigurationError(
-            f"Overlay value for {'.'.join(path)!r} is refused by the settings "
-            f"schema: {exception_text(exc)}"
+            f"Overlay value for {dotted!r} is refused by the settings schema: "
+            f"{exception_text(exc)}"
         ) from exc
 
 
@@ -132,7 +134,9 @@ _OVERLAY_LOCK = threading.Lock()
 
 
 @contextmanager
-def settings_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
+def settings_overlay(
+    overlay: Mapping[str, object],
+) -> Generator[AppSettings, None, None]:
     """Run the block with overlay set on the settings singleton, then restore it.
 
     overlay maps dotted settings paths (section.field, or deeper) to the
@@ -141,6 +145,8 @@ def settings_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
     untouched. Inside the block the singleton is mutated in place, like
     configure_settings, so every reference observes the overlay; on exit,
     normal or raised, every field is restored to its value before the block.
+    A component reads its settings when it is built, so the overlay reaches
+    what the block builds.
 
     The overlay is process-global, so only one is active at a time: entering
     a second one while another is active (nested, in another coroutine, or
@@ -166,7 +172,9 @@ def settings_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
 
 
 @contextmanager
-def _applied_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
+def _applied_overlay(
+    overlay: Mapping[str, object],
+) -> Generator[AppSettings, None, None]:
     """Stage, validate and apply overlay, restoring every field on exit."""
     live = settings
     original = live.model_copy(deep=True)
@@ -182,7 +190,7 @@ def _applied_overlay(overlay: Mapping[str, object]) -> Iterator[AppSettings]:
             raise ConfigurationError(
                 f"Overlay path {dotted!r} does not start at a settings section."
             )
-        staged[parts[0]] = _with_value(section, parts[1:], value)
+        staged[parts[0]] = _with_value(section, dotted, value)
     try:
         for name, section in staged.items():
             setattr(live, name, section)

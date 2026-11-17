@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/action/tools/builtin_tools/test_mutating_file_tools.py
 """Tests for the mutating standard file tools: write_file, edit_file and replace_file.
 
 Confinement is shared with the read-only tools (resolve-then-is_relative_to),
@@ -14,28 +14,37 @@ from typing import Tuple, Union
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInvocationError
-from fairlib.core.interfaces.tools import SideEffect, ToolOutput
-from fairlib.modules.action.executor import ToolExecutor
+from fairlib.core.message import Message
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import SideEffect, ToolOutput
 from fairlib.modules.action.tools.builtin_tools.edit_file import (
     EditFileInput,
     EditFileTool,
     EditResult,
 )
 from fairlib.modules.action.tools.builtin_tools.read_file import (
+    FileContent,
     ReadFileInput,
     ReadFileTool,
 )
 from fairlib.modules.action.tools.builtin_tools.replace_file import (
     ReplaceFileInput,
     ReplaceFileTool,
+    ReplaceResult,
 )
 from fairlib.modules.action.tools.builtin_tools.write_file import (
     WriteFileInput,
     WriteFileTool,
+    WriteResult,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.dispatching import dispatch_one
+from tests.tool_context import call_context
 
 
 @pytest.fixture()
@@ -64,7 +73,8 @@ def test_tools_declare_mutating_contract(cls, tree):
 async def test_write_parent_traversal_rejected(tree):
     with pytest.raises(ToolInvocationError):
         await WriteFileTool(tree).acall(
-            WriteFileInput(path="../escape.txt", content="x")
+            WriteFileInput(path="../escape.txt", content="x"),
+            call_context(WriteFileTool(tree)),
         )
 
 
@@ -72,8 +82,10 @@ async def test_write_parent_traversal_rejected(tree):
 @pytest.mark.asyncio
 async def test_write_creates_new_file(tree):
     out = await WriteFileTool(tree).acall(
-        WriteFileInput(path="sub/new.txt", content="hi\n")
+        WriteFileInput(path="sub/new.txt", content="hi\n"),
+        call_context(WriteFileTool(tree)),
     )
+    assert isinstance(out, WriteResult)
     assert (tree / "sub" / "new.txt").read_text() == "hi\n"
     assert out.path == "sub/new.txt"
     assert out.bytes_written == len("hi\n".encode("utf-8"))
@@ -83,7 +95,8 @@ async def test_write_creates_new_file(tree):
 async def test_write_refuses_overwrite(tree):
     with pytest.raises(ToolInvocationError) as caught:
         await WriteFileTool(tree).acall(
-            WriteFileInput(path="notes.txt", content="clobber")
+            WriteFileInput(path="notes.txt", content="clobber"),
+            call_context(WriteFileTool(tree)),
         )
     assert str(caught.value) == "File 'notes.txt' already exists."
     # original untouched
@@ -94,14 +107,18 @@ async def test_write_refuses_overwrite(tree):
 async def test_write_refuses_existing_dir(tree):
     (tree / "adir").mkdir()
     with pytest.raises(ToolInvocationError):
-        await WriteFileTool(tree).acall(WriteFileInput(path="adir", content="x"))
+        await WriteFileTool(tree).acall(
+            WriteFileInput(path="adir", content="x"), call_context(WriteFileTool(tree))
+        )
 
 
 @pytest.mark.asyncio
 async def test_write_shows_the_created_file_whole(tree):
     out = await WriteFileTool(tree).acall(
-        WriteFileInput(path="new.py", content="a = 1\nb = 2\n")
+        WriteFileInput(path="new.py", content="a = 1\nb = 2\n"),
+        call_context(WriteFileTool(tree)),
     )
+    assert isinstance(out, WriteResult)
     assert (out.total_lines, out.shown_first, out.shown_last) == (2, 1, 2)
     assert out.render() == (
         "Created new.py (12 bytes). The whole file now reads:\n"
@@ -111,7 +128,9 @@ async def test_write_shows_the_created_file_whole(tree):
 
 @pytest.mark.asyncio
 async def test_write_of_an_empty_file_says_it_is_empty(tree):
-    out = await WriteFileTool(tree).acall(WriteFileInput(path="new.py", content=""))
+    out = await WriteFileTool(tree).acall(
+        WriteFileInput(path="new.py", content=""), call_context(WriteFileTool(tree))
+    )
     assert out.render() == "Created new.py (0 bytes). The file is now empty."
 
 
@@ -119,7 +138,8 @@ async def test_write_of_an_empty_file_says_it_is_empty(tree):
 async def test_write_of_a_long_file_shows_its_first_100_lines(tree):
     content = _BIG[: _BIG.index("line 151\n")]
     out = await WriteFileTool(tree).acall(
-        WriteFileInput(path="big.py", content=content)
+        WriteFileInput(path="big.py", content=content),
+        call_context(WriteFileTool(tree)),
     )
     assert out.render() == (
         f"Created big.py ({len(content)} bytes). The file has 150 lines; lines "
@@ -132,7 +152,10 @@ async def test_write_of_a_long_file_shows_its_first_100_lines(tree):
 
 @pytest.mark.asyncio
 async def test_write_shows_the_first_lines_that_fit_the_cap(tree):
-    out = await WriteFileTool(tree).acall(WriteFileInput(path="wide.py", content=_WIDE))
+    out = await WriteFileTool(tree).acall(
+        WriteFileInput(path="wide.py", content=_WIDE), call_context(WriteFileTool(tree))
+    )
+    assert isinstance(out, WriteResult)
     assert (out.shown_first, out.shown_last) == (1, 39)
     assert out.render().endswith(
         "--- end ---\nThe rest of the file is not shown: read lines 40-300 "
@@ -145,8 +168,10 @@ async def test_write_shows_the_first_lines_that_fit_the_cap(tree):
 async def test_write_names_a_first_line_too_long_to_show(tree):
     content = "x" * 9000 + "\nb = 2\n"
     out = await WriteFileTool(tree).acall(
-        WriteFileInput(path="new.py", content=content)
+        WriteFileInput(path="new.py", content=content),
+        call_context(WriteFileTool(tree)),
     )
+    assert isinstance(out, WriteResult)
     assert out.excerpt is None
     assert out.render() == (
         "Created new.py (9007 bytes). The file's text is too long to show "
@@ -158,8 +183,10 @@ async def test_write_names_a_first_line_too_long_to_show(tree):
 @pytest.mark.asyncio
 async def test_edit_unique_replacement(tree):
     out = await EditFileTool(tree).acall(
-        EditFileInput(path="notes.txt", old_string="world", new_string="there")
+        EditFileInput(path="notes.txt", old_string="world", new_string="there"),
+        call_context(EditFileTool(tree)),
     )
+    assert isinstance(out, EditResult)
     assert (tree / "notes.txt").read_text() == "hello there\n"
     assert out.path == "notes.txt"
 
@@ -215,8 +242,10 @@ async def test_edit_shows_a_short_file_whole_and_names_the_edited_lines(
     result names the lines the edit changed, or where whole lines were removed."""
     (tree / "lines.py").write_text(_LINES)
     out = await EditFileTool(tree).acall(
-        EditFileInput(path="lines.py", old_string=old_string, new_string=new_string)
+        EditFileInput(path="lines.py", old_string=old_string, new_string=new_string),
+        call_context(EditFileTool(tree)),
     )
+    assert isinstance(out, EditResult)
     updated = _LINES.replace(old_string, new_string)
     assert (tree / "lines.py").read_text() == updated
     assert out.excerpt == updated.removesuffix("\n")
@@ -230,7 +259,8 @@ async def test_edit_shows_a_short_file_whole_and_names_the_edited_lines(
 async def test_edit_render_shows_a_short_file_whole(tree):
     (tree / "lines.py").write_text(_LINES)
     out = await EditFileTool(tree).acall(
-        EditFileInput(path="lines.py", old_string="b = 2", new_string="b = 5")
+        EditFileInput(path="lines.py", old_string="b = 2", new_string="b = 5"),
+        call_context(EditFileTool(tree)),
     )
     assert out.render() == (
         "Edited lines.py (24 bytes). The edit is at line 2. The whole file now "
@@ -242,8 +272,10 @@ async def test_edit_render_shows_a_short_file_whole(tree):
 async def test_edit_of_the_last_line_of_a_file_without_a_final_newline(tree):
     (tree / "lines.py").write_text("a = 1\nb = 2")
     out = await EditFileTool(tree).acall(
-        EditFileInput(path="lines.py", old_string="b = 2", new_string="b = 5")
+        EditFileInput(path="lines.py", old_string="b = 2", new_string="b = 5"),
+        call_context(EditFileTool(tree)),
     )
+    assert isinstance(out, EditResult)
     assert out.excerpt == "a = 1\nb = 5"
     assert out.render() == (
         "Edited lines.py (11 bytes). The edit is at line 2. The whole file now "
@@ -255,7 +287,8 @@ async def test_edit_of_the_last_line_of_a_file_without_a_final_newline(tree):
 async def test_edit_that_empties_the_file_says_so(tree):
     (tree / "lines.py").write_text("only\n")
     out = await EditFileTool(tree).acall(
-        EditFileInput(path="lines.py", old_string="only\n", new_string="")
+        EditFileInput(path="lines.py", old_string="only\n", new_string=""),
+        call_context(EditFileTool(tree)),
     )
     assert out.render() == "Edited lines.py (0 bytes). The file is now empty."
 
@@ -274,7 +307,8 @@ async def _edited_big(
     """The result of an edit of a file holding text, and the file after it."""
     (tree / "big.py").write_text(text)
     out = await EditFileTool(tree).acall(
-        EditFileInput(path="big.py", old_string=old_string, new_string=new_string)
+        EditFileInput(path="big.py", old_string=old_string, new_string=new_string),
+        call_context(EditFileTool(tree)),
     )
     return out, (tree / "big.py").read_text()
 
@@ -458,29 +492,38 @@ async def test_edit_numbers_lines_as_read_file_does(tree, separator):
     text = f"a = 1{separator}b = 2\nc = 3\nc = 3\nd = 4\n"
     (tree / "sep.py").write_text(text, encoding="utf-8")
     tool = EditFileTool(tree)
-    read = await ReadFileTool(tree).acall(ReadFileInput(path="sep.py"))
+    read = await ReadFileTool(tree).acall(
+        ReadFileInput(path="sep.py"), call_context(ReadFileTool(tree))
+    )
+    assert isinstance(read, FileContent)
     assert read.content.split("\n")[2:4] == ["c = 3", "c = 3"]
 
     with pytest.raises(ToolInvocationError) as ambiguous:
         await tool.acall(
-            EditFileInput(path="sep.py", old_string="c = 3", new_string="x")
+            EditFileInput(path="sep.py", old_string="c = 3", new_string="x"),
+            call_context(tool),
         )
     assert "starting at lines 3 and 4;" in str(ambiguous.value)
     with pytest.raises(ToolInvocationError) as unchanged:
         await tool.acall(
-            EditFileInput(path="sep.py", old_string="d = 4", new_string="d = 4")
+            EditFileInput(path="sep.py", old_string="d = 4", new_string="d = 4"),
+            call_context(tool),
         )
     assert "line 5 of 'sep.py' already reads so." in str(unchanged.value)
 
     out = await tool.acall(
-        EditFileInput(path="sep.py", old_string="d = 4", new_string="d = 0")
+        EditFileInput(path="sep.py", old_string="d = 4", new_string="d = 0"),
+        call_context(tool),
     )
+    assert isinstance(out, EditResult)
     assert (out.edited_first, out.edited_last) == (5, 5)
     assert (out.shown_first, out.shown_last, out.total_lines) == (1, 5, 5)
     assert out.excerpt == text.replace("d = 4", "d = 0").removesuffix("\n")
     again = await ReadFileTool(tree).acall(
-        ReadFileInput(path="sep.py", start_line=out.edited_first, limit=1)
+        ReadFileInput(path="sep.py", start_line=out.edited_first, limit=1),
+        call_context(ReadFileTool(tree)),
     )
+    assert isinstance(again, FileContent)
     assert again.content == "d = 0"
     assert again.total_lines == out.total_lines
 
@@ -489,8 +532,10 @@ async def test_edit_numbers_lines_as_read_file_does(tree, separator):
 async def test_a_shift_note_numbers_lines_as_read_file_does(tree):
     (tree / "sep.py").write_text("x = 0\x0cdef f():\n    a = 1\n    b = 2\n")
     out = await EditFileTool(tree).acall(
-        EditFileInput(path="sep.py", old_string="a = 1\nb = 2\n", new_string="a = 3\n")
+        EditFileInput(path="sep.py", old_string="a = 1\nb = 2\n", new_string="a = 3\n"),
+        call_context(EditFileTool(tree)),
     )
+    assert isinstance(out, EditResult)
     assert out.note.startswith("old_string matched lines 3-4 with 4 more spaces")
     assert (out.edited_first, out.edited_last) == (3, 3)
 
@@ -507,7 +552,8 @@ async def test_edit_reads_the_file_once(tree, monkeypatch):
 
     monkeypatch.setattr(Path, "read_bytes", counting_read_bytes)
     await EditFileTool(tree).acall(
-        EditFileInput(path="notes.txt", old_string="world", new_string="there")
+        EditFileInput(path="notes.txt", old_string="world", new_string="there"),
+        call_context(EditFileTool(tree)),
     )
     assert reads == ["notes.txt"]
 
@@ -516,7 +562,8 @@ async def test_edit_reads_the_file_once(tree, monkeypatch):
 async def test_edit_not_found_errors(tree):
     with pytest.raises(ToolInvocationError, match="not found"):
         await EditFileTool(tree).acall(
-            EditFileInput(path="notes.txt", old_string="absent", new_string="x")
+            EditFileInput(path="notes.txt", old_string="absent", new_string="x"),
+            call_context(EditFileTool(tree)),
         )
     assert (tree / "notes.txt").read_text() == "hello world\n"
 
@@ -536,7 +583,8 @@ async def _refusal(tree: Path, old_string: str) -> str:
     (tree / "grade.py").write_text(_SOURCE)
     with pytest.raises(ToolInvocationError) as caught:
         await EditFileTool(tree).acall(
-            EditFileInput(path="grade.py", old_string=old_string, new_string="x")
+            EditFileInput(path="grade.py", old_string=old_string, new_string="x"),
+            call_context(EditFileTool(tree)),
         )
     assert (tree / "grade.py").read_text() == _SOURCE
     return str(caught.value)
@@ -616,7 +664,8 @@ async def test_edit_not_found_counts_every_place_whitespace_matches(tree):
     (tree / "twice.py").write_text("x = 1\nx = 1\n")
     with pytest.raises(ToolInvocationError) as caught:
         await EditFileTool(tree).acall(
-            EditFileInput(path="twice.py", old_string="x  = 1", new_string="y")
+            EditFileInput(path="twice.py", old_string="x  = 1", new_string="y"),
+            call_context(EditFileTool(tree)),
         )
     assert "line 1 when whitespace is ignored" in str(caught.value)
     assert "2 places" in str(caught.value)
@@ -644,7 +693,8 @@ async def test_edit_not_found_hint_picks_the_first_of_equal_matches(tree):
     (tree / "same.py").write_text("total = 1\nother = 2\ntotal = 1\n")
     with pytest.raises(ToolInvocationError) as caught:
         await EditFileTool(tree).acall(
-            EditFileInput(path="same.py", old_string="totl = 1", new_string="x")
+            EditFileInput(path="same.py", old_string="totl = 1", new_string="x"),
+            call_context(EditFileTool(tree)),
         )
     assert "The closest text in the file is at line 1;" in str(caught.value)
 
@@ -653,7 +703,8 @@ async def test_edit_not_found_hint_picks_the_first_of_equal_matches(tree):
 async def test_edit_ambiguous_errors(tree):
     with pytest.raises(ToolInvocationError, match="unique"):
         await EditFileTool(tree).acall(
-            EditFileInput(path="config.ini", old_string="level", new_string="x")
+            EditFileInput(path="config.ini", old_string="level", new_string="x"),
+            call_context(EditFileTool(tree)),
         )
     # file untouched on a refused edit
     assert (tree / "config.ini").read_text() == "level = 1\nlevel = 2\n"
@@ -663,7 +714,8 @@ async def test_edit_ambiguous_errors(tree):
 async def test_edit_empty_old_string_errors(tree):
     with pytest.raises(ToolInvocationError):
         await EditFileTool(tree).acall(
-            EditFileInput(path="notes.txt", old_string="", new_string="x")
+            EditFileInput(path="notes.txt", old_string="", new_string="x"),
+            call_context(EditFileTool(tree)),
         )
 
 
@@ -671,7 +723,8 @@ async def test_edit_empty_old_string_errors(tree):
 async def test_edit_missing_file_errors(tree):
     with pytest.raises(ToolInvocationError):
         await EditFileTool(tree).acall(
-            EditFileInput(path="nope.txt", old_string="a", new_string="b")
+            EditFileInput(path="nope.txt", old_string="a", new_string="b"),
+            call_context(EditFileTool(tree)),
         )
 
 
@@ -679,7 +732,8 @@ async def test_edit_missing_file_errors(tree):
 async def test_edit_binary_refused(tree):
     with pytest.raises(ToolInvocationError, match="binary"):
         await EditFileTool(tree).acall(
-            EditFileInput(path="blob.bin", old_string="binary", new_string="text")
+            EditFileInput(path="blob.bin", old_string="binary", new_string="text"),
+            call_context(EditFileTool(tree)),
         )
 
 
@@ -688,7 +742,8 @@ async def _edited(tree: Path, text: str, old_string: str, new_string: str) -> st
     """The rendered result of an edit of a file holding text, and the file after it."""
     (tree / "code.py").write_text(text)
     out = await EditFileTool(tree).acall(
-        EditFileInput(path="code.py", old_string=old_string, new_string=new_string)
+        EditFileInput(path="code.py", old_string=old_string, new_string=new_string),
+        call_context(EditFileTool(tree)),
     )
     return out.render()
 
@@ -698,7 +753,8 @@ async def _refused_edit(tree: Path, text: str, old_string: str, new_string: str)
     (tree / "code.py").write_text(text)
     with pytest.raises(ToolInvocationError) as caught:
         await EditFileTool(tree).acall(
-            EditFileInput(path="code.py", old_string=old_string, new_string=new_string)
+            EditFileInput(path="code.py", old_string=old_string, new_string=new_string),
+            call_context(EditFileTool(tree)),
         )
     assert (tree / "code.py").read_text() == text
     return str(caught.value)
@@ -826,7 +882,8 @@ async def test_edit_refuses_an_old_string_equal_to_its_new_string(
     before = (tree / "code.py").read_bytes()
     with pytest.raises(ToolInvocationError) as caught:
         await EditFileTool(tree).acall(
-            EditFileInput(path="code.py", old_string=old_string, new_string=old_string)
+            EditFileInput(path="code.py", old_string=old_string, new_string=old_string),
+            call_context(EditFileTool(tree)),
         )
     assert str(caught.value) == (
         "old_string and new_string are the same, so this edit would change "
@@ -925,7 +982,8 @@ async def test_edit_not_found_names_a_very_long_block_by_its_lines(tree):
 async def test_edit_ambiguous_names_each_place_with_the_line_before_it(tree):
     with pytest.raises(ToolInvocationError) as caught:
         await EditFileTool(tree).acall(
-            EditFileInput(path="config.ini", old_string="level", new_string="x")
+            EditFileInput(path="config.ini", old_string="level", new_string="x"),
+            call_context(EditFileTool(tree)),
         )
     assert str(caught.value) == (
         "old_string appears 2 times in 'config.ini', starting at lines 1 and 2; "
@@ -948,7 +1006,8 @@ async def test_edit_ambiguous_shows_the_first_few_of_many_places(tree):
         await EditFileTool(tree).acall(
             EditFileInput(
                 path="checks.py", old_string="raise ValueError('bad')", new_string="x"
-            )
+            ),
+            call_context(EditFileTool(tree)),
         )
     refusal = str(caught.value)
     assert refusal.startswith(
@@ -1219,12 +1278,13 @@ async def test_an_anchor_refusal_reaches_the_model_ending_in_its_line(tree):
     (tree / "code.py").write_text(_IN_IF)
     with pytest.raises(ToolInvocationError) as caught:
         await EditFileTool(tree).acall(
-            EditFileInput(path="code.py", old_string="y()", new_string="y()\nz()")
+            EditFileInput(path="code.py", old_string="y()", new_string="y()\nz()"),
+            call_context(EditFileTool(tree)),
         )
     assert str(caught.value).endswith(
         "exactly as written. Line 3 reads:\n" + _one_line(3, "        y()")
     )
-    observation = caught.value.render_observation()
+    observation = caught.value.failure_text()
     assert observation.endswith(
         "Line 3 reads:\n--- line 3 ---\n        y()\n--- end ---\nThe call did not "
         "work, and there is no result from it."
@@ -1544,10 +1604,12 @@ async def _bytes_edit(
     (tree / "code.py").write_bytes(data)
     try:
         out = await EditFileTool(tree).acall(
-            EditFileInput(path="code.py", old_string=old_string, new_string=new_string)
+            EditFileInput(path="code.py", old_string=old_string, new_string=new_string),
+            call_context(EditFileTool(tree)),
         )
     except ToolInvocationError as caught:
         return str(caught), (tree / "code.py").read_bytes()
+    assert isinstance(out, EditResult)
     return out, (tree / "code.py").read_bytes()
 
 
@@ -1714,7 +1776,8 @@ async def test_edit_reads_and_writes_each_line_end_of_another_file_as_lf(
 async def test_write_refuses_oversize_content(tree):
     with pytest.raises(ToolInvocationError, match="exceeds"):
         await WriteFileTool(tree, max_bytes=10).acall(
-            WriteFileInput(path="big.txt", content="x" * 50)
+            WriteFileInput(path="big.txt", content="x" * 50),
+            call_context(WriteFileTool(tree, max_bytes=10)),
         )
     assert not (tree / "big.txt").exists()
 
@@ -1723,7 +1786,8 @@ async def test_write_refuses_oversize_content(tree):
 async def test_edit_refuses_oversize_result(tree):
     with pytest.raises(ToolInvocationError, match="exceeds"):
         await EditFileTool(tree, max_bytes=10).acall(
-            EditFileInput(path="notes.txt", old_string="world", new_string="x" * 50)
+            EditFileInput(path="notes.txt", old_string="world", new_string="x" * 50),
+            call_context(EditFileTool(tree, max_bytes=10)),
         )
     # original untouched when the edit would exceed the cap
     assert (tree / "notes.txt").read_text() == "hello world\n"
@@ -1733,9 +1797,10 @@ async def test_edit_refuses_oversize_result(tree):
 async def test_write_file_allowed_under_egress_allowlist(tree: Path) -> None:
     registry = ToolRegistry()
     registry.register_tool(WriteFileTool(tree))
-    mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("api.openai.com", 443)])
     ex = ToolExecutor(registry, security_manager=mgr)
-    observation = await ex.aexecute(
+    observation = await dispatch_one(
+        ex,
         "write_file",
         {"path": "allowlisted.txt", "content": "ok"},
     )
@@ -1749,9 +1814,14 @@ async def test_write_byte_cap_reads_settings(tree, restore_settings_singleton):
 
     config_mod.settings.limits.files.max_write_bytes = 4
     with pytest.raises(ToolInvocationError, match="exceeds the 4-byte limit"):
-        await WriteFileTool(tree).acall(WriteFileInput(path="new.txt", content="hello"))
+        await WriteFileTool(tree).acall(
+            WriteFileInput(path="new.txt", content="hello"),
+            call_context(WriteFileTool(tree)),
+        )
     assert not (tree / "new.txt").exists()
-    await WriteFileTool(tree).acall(WriteFileInput(path="new.txt", content="hi"))
+    await WriteFileTool(tree).acall(
+        WriteFileInput(path="new.txt", content="hi"), call_context(WriteFileTool(tree))
+    )
     assert (tree / "new.txt").read_text() == "hi"
 
 
@@ -1759,8 +1829,10 @@ async def test_write_byte_cap_reads_settings(tree, restore_settings_singleton):
 @pytest.mark.asyncio
 async def test_replace_rewrites_an_existing_file_and_shows_it(tree):
     out = await ReplaceFileTool(tree).acall(
-        ReplaceFileInput(path="notes.txt", content="a = 1\nb = 2\n")
+        ReplaceFileInput(path="notes.txt", content="a = 1\nb = 2\n"),
+        call_context(ReplaceFileTool(tree)),
     )
+    assert isinstance(out, ReplaceResult)
     assert (tree / "notes.txt").read_text() == "a = 1\nb = 2\n"
     assert (out.path, out.bytes_written, out.total_lines) == ("notes.txt", 12, 2)
     assert out.render() == (
@@ -1773,7 +1845,8 @@ async def test_replace_rewrites_an_existing_file_and_shows_it(tree):
 async def test_replace_writes_the_same_file_in_place(tree):
     before = (tree / "notes.txt").stat().st_ino
     await ReplaceFileTool(tree).acall(
-        ReplaceFileInput(path="notes.txt", content="new text\n")
+        ReplaceFileInput(path="notes.txt", content="new text\n"),
+        call_context(ReplaceFileTool(tree)),
     )
     assert (tree / "notes.txt").stat().st_ino == before
 
@@ -1781,7 +1854,8 @@ async def test_replace_writes_the_same_file_in_place(tree):
 @pytest.mark.asyncio
 async def test_replace_with_empty_content_says_the_file_is_empty(tree):
     out = await ReplaceFileTool(tree).acall(
-        ReplaceFileInput(path="notes.txt", content="")
+        ReplaceFileInput(path="notes.txt", content=""),
+        call_context(ReplaceFileTool(tree)),
     )
     assert (tree / "notes.txt").read_text() == ""
     assert out.render() == "Replaced notes.txt (0 bytes). The file is now empty."
@@ -1806,8 +1880,8 @@ def _snapshot(root: Path) -> dict:
             "x",
             None,
             "File 'nope.txt' does not exist. Paths are relative to the tool's "
-            "root directory '{root}': a file directly inside it is 'notes.txt', "
-            "not '{root}/notes.txt'.",
+            "root directory '{root}': the path of a file directly inside it has "
+            "the form 'notes.txt', not '{root}/notes.txt'.",
         ),
         ("adir", "x", None, "Path 'adir' is a directory, not a file."),
         ("../escape.txt", "x", None, None),
@@ -1847,7 +1921,8 @@ async def test_replace_refusals_leave_every_file_unchanged(
     before = _snapshot(tmp_path)
     with pytest.raises(ToolInvocationError) as caught:
         await ReplaceFileTool(tree, max_bytes=max_bytes).acall(
-            ReplaceFileInput(path=path, content=content)
+            ReplaceFileInput(path=path, content=content),
+            call_context(ReplaceFileTool(tree, max_bytes=max_bytes)),
         )
     if message is not None:
         assert str(caught.value) == message.format(root=tree.name)
@@ -1859,7 +1934,8 @@ async def test_replace_refusals_leave_every_file_unchanged(
 async def test_replace_of_a_long_file_shows_its_first_100_lines(tree):
     (tree / "big.py").write_text("old\n")
     out = await ReplaceFileTool(tree).acall(
-        ReplaceFileInput(path="big.py", content=_BIG[: _BIG.index("line 151\n")])
+        ReplaceFileInput(path="big.py", content=_BIG[: _BIG.index("line 151\n")]),
+        call_context(ReplaceFileTool(tree)),
     )
     updated = (tree / "big.py").read_text()
     assert out.render() == (
@@ -1875,8 +1951,10 @@ async def test_replace_of_a_long_file_shows_its_first_100_lines(tree):
 async def test_replace_shows_the_first_lines_that_fit_the_cap(tree):
     (tree / "wide.py").write_text("old\n")
     out = await ReplaceFileTool(tree).acall(
-        ReplaceFileInput(path="wide.py", content=_WIDE)
+        ReplaceFileInput(path="wide.py", content=_WIDE),
+        call_context(ReplaceFileTool(tree)),
     )
+    assert isinstance(out, ReplaceResult)
     assert (out.shown_first, out.shown_last) == (1, 39)
     assert out.render().endswith(
         "--- end ---\nThe rest of the file is not shown: read lines 40-300 "
@@ -1889,8 +1967,10 @@ async def test_replace_shows_the_first_lines_that_fit_the_cap(tree):
 async def test_replace_names_a_first_line_too_long_to_show(tree):
     content = "x" * 9000 + "\nb = 2\n"
     out = await ReplaceFileTool(tree).acall(
-        ReplaceFileInput(path="notes.txt", content=content)
+        ReplaceFileInput(path="notes.txt", content=content),
+        call_context(ReplaceFileTool(tree)),
     )
+    assert isinstance(out, ReplaceResult)
     assert out.excerpt is None
     assert out.render() == (
         "Replaced notes.txt (9007 bytes). The file's text is too long to show "
@@ -1910,9 +1990,9 @@ def test_replace_catalog_entry_names_path_and_content_with_an_example_call(tree)
 
     registry = ToolRegistry()
     registry.register_tool(ReplaceFileTool(tree))
-    planner = ReActPlanner(llm=None, tool_registry=registry)
-    messages = planner._prepare_and_build_messages([], "test input")
-    system = "\n".join(m.content for m in messages if m.role == "system")
+    planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
+    messages = planner._prepare_and_build_messages([], Message.user("test input"))
+    system = "\n".join(m.text for m in messages if m.role == "system")
     lines = system.splitlines()
     start = next(
         i for i, line in enumerate(lines) if line.startswith("- replace_file:")

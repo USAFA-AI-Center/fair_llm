@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/usage_telemetry/demo_token_cost_budgeting.py
 """
 CostBudget lets a model call through, then refuses the next, and names the ceiling it hit.
 
@@ -9,31 +9,34 @@ Overview:
     session total and into a day ledger file. The next call is refused; the
     session ceiling is checked first, so the refusal names it. A second
     budget is then built from settings on the same ledger, as another
-    process would build one: its session has spent nothing, and its day
-    spend is read from the ledger. Last, a security manager allows one
-    EXTERNAL tool call and refuses the second. Each refusal is routed by
-    its BudgetScope.
+    process would build one: its session has spent nothing, its day spend
+    is read from the ledger, and its first call is refused on the day
+    ceiling. Last, a security manager allows one EXTERNAL tool call and
+    refuses the second. Each refusal is routed by its BudgetScope.
 
 Teaches:
-    - CostBudget(session_usd_ceiling=, day_usd_ceiling=, day_ledger_path=):
-        a session ceiling, and a UTC-day ceiling shared through a ledger file
-        by every budget on it
-    - CostRates: the per-token prices behind every estimate and settle
+    - CostBudget(session_usd_ceiling=, day_usd_ceiling=, pricing=, ledger=):
+        a session ceiling, and a UTC-day ceiling shared through a ledger by
+        every budget on it
+    - FileCostLedger: the shipped ledger, a JSON file on this host
+    - CostRates: the shipped pricing, per-token prices behind every estimate
+        and settle
     - CostBudget.estimate_call_usd: the pre-call estimate of a message list
-    - CostBudget.cost_usd: a call's Usage priced at the budget's rates
+    - CostBudget.cost_usd: a call's Usage priced by the budget's pricing
     - CostBudget.from_settings: a budget built from limits.budget.*, set
         here for one block with settings_overlay
     - BudgetExceededError, BudgetExceededEvent: the typed refusal and its event
     - BudgetScope: which ceiling a refusal names (SESSION, DAY, EXTERNAL_TOOL)
-    - BasicSecurityManager(external_call_ceiling=): caps calls to tools declared
+    - SecurityManager(external_call_ceiling=): caps calls to tools declared
         SideEffect.EXTERNAL
 
 You will see:
     The estimate of the question alone, then the first call's Usage priced
-    at the rates beside the settled session and day totals. The second call
+    by the pricing beside the settled session and day totals. The second call
     refused on scope session, with the estimate of the whole prompt the
-    model would have read. The second budget's session and day spend. Then
-    the second EXTERNAL tool call refused on scope external_tool.
+    model would have read. The second budget's session and day spend, and
+    its first call refused on scope day. Then the second EXTERNAL tool call
+    refused on scope external_tool.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -55,27 +58,30 @@ from pydantic import BaseModel
 
 from fairlib import (
     AbstractTool,
-    BasicSecurityManager,
     BudgetExceededError,
     BudgetExceededEvent,
     BudgetScope,
+    ChatModel,
     CostBudget,
     CostRates,
+    FileCostLedger,
     HuggingFaceAdapter,
+    LocalWorkspace,
     Message,
     ModelInvocationEvent,
     ReActPlanner,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 QUESTION = "Reply with exactly the word ok."
 USD_PER_PROMPT_TOKEN = 0.001
 USD_PER_COMPLETION_TOKEN = 0.002
@@ -95,7 +101,7 @@ class PingTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
 
-    async def acall(self, tool_input: NoInput) -> ToolOutput:
+    async def acall(self, tool_input: NoInput, context: ToolCallContext) -> ToolOutput:
         return TextResult(result="pong")
 
 
@@ -120,12 +126,11 @@ def report_refusal(exc: BudgetExceededError) -> None:
         print(f"    estimate of the refused call: {exc.estimate:.4f} USD")
 
 
-def build_agent(llm: HuggingFaceAdapter, budget: CostBudget) -> SimpleAgent:
+def build_agent(llm: ChatModel, budget: CostBudget) -> SimpleAgent:
     """An agent with no tools whose every model call is gated by budget."""
     agent = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm),
-        memory=WorkingMemory(),
         max_steps=2,
         budget=budget,
     )
@@ -134,7 +139,9 @@ def build_agent(llm: HuggingFaceAdapter, budget: CostBudget) -> SimpleAgent:
 
 
 async def main() -> None:
-    llm = HuggingFaceAdapter(MODEL_NAME, options={"max_tokens": 64, "do_sample": False})
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 64}
+    )
     rates = CostRates(
         usd_per_prompt_token=USD_PER_PROMPT_TOKEN,
         usd_per_completion_token=USD_PER_COMPLETION_TOKEN,
@@ -146,33 +153,27 @@ async def main() -> None:
         budget = CostBudget(
             session_usd_ceiling=CEILING_USD,
             day_usd_ceiling=CEILING_USD,
-            rates=rates,
+            pricing=rates,
             estimated_completion_tokens=16,
-            day_ledger_path=ledger,
+            ledger=FileCostLedger(ledger),
         )
         agent = build_agent(llm, budget)
         calls: list[ModelInvocationEvent] = []
         agent.events.subscribe(ModelInvocationEvent, calls.append)
 
-        question_only = budget.estimate_call_usd(
-            llm, [Message(role="user", content=QUESTION)]
-        )
+        question_only = await budget.estimate_call_usd(llm, [Message.user(QUESTION)])
         print(f"estimate of the question alone: {question_only:.4f} USD")
         answer = await agent.arun(QUESTION)
         print(f"first call answered: '{answer}'")
         usage = calls[-1].usage
-        if (
-            usage is not None
-            and usage.prompt_tokens is not None
-            and usage.completion_tokens is not None
-        ):
-            priced = budget.cost_usd(usage.prompt_tokens, usage.completion_tokens)
+        if usage is not None:
+            priced = await budget.cost_usd(usage)
             print(
                 f"  usage: prompt={usage.prompt_tokens} "
                 f"completion={usage.completion_tokens}, priced at {priced:.4f} USD"
             )
         print(f"  session spent: {budget.session_spent_usd:.4f} USD")
-        print(f"  day spent:     {budget.day_spent_usd:.4f} USD")
+        print(f"  day spent:     {await budget.day_spent_usd():.4f} USD")
 
         try:
             answer = await agent.arun(QUESTION)
@@ -195,21 +196,28 @@ async def main() -> None:
             next_budget = CostBudget.from_settings()
         print(f"  session spent: {next_budget.session_spent_usd:.4f} USD")
         print(
-            f"  day spent:     {next_budget.day_spent_usd:.4f} USD, read from the ledger"
+            f"  day spent:     {await next_budget.day_spent_usd():.4f} USD, read from the ledger"
         )
+        # Its session has spent nothing, but today's spend and the call's
+        # estimate pass the day ceiling, so its first call is refused.
+        try:
+            await build_agent(llm, next_budget).arun(QUESTION)
+        except BudgetExceededError as exc:
+            report_refusal(exc)
 
     print("\n--- EXTERNAL tool-call budget ---")
-    security = BasicSecurityManager(external_call_ceiling=1)
+    security = SecurityManager(LocalWorkspace(), external_call_ceiling=1)
     registry = ToolRegistry()
     registry.register_tool(PingTool())
     executor = ToolExecutor(registry, security_manager=security)
-    await executor.aexecute("external_ping", {})
-    print(f"after the first call: count={security.get_external_tool_count()}")
-    try:
+    async with executor.run():
         await executor.aexecute("external_ping", {})
-        print("the second EXTERNAL call ran")
-    except BudgetExceededError as exc:
-        report_refusal(exc)
+        print(f"after the first call: count={security.get_external_tool_count()}")
+        try:
+            await executor.aexecute("external_ping", {})
+            print("the second EXTERNAL call ran")
+        except BudgetExceededError as exc:
+            report_refusal(exc)
 
 
 if __name__ == "__main__":

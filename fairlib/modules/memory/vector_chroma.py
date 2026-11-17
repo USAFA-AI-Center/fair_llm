@@ -1,5 +1,4 @@
-# <NOT_REVIEWED>
-# memory/vector_chroma.py
+# fairlib/modules/memory/vector_chroma.py
 
 """ChromaDB-backed implementation of the AbstractVectorStore interface.
 
@@ -10,19 +9,37 @@ AbstractVectorStore contract (Documents in, Documents out); ChromaDB's string pa
 and metadata dicts are mapped to and from Document objects at the boundary.
 """
 
+import asyncio
 import math
+import uuid
 from enum import Enum
-from typing import Any, Dict, List, Literal, Mapping, Optional, Union
+from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple, Type, Union
 
-from fairlib.core.interfaces.memory import AbstractEmbedder, AbstractVectorStore
-from fairlib.core.json_utils import plain_data
+from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.embedder import AbstractEmbedder
+from fairlib.core.interfaces.memory import AbstractVectorStore
+from fairlib.core.limits import exception_text
+from fairlib.core.metadata_filter import (
+    checked_document_metadata,
+    checked_metadata_filter,
+)
 from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.types import Document
+from fairlib.core.vector_checks import checked_embedding_batch
 
+_ANOTHER_LENGTH: Tuple[Type[Exception], ...] = ()
 try:
     import chromadb  # noqa: F401
+    from chromadb.errors import InvalidArgumentError
+
+    # What a collection raises on a vector of another length than it holds.
+    _ANOTHER_LENGTH = (InvalidArgumentError,)
 except ImportError:
     chromadb = None
+
+# A statement's ids are SQL variables to Chroma's backend, which refuses a
+# delete of several thousand at once.
+_REMOVAL_BATCH = 1000
 
 
 class ChromaDBVectorStore(AbstractVectorStore):
@@ -50,8 +67,7 @@ class ChromaDBVectorStore(AbstractVectorStore):
         Constructor for ChromaDBVectorStore.
 
         Args:
-            embedder: An object that provides embed_documents() and embed_query() methods.
-                      Must implement AbstractEmbedder.
+            embedder: The AbstractEmbedder that embeds documents and queries.
             client: A ChromaDB client object (typically from chromadb.Client()).
             collection_name: Name of the ChromaDB collection to use or create.
         """
@@ -64,43 +80,38 @@ class ChromaDBVectorStore(AbstractVectorStore):
         self.client = client
         self.collection = self.client.get_or_create_collection(name=collection_name)
 
-    def add_documents(self, documents: List[Document]) -> None:
+    async def aadd_documents(self, documents: List[Document]) -> None:
+        """Embed documents and add them to the ChromaDB collection.
+
+        Each document gets its own id, so a repeated text is kept. ChromaDB
+        refuses an empty metadata dict, so a document with none is written with
+        None and reads back empty.
         """
-        Embeds documents and adds them to the ChromaDB collection. Each Document's
-        page_content is embedded and stored; its metadata is preserved (a default
-        per-chunk source is supplied when a Document carries none, since ChromaDB
-        requires non-empty metadata).
-        """
+        metadatas = [checked_document_metadata(doc.metadata) for doc in documents]
         if not documents:
-            return  # Nothing to do
+            return
 
         texts = [doc.page_content for doc in documents]
-        embeddings = self.embedder.embed_documents(texts)
-        ids = [str(hash(text)) for text in texts]
-        # An enum member in caller metadata is written as its value, which
-        # ChromaDB's metadata type check accepts.
-        metadatas = [
-            plain_data(
-                doc.metadata if doc.metadata else {"source": f"chunk_{i}"},
-                copy_leaves=False,
-            )
-            for i, doc in enumerate(documents)
-        ]
-
-        self.collection.add(
-            embeddings=embeddings,
-            documents=texts,
-            metadatas=metadatas,
-            ids=ids,
+        embeddings = checked_embedding_batch(
+            await self.embedder.aembed_documents(texts), len(texts)
         )
+        try:
+            await asyncio.to_thread(
+                self.collection.add,
+                embeddings=embeddings,
+                documents=texts,
+                metadatas=[metadata or None for metadata in metadatas],
+                ids=[uuid.uuid4().hex for _ in documents],
+            )
+        except _ANOTHER_LENGTH as exc:
+            raise _another_length(exc) from exc
 
-    def similarity_search(
+    async def asimilarity_search(
         self,
         query: str,
         k: int = 5,
         *,
         metadata_filter: Optional[Mapping[str, Any]] = None,
-        **kwargs: Any,
     ) -> List[Document]:
         """
         Performs semantic similarity search against the ChromaDB collection and
@@ -109,27 +120,28 @@ class ChromaDBVectorStore(AbstractVectorStore):
         Args:
             query: Search text to embed and query against the collection.
             k: Maximum number of matching documents to return.
-            metadata_filter: The store-neutral filter AbstractVectorStore
+            metadata_filter: The store-neutral filter fairlib.core.metadata_filter
                 states, translated to Chroma's where clause; a membership
                 that is empty matches nothing and sends no query.
-            **kwargs: Reserved for backend-specific search options accepted by
-                future vector-store implementations.
         """
-        checked = self.checked_metadata_filter(metadata_filter)
+        checked = checked_metadata_filter(metadata_filter)
         if not query or k <= 0:
             return []
         where = _where(checked)
         if where is _NOTHING:
             return []
 
-        query_embedding = self.embedder.embed_query(query)
+        query_embedding = await self.embedder.aembed_query(query)
         query_kwargs: Dict[str, Any] = {
             "query_embeddings": [query_embedding],
             "n_results": k,
         }
         if where is not None:
             query_kwargs["where"] = where
-        results = self.collection.query(**query_kwargs)
+        try:
+            results = await asyncio.to_thread(self.collection.query, **query_kwargs)
+        except _ANOTHER_LENGTH as exc:
+            raise _another_length(exc) from exc
 
         docs = results["documents"][0] if results and results.get("documents") else []
         meta_lists = results.get("metadatas") if results else None
@@ -141,6 +153,33 @@ class ChromaDBVectorStore(AbstractVectorStore):
             )
             for i, text in enumerate(docs)
         ]
+
+    async def adelete(self, metadata_filter: Mapping[str, Any]) -> int:
+        """Remove every document matching metadata_filter and return how many."""
+        where = _where(checked_metadata_filter(metadata_filter, required=True))
+        if where is _NOTHING:
+            return 0
+        return await asyncio.to_thread(self._delete, where)
+
+    async def aclear(self) -> None:
+        """Remove every document, those with no metadata included."""
+        await asyncio.to_thread(self._delete, None)
+
+    def _delete(self, where: Optional[Dict[str, Any]]) -> int:
+        removed = 0
+        while True:
+            batch = self.collection.get(where=where, limit=_REMOVAL_BATCH, include=[])
+            if not batch["ids"]:
+                return removed
+            self.collection.delete(ids=batch["ids"])
+            removed += len(batch["ids"])
+
+
+def _another_length(exc: Exception) -> ConfigurationError:
+    """The typed refusal of what the collection said about a vector's length."""
+    return ConfigurationError(
+        f"The embedder answered a vector this collection refuses: {exception_text(exc)}"
+    )
 
 
 class _NoMatch(Enum):

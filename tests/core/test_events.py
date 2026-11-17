@@ -1,12 +1,13 @@
-# <NOT_REVIEWED>
+# tests/core/test_events.py
 """Tests for fairlib.core.events — the typed event payloads.
 
-The MemorySummarizedEvent dataclass is the canonical observability hook for
-SummarizingMemory. The full event-bus on SimpleAgent routes this
-same payload through a generic subscription API.
+MemorySummarizedEvent is what a subscriber reads of each compaction a session
+log records; the event bus on SimpleAgent routes it through the generic
+subscription API.
 """
 
 import dataclasses
+from typing import Literal
 
 import pytest
 
@@ -14,16 +15,23 @@ from fairlib.core.events import (
     MemorySummarizedEvent,
     ResponseRepeatEvent,
     ScheduledGroup,
-    SummarizationReason,
     ToolBatchScheduledEvent,
     Verdict,
 )
-from fairlib.core.interfaces.tools import SideEffect
-from fairlib.core.message import Message
+from fairlib.core.message import (
+    Message,
+    Role,
+    TextBlock,
+)
+from fairlib.core.types import SideEffect
 
 
-def _msg(role="user", content="x", importance="normal"):
-    return Message(role=role, content=content, importance=importance)
+def _msg(
+    role: Role = "user",
+    content: str = "x",
+    importance: Literal["pinned", "normal"] = "normal",
+) -> Message:
+    return Message(role=role, content=(TextBlock(content),), importance=importance)
 
 
 class TestToolBatchScheduledEvent:
@@ -53,108 +61,41 @@ class TestToolBatchScheduledEvent:
     def test_event_is_frozen(self):
         event = ToolBatchScheduledEvent(batch_size=0, max_parallel_tools=1, groups=())
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.batch_size = 5  # type: ignore[misc]
+            event.batch_size = 5  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_group_is_frozen(self):
         group = ScheduledGroup(
             side_effect=SideEffect.READ_ONLY, parallel=True, tool_names=("a",)
         )
         with pytest.raises(dataclasses.FrozenInstanceError):
-            group.parallel = False  # type: ignore[misc]
+            group.parallel = False  # pyright: ignore[reportAttributeAccessIssue]
 
 
-class TestMemorySummarizedEventConstruction:
-    """B1: dataclass constructs with required fields."""
+class TestMemorySummarizedEvent:
+    """The event names the compactor, the Range's cause, what left the view and what reads there."""
 
-    def test_minimal_construction(self):
+    def test_construction_carries_the_change(self):
+        dropped = (_msg(content="dropped-1"), _msg(content="dropped-2"))
+        summary = Message.system("summary of both")
         event = MemorySummarizedEvent(
-            dropped=(_msg(content="dropped-1"),),
-            kept=(_msg(content="kept-1"),),
-            summary=Message(role="system", content="summary text"),
+            compactor_id="summarizing",
+            cause="compaction",
+            dropped=dropped,
+            messages=(summary,),
         )
-        assert len(event.dropped) == 1
-        assert len(event.kept) == 1
-        assert event.summary.content == "summary text"
+        assert event.compactor_id == "summarizing"
+        assert event.cause == "compaction"
+        assert event.dropped == dropped
+        assert event.messages[0] is summary
 
-    def test_default_reason_is_max_history_length_exceeded(self):
-        event = MemorySummarizedEvent(
-            dropped=(),
-            kept=(),
-            summary=Message(role="system", content="s"),
-        )
-        assert event.reason is SummarizationReason.MAX_HISTORY_LENGTH_EXCEEDED
-
-    def test_explicit_reason_is_preserved(self):
-        event = MemorySummarizedEvent(
-            dropped=(),
-            kept=(),
-            summary=Message(role="system", content="s"),
-            reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
-        )
-        assert event.reason is SummarizationReason.ADAPTER_FAILURE_FALLBACK
-
-
-class TestMemorySummarizedEventImmutability:
-    """B2: the event is frozen so subscribers cannot mutate shared state."""
+    def test_a_trim_reads_no_messages(self):
+        event = MemorySummarizedEvent("window", "trim", (_msg(),), ())
+        assert event.messages == ()
 
     def test_event_is_frozen(self):
-        event = MemorySummarizedEvent(
-            dropped=(_msg(),),
-            kept=(_msg(),),
-            summary=Message(role="system", content="s"),
-        )
+        event = MemorySummarizedEvent("window", "trim", (_msg(),), ())
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.reason = "tampered"  # type: ignore[misc]
-
-    def test_dropped_is_tuple_not_list(self):
-        # tuples are immutable — subscribers cannot append to or reorder
-        # the dropped/kept slices a memory implementation handed them.
-        event = MemorySummarizedEvent(
-            dropped=(_msg(),),
-            kept=(),
-            summary=Message(role="system", content="s"),
-        )
-        assert isinstance(event.dropped, tuple)
-
-    def test_kept_is_tuple_not_list(self):
-        event = MemorySummarizedEvent(
-            dropped=(),
-            kept=(_msg(),),
-            summary=Message(role="system", content="s"),
-        )
-        assert isinstance(event.kept, tuple)
-
-
-class TestMemorySummarizedEventPayload:
-    """B3: dropped/kept hold Message instances; summary is a Message."""
-
-    def test_payload_contents_round_trip(self):
-        d1 = _msg(content="dropped-1")
-        d2 = _msg(content="dropped-2")
-        k1 = _msg(content="kept-1")
-        s = Message(role="system", content="summary of d1 and d2")
-
-        event = MemorySummarizedEvent(
-            dropped=(d1, d2),
-            kept=(k1,),
-            summary=s,
-        )
-
-        assert event.dropped == (d1, d2)
-        assert event.kept == (k1,)
-        assert event.summary is s
-
-    def test_dropped_can_be_empty(self):
-        # Edge case: a future memory implementation might fire the event
-        # to signal compression even when nothing was structurally dropped
-        # (e.g., a placeholder summary on adapter failure).
-        event = MemorySummarizedEvent(
-            dropped=(),
-            kept=(_msg(),),
-            summary=Message(role="system", content="<summary unavailable>"),
-            reason=SummarizationReason.ADAPTER_FAILURE_FALLBACK,
-        )
-        assert event.dropped == ()
+            event.cause = "tampered"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestMemorySummarizedEventPublicAPI:
@@ -214,12 +155,12 @@ class TestVerdictImmutability:
     def test_verdict_is_frozen(self):
         v = Verdict.approve()
         with pytest.raises(dataclasses.FrozenInstanceError):
-            v.approved = False  # type: ignore[misc]
+            v.approved = False  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_feedback_is_frozen(self):
         v = Verdict.reject("bad")
         with pytest.raises(dataclasses.FrozenInstanceError):
-            v.feedback = "different"  # type: ignore[misc]
+            v.feedback = "different"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestVerdictEqualityAndMatch:
@@ -292,7 +233,7 @@ class TestResponseRepeatEventImmutability:
             attempt=2,
         )
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.previous = "TAMPERED"  # type: ignore[misc]
+            event.previous = "TAMPERED"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestResponseRepeatEventPublicAPI:
@@ -314,13 +255,17 @@ class TestToolCallEventStepAndCallIndex:
         from fairlib.core.events import ToolCallPreEvent
 
         with pytest.raises(TypeError):
-            ToolCallPreEvent(step=0, tool_name="t", tool_input="x")
+            ToolCallPreEvent(  # pyright: ignore[reportCallIssue]
+                run_id="run-0", call_id="call-0", step=0, tool_name="t", tool_input="x"
+            )
 
     def test_post_event_requires_call_index(self):
         from fairlib.core.events import ToolCallPostEvent
 
         with pytest.raises(TypeError):
-            ToolCallPostEvent(
+            ToolCallPostEvent(  # pyright: ignore[reportCallIssue]
+                run_id="run-0",
+                call_id="call-0",
                 step=0,
                 tool_name="t",
                 tool_input="x",
@@ -330,10 +275,19 @@ class TestToolCallEventStepAndCallIndex:
 
     def test_step_accepts_none_for_direct_drives(self):
         from fairlib.core.events import ToolCallPostEvent, ToolCallPreEvent
-        from fairlib.core.interfaces.tools import TextResult
+        from fairlib.core.types import TextResult
 
-        pre = ToolCallPreEvent(step=None, tool_name="t", tool_input="x", call_index=2)
+        pre = ToolCallPreEvent(
+            run_id="run-0",
+            call_id="call-0",
+            step=None,
+            tool_name="t",
+            tool_input="x",
+            call_index=2,
+        )
         post = ToolCallPostEvent(
+            run_id="run-0",
+            call_id="call-0",
             step=None,
             tool_name="t",
             tool_input="x",
@@ -379,18 +333,16 @@ class TestModelInvocationEventConstruction:
         assert event.outcome is ModelInvocationOutcome.FAILED
         assert event.error_type == "DegradedResponse"
         assert event.usage is None
-        assert (
-            ModelInvocationEvent(
-                model_name="m",
-                provider="p",
-                duration_ms=0.0,
-                outcome=ModelInvocationOutcome.COMPLETED,
-                request_digest="00" * 16,
-                message_count=1,
-                usage=Usage(prompt_tokens=1),
-            ).usage.prompt_tokens
-            == 1
-        )
+        usage = ModelInvocationEvent(
+            model_name="m",
+            provider="p",
+            duration_ms=0.0,
+            outcome=ModelInvocationOutcome.COMPLETED,
+            request_digest="00" * 16,
+            message_count=1,
+            usage=Usage(prompt_tokens=1),
+        ).usage
+        assert usage is not None and usage.prompt_tokens == 1
 
 
 class TestModelInvocationEventImmutability:
@@ -406,7 +358,7 @@ class TestModelInvocationEventImmutability:
             message_count=1,
         )
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.model_name = "TAMPERED"
+            event.model_name = "TAMPERED"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestModelInvocationEventPublicAPI:
@@ -418,34 +370,6 @@ class TestModelInvocationEventPublicAPI:
 
         assert Exported is ModelInvocationEvent
         assert ExportedOutcome is ModelInvocationOutcome
-
-
-class TestModelStreamEndEventUsage:
-    def test_usage_defaults_to_none_and_carries_a_record(self):
-        from fairlib.core.events import (
-            ModelStreamEndEvent,
-            StreamFinishReason,
-            StreamSource,
-        )
-        from fairlib.core.message import Usage
-
-        bare = ModelStreamEndEvent(
-            stream_id=1,
-            source=StreamSource.PLANNER,
-            finish_reason=StreamFinishReason.COMPLETED,
-            chunk_count=1,
-            total_chars=3,
-        )
-        assert bare.usage is None
-        full = ModelStreamEndEvent(
-            stream_id=1,
-            source=StreamSource.PLANNER,
-            finish_reason=StreamFinishReason.COMPLETED,
-            chunk_count=1,
-            total_chars=3,
-            usage=Usage(completion_tokens=2),
-        )
-        assert full.usage.completion_tokens == 2
 
 
 def _bounded_run_event(**overrides):
@@ -476,7 +400,7 @@ class TestBoundedRunEvent:
         assert isinstance(event, FairlibEvent)
         assert dataclasses.is_dataclass(BoundedRunEvent)
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.entry_point = "TAMPERED"
+            event.entry_point = "TAMPERED"  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_outcome_is_a_nested_plain_enum(self):
         import enum
@@ -575,14 +499,14 @@ class TestBoundedRunEventToolName:
         from fairlib.core.events import BoundedRunEvent
         from fairlib.core.sandbox import ComputeBounds, IsolationLevel
 
-        fields = dict(
-            entry_point="pkg.mod:fn",
-            required=IsolationLevel.BOUNDED,
-            achieved=IsolationLevel.BOUNDED,
-            bounds=ComputeBounds(),
-            outcome=BoundedRunEvent.Outcome.COMPLETED,
-            duration_seconds=0.1,
-        )
+        fields = {
+            "entry_point": "pkg.mod:fn",
+            "required": IsolationLevel.BOUNDED,
+            "achieved": IsolationLevel.BOUNDED,
+            "bounds": ComputeBounds(),
+            "outcome": BoundedRunEvent.Outcome.COMPLETED,
+            "duration_seconds": 0.1,
+        }
         fields.update(overrides)
         return BoundedRunEvent(**fields)
 
@@ -635,21 +559,30 @@ class TestBoundedRunEventLevels:
         with pytest.raises(ConfigurationError, match="achieved"):
             _bounded_run_event(outcome=BoundedRunEvent.Outcome[outcome], achieved=None)
 
-    @pytest.mark.parametrize("outcome", ["BOUND_TRIPPED", "REFUSED", "FAILED"])
-    def test_a_run_without_a_result_is_refused_an_achieved_level(
+    @pytest.mark.parametrize("outcome", ["REFUSED", "FAILED"])
+    def test_a_refused_or_failed_run_is_refused_an_achieved_level(
         self, outcome: str
     ) -> None:
         from fairlib.core.errors import ConfigurationError
         from fairlib.core.events import BoundedRunEvent
-        from fairlib.core.sandbox import Bound, IsolationLevel
+        from fairlib.core.sandbox import IsolationLevel
 
-        bound = Bound.WALL if outcome == "BOUND_TRIPPED" else None
         with pytest.raises(ConfigurationError, match="no achieved level"):
             _bounded_run_event(
                 outcome=BoundedRunEvent.Outcome[outcome],
                 achieved=IsolationLevel.BOUNDED,
-                bound=bound,
             )
+
+    def test_a_tripped_run_names_the_level_it_reached_when_it_has_one(self) -> None:
+        from fairlib.core.events import BoundedRunEvent
+        from fairlib.core.sandbox import Bound, IsolationLevel
+
+        event = _bounded_run_event(
+            outcome=BoundedRunEvent.Outcome.BOUND_TRIPPED,
+            achieved=IsolationLevel.BOUNDED,
+            bound=Bound.WALL,
+        )
+        assert event.achieved is IsolationLevel.BOUNDED
 
     @pytest.mark.parametrize("outcome", ["completed", None, 1])
     def test_an_outcome_that_is_not_an_outcome_member_is_refused(
@@ -728,7 +661,7 @@ class TestModelRequestEvent:
         )
         assert event.rendered is None
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.roles = ("user",)  # type: ignore[misc]
+            event.roles = ("user",)  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_is_exported_from_events_and_fairlib(self) -> None:
         import fairlib
@@ -761,7 +694,7 @@ class TestChatTemplateFallbackEvent:
         )
         assert event.reason.value == "no_chat_template"
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.reason = None  # type: ignore[misc,assignment]
+            event.reason = None  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_the_reason_is_a_closed_enum_of_one_member(self) -> None:
         from fairlib.core.events import ChatTemplateFallbackReason
@@ -817,19 +750,21 @@ class TestToolCallPostEventOutput:
     def _post(self, **overrides):
         from fairlib.core.events import ToolCallPostEvent
 
-        fields = dict(
-            step=0,
-            tool_name="t",
-            tool_input="x",
-            succeeded=True,
-            observation="obs",
-            call_index=0,
-        )
+        fields = {
+            "run_id": "run-0",
+            "call_id": "call-0",
+            "step": 0,
+            "tool_name": "t",
+            "tool_input": "x",
+            "succeeded": True,
+            "observation": "obs",
+            "call_index": 0,
+        }
         fields.update(overrides)
         return ToolCallPostEvent(**fields)
 
     def test_a_succeeded_event_carries_its_tool_output(self) -> None:
-        from fairlib.core.interfaces.tools import TextResult
+        from fairlib.core.types import TextResult
 
         output = TextResult(result="obs")
         assert self._post(output=output).output is output
@@ -845,12 +780,12 @@ class TestToolCallPostEventOutput:
 
     def test_a_failed_event_with_an_output_is_refused(self) -> None:
         from fairlib.core.errors import ConfigurationError
-        from fairlib.core.interfaces.tools import TextResult
+        from fairlib.core.types import TextResult
 
         with pytest.raises(ConfigurationError, match="failed"):
             self._post(succeeded=False, output=TextResult(result="obs"))
 
-    @pytest.mark.parametrize("value", ["obs", {"result": "obs"}, Message("user", "x")])
+    @pytest.mark.parametrize("value", ["obs", {"result": "obs"}, Message.user("x")])
     def test_an_output_that_is_not_a_tool_output_is_refused(self, value) -> None:
         from fairlib.core.errors import ConfigurationError
 
@@ -862,3 +797,37 @@ class TestToolCallPostEventOutput:
 
         names = [f.name for f in dataclasses.fields(ToolCallPostEvent)]
         assert names[-1] == "output"
+
+
+@pytest.mark.parametrize(
+    "name", ["ActionVerificationEvent", "ObservationWithheldEvent"]
+)
+def test_a_screened_calls_event_names_it_by_a_required_str_id(name: str) -> None:
+    """Every call the agent screens holds an id, so these events require one."""
+    import typing
+
+    from fairlib.core import events
+
+    event_type = getattr(events, name)
+    (field,) = [f for f in dataclasses.fields(event_type) if f.name == "call_id"]
+    assert typing.get_type_hints(event_type)["call_id"] is str
+    assert field.default is dataclasses.MISSING
+
+
+@pytest.mark.parametrize(
+    "name", ["ToolCallPreEvent", "ToolCallPostEvent", "ToolCallRetryEvent"]
+)
+def test_a_tool_event_names_its_run_and_its_call_by_required_str_ids(
+    name: str,
+) -> None:
+    """A subscriber on a shared bus joins pre, retry and post on these two ids."""
+    import typing
+
+    from fairlib.core import events
+
+    event_type = getattr(events, name)
+    hints = typing.get_type_hints(event_type)
+    by_name = {f.name: f for f in dataclasses.fields(event_type)}
+    for field_name in ("run_id", "call_id"):
+        assert hints[field_name] is str
+        assert by_name[field_name].default is dataclasses.MISSING

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/core/test_config_settings.py
 """Consumer-owned settings path and configure_settings seam."""
 
 from pathlib import Path
@@ -421,16 +421,19 @@ def test_the_task_bound_is_a_whole_number_of_tasks(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("model_name", ["ComputeLimits", "ComputeToolLimits"])
-def test_a_task_bound_of_one_is_refused_by_the_schema(model_name: str) -> None:
+def test_a_task_bound_no_run_can_start_under_is_refused_by_the_schema(
+    model_name: str,
+) -> None:
     import pydantic
 
     from fairlib.core import config_schemas
 
     model = getattr(config_schemas, model_name)
-    with pytest.raises(pydantic.ValidationError, match="max_tasks"):
-        model(max_tasks=1)
+    for value in (1, 2):
+        with pytest.raises(pydantic.ValidationError, match="at least 3"):
+            model(max_tasks=value)
     assert model(max_tasks=0).max_tasks == 0
-    assert model(max_tasks=2).max_tasks == 2
+    assert model(max_tasks=3).max_tasks == 3
 
 
 @pytest.mark.parametrize("field", ["default_timeout_seconds", "max_timeout_seconds"])
@@ -480,25 +483,32 @@ def test_an_empty_settings_overlay_changes_nothing(restore_settings) -> None:
 
 
 @pytest.mark.parametrize(
-    "overlay",
+    "overlay, quoted",
     [
-        {"nope.timeout": 30},
-        {"llm": 30},
-        {"llm.not_a_field": 1},
-        {"llm.timeout": "not a number"},
-        {"llm.timeout": 1},
-        {"llm.timeout": 45, "llm.not_a_field": 1},
+        ({"nope.timeout": 30}, "'nope.timeout'"),
+        ({"llm": 30}, "'llm'"),
+        ({"llm.not_a_field": 1}, "'llm.not_a_field'"),
+        ({"llm.timeout": "not a number"}, "'llm.timeout'"),
+        ({"llm.timeout": 1}, "'llm.timeout'"),
+        ({"llm.timeout": 45, "llm.not_a_field": 1}, "'llm.not_a_field'"),
+        ({"llm.timeout.deeper": 1}, "'llm.timeout.deeper'"),
+        (
+            {"limits.observation.max_result_char": 400},
+            "'limits.observation.max_result_char' names no settings field: "
+            "'limits.observation' has no field 'max_result_char'",
+        ),
     ],
 )
 def test_a_refused_settings_overlay_is_a_configuration_error_and_changes_nothing(
-    overlay, restore_settings
+    overlay, quoted, restore_settings
 ) -> None:
     from fairlib.core.config import settings_overlay
 
     before = config_mod.settings.model_dump()
-    with pytest.raises(ConfigurationError):
+    with pytest.raises(ConfigurationError) as refused:
         with settings_overlay(overlay):
             pass
+    assert quoted in str(refused.value)
     assert config_mod.settings.model_dump() == before
 
 
@@ -671,7 +681,7 @@ def test_an_enabled_mcp_section_in_a_settings_file_is_refused_naming_the_key(
     )
     with pytest.raises(ConfigurationError, match="mcp.enabled") as caught:
         load_settings(settings_file)
-    assert "MCPToolRegistry" in str(caught.value)
+    assert "MCPToolSource" in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -719,7 +729,7 @@ def test_an_enabled_mcp_section_in_a_settings_file_is_refused_naming_the_key(
             "rag_system:\n  vector_store:\n    index_type: FLAT\n",
             "rag_system.vector_store",
         ),
-        ("llm:\n  max_retries: 3\n", "llm.max_retries"),
+        ("llm:\n  max_attempts: 3\n", "llm.max_attempts"),
     ],
     ids=[
         "enable_input_validation",
@@ -734,7 +744,7 @@ def test_an_enabled_mcp_section_in_a_settings_file_is_refused_naming_the_key(
         "backend",
         "use_gpu",
         "index_type",
-        "max_retries",
+        "max_attempts",
     ],
 )
 def test_an_undeclared_security_rag_system_or_llm_key_is_refused_naming_it(
@@ -864,7 +874,8 @@ def _settings_with(tmp_path: Path, security: str) -> Path:
 
 
 def test_a_grants_block_builds_the_bag(tmp_path: Path) -> None:
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
 
     workspace = tmp_path / "ws"
     workspace.mkdir()
@@ -878,7 +889,7 @@ def test_a_grants_block_builds_the_bag(tmp_path: Path) -> None:
             "    models: ['Qwen/Qwen2.5-7B-Instruct']\n",
         )
     )
-    bag = BasicSecurityManager.from_settings(loaded).get_capability_bag()
+    bag = SecurityManager.from_settings(loaded, LocalWorkspace()).get_capability_bag()
     assert bag is not None
     assert bag.tools == frozenset({"read_file"})
     assert bag.allows_path(str(workspace / "a.txt"))

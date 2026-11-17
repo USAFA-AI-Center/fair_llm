@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# demos/autograders/demo_committee_of_agents_essay_autograder.py
 """
 A committee of agents grades essays against a rubric, checking facts with RAG.
 
@@ -24,7 +24,7 @@ Teaches:
 You will see:
     Each seat's tool calls and how the scheduler grouped each manager turn,
     then one FINAL SCORE line per essay. The reports are written to
-    demos/outputs/essay_autograder/.
+    demos/autograders/outputs/essay_autograder/.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,rag]" (add documents to grade
@@ -47,7 +47,6 @@ from typing import List, Optional, Tuple
 # The helpers both committee demos share.
 from autograder_common import (
     CaseClerk,
-    assistant_turn,
     create_agent,
     format_report,
     score_line,
@@ -56,15 +55,18 @@ from autograder_common import (
 )
 
 from fairlib import (
-    AbstractChatModel,
     AbstractTool,
+    Action,
     AgentEventBus,
+    ChatModel,
     ChromaDBVectorStore,
     DocumentProcessor,
     Example,
     FairlibError,
+    FinalAnswer,
     GradeEssayFromRubricTool,
     HuggingFaceAdapter,
+    Observation,
     PromptBuilder,
     RAGQueryTool,
     ReadFileTool,
@@ -73,12 +75,19 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     SimpleRetriever,
+    Thought,
     ToolBatchScheduledEvent,
+    ToolCallBatch,
     ToolCallPostEvent,
     WorkerAgentTool,
     build_worker_manager,
-    observation_text,
 )
+
+# One model plays every seat for the whole batch. The grade must tell an
+# excellent submission from an average one, and a 7B grader scores them
+# alike, so the default is a 14B instruct model; override with
+# FAIR_LLM_DEMO_MODEL to experiment.
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct")
 
 # The files of one essay's case folder.
 ESSAY_FILE = "essay.txt"
@@ -100,11 +109,9 @@ GRADE_INPUT = {
     "fact_check_results_file": REVIEW_FILES["fact_checker"],
 }
 
-# The grade reports land in demos/outputs/essay_autograder/ unless --output
-# names another folder. This file sits in demos/autograders/, so the demos
-# folder is one level above its own.
-DEMOS_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = DEMOS_DIR / "outputs" / "essay_autograder"
+# The grade reports land in demos/autograders/outputs/essay_autograder/ unless
+# --output names another folder.
+DEFAULT_OUTPUT = Path(__file__).parent / "outputs" / "essay_autograder"
 
 # The built-in samples the demo grades when it is given no files of its own:
 # a rubric, three short essays of clearly different quality, and the two
@@ -286,7 +293,7 @@ def write_samples(folder: Path) -> Tuple[Path, Path, Path]:
     return essays, rubric, materials
 
 
-def setup_knowledge_base(materials_path: str) -> Optional[ChromaDBVectorStore]:
+async def setup_knowledge_base(materials_path: str) -> Optional[ChromaDBVectorStore]:
     """Index the course materials under materials_path for the fact checker.
 
     The folder is chunked with DocumentProcessor and embedded into an
@@ -299,7 +306,7 @@ def setup_knowledge_base(materials_path: str) -> Optional[ChromaDBVectorStore]:
     from chromadb.config import Settings as ChromaSettings
 
     print(f"Building the course knowledge base from {materials_path}")
-    documents = DocumentProcessor().load_documents_from_folder(materials_path)
+    documents = await DocumentProcessor().load_documents_from_folder(materials_path)
     if not documents:
         print(
             f"No course materials found in {materials_path}; "
@@ -312,7 +319,7 @@ def setup_knowledge_base(materials_path: str) -> Optional[ChromaDBVectorStore]:
         client=client,
         collection_name="course_kb",
     )
-    store.add_documents(documents)
+    await store.aadd_documents(documents)
     print(f"Knowledge base ready: {len(documents)} chunks.")
     return store
 
@@ -334,7 +341,7 @@ def write_case_folder(case: Path, essay: str, rubric: str, fact_checked: bool) -
 
 
 def build_committee(
-    llm: AbstractChatModel,
+    llm: ChatModel,
     case: Path,
     clerk: CaseClerk,
     knowledge_base: Optional[ChromaDBVectorStore],
@@ -429,11 +436,8 @@ def build_committee(
     ]
 
     # Application prompt content for the manager
-    grade = ("grade_essay_from_rubric", GRADE_INPUT)
-    review_content = (
-        "content_analyst",
-        {"subtask": content_subtask()},
-    )
+    grade = Action("grade_essay_from_rubric", GRADE_INPUT)
+    review_content = Action("content_analyst", {"subtask": content_subtask()})
     # The first example delegates the checks that need no other review, and
     # names only seats that are registered: the fact checker exists only
     # when course materials were given.
@@ -444,18 +448,19 @@ def build_committee(
             f"{RUBRIC_FILE}."
         ),
     }
-    first_calls = [
-        (tool.name, {"subtask": first_subtasks[tool.name]})
+    first_calls = tuple(
+        Action(tool.name, {"subtask": first_subtasks[tool.name]})
         for tool in committee
         if tool.name in first_subtasks
-    ]
+    )
     first_thought = (
         "The two checks are independent, so I delegate both in one turn."
         if len(first_calls) > 1
         else "The writing review needs no other review, so I delegate it first."
     )
-    grading_failed = (
-        "Error in tool 'grade_essay_from_rubric': No grade was produced ..."
+    grading_failed = Observation(
+        "grade_essay_from_rubric",
+        "Error in tool 'grade_essay_from_rubric': No grade was produced ...",
     )
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition(
@@ -467,59 +472,67 @@ def build_committee(
     )
     builder.examples.append(
         Example(
-            "User: Grade the essay in the case folder.\n"
-            + assistant_turn(first_thought, *first_calls)
+            "Grade the essay in the case folder.",
+            (ToolCallBatch(Thought(first_thought), first_calls),),
         )
     )
     builder.examples.append(
         Example(
-            observation_text("content_analyst", "<the last review>")
-            + "\n"
-            + assistant_turn("Every review is filed, so I grade.", grade)
+            None,
+            (
+                Observation("content_analyst", "<the last review>"),
+                ToolCallBatch(Thought("Every review is filed, so I grade."), (grade,)),
+            ),
         )
     )
     builder.examples.append(
         Example(
-            observation_text(
-                "grade_essay_from_rubric",
-                "Error in tool 'grade_essay_from_rubric': File "
-                f"'{REVIEW_FILES['content_analyst']}' does not exist. ...",
-            )
-            + "\n"
-            + assistant_turn(
-                "The content review is not filed yet, so I delegate it.",
-                review_content,
-            )
-        )
-    )
-    builder.examples.append(
-        Example(
-            observation_text(
-                "grade_essay_from_rubric",
-                '{"graded_criteria": [...], "overall_feedback": "...", "final_score": 72}',
-            )
-            + "\n"
-            + assistant_turn(
-                "The grade is in, so I finish.",
-                ("final_answer", {"text": "Graded: final score 72."}),
-            )
-        )
-    )
-    builder.examples.append(
-        Example(
-            observation_text("grade_essay_from_rubric", grading_failed)
-            + "\n"
-            + assistant_turn("Grading failed once, so I call it once more.", grade)
-            + "\n"
-            + observation_text("grade_essay_from_rubric", grading_failed)
-            + "\n"
-            + assistant_turn(
-                "Grading failed twice, so there is no grade to report.",
-                (
-                    "final_answer",
-                    {"text": "No grade was produced: the grading tool failed twice."},
+            None,
+            (
+                Observation(
+                    "grade_essay_from_rubric",
+                    "Error in tool 'grade_essay_from_rubric': File "
+                    f"'{REVIEW_FILES['content_analyst']}' does not exist. ...",
                 ),
-            )
+                ToolCallBatch(
+                    Thought("The content review is not filed yet, so I delegate it."),
+                    (review_content,),
+                ),
+            ),
+        )
+    )
+    builder.examples.append(
+        Example(
+            None,
+            (
+                Observation(
+                    "grade_essay_from_rubric",
+                    '{"graded_criteria": [...], "overall_feedback": "...", '
+                    '"final_score": 72}',
+                ),
+                FinalAnswer(
+                    "Graded: final score 72.",
+                    thought=Thought("The grade is in, so I finish."),
+                ),
+            ),
+        )
+    )
+    builder.examples.append(
+        Example(
+            None,
+            (
+                grading_failed,
+                ToolCallBatch(
+                    Thought("Grading failed once, so I call it once more."), (grade,)
+                ),
+                grading_failed,
+                FinalAnswer(
+                    "No grade was produced: the grading tool failed twice.",
+                    thought=Thought(
+                        "Grading failed twice, so there is no grade to report."
+                    ),
+                ),
+            ),
         )
     )
 
@@ -580,8 +593,8 @@ async def main(
     """Grade every essay in essays_dir and write one report each."""
     doc_proc = DocumentProcessor()
     try:
-        rubric = doc_proc.read_file_text(rubric_path)
-        essays = doc_proc.load_whole_documents(essays_dir)
+        rubric = await doc_proc.read_file_text(rubric_path)
+        essays = await doc_proc.load_whole_documents(essays_dir)
     except (OSError, ImportError, FairlibError) as exc:
         print(f"Could not read the input files: {type(exc).__name__}: {exc}")
         return
@@ -592,15 +605,16 @@ async def main(
         print(f"No essays found in {essays_dir}.")
         return
 
-    knowledge_base = setup_knowledge_base(materials_dir) if materials_dir else None
+    knowledge_base = (
+        await setup_knowledge_base(materials_dir) if materials_dir else None
+    )
 
-    # One model plays every seat for the whole batch. The grade must tell an
-    # excellent submission from an average one, and a 7B grader scores them
-    # alike, so the default is a 14B instruct model; override with
-    # FAIR_LLM_DEMO_MODEL to experiment.
-    llm = HuggingFaceAdapter(
-        os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct"),
-        options={"max_tokens": 2048, "do_sample": False},
+    llm = ChatModel(
+        HuggingFaceAdapter(
+            MODEL_NAME,
+            do_sample=False,
+        ),
+        options={"max_tokens": 2048},
     )
 
     # The committee grades anonymous labels and a case folder that holds the
@@ -670,7 +684,7 @@ if __name__ == "__main__":
         "--output",
         type=str,
         default=str(DEFAULT_OUTPUT),
-        help="Directory to save grade reports (default: demos/outputs/essay_autograder).",
+        help="Directory to save grade reports (default: demos/autograders/outputs/essay_autograder).",
     )
     parser.add_argument(
         "--course-materials",

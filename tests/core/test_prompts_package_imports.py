@@ -1,8 +1,7 @@
-# <NOT_REVIEWED>
+# tests/core/test_prompts_package_imports.py
 import pytest
 
 from fairlib.core.prompts import (
-    Example,
     FormatInstruction,
     PromptBuilder,
     PromptItem,
@@ -15,7 +14,6 @@ def test_prompts_package_preserves_legacy_public_import_surface():
     assert issubclass(RoleDefinition, PromptItem)
     assert issubclass(ToolInstruction, PromptItem)
     assert issubclass(FormatInstruction, PromptItem)
-    assert issubclass(Example, PromptItem)
     assert PromptBuilder.__name__ == "PromptBuilder"
 
 

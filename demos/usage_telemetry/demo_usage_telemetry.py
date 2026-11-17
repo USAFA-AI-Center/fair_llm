@@ -1,12 +1,12 @@
-# <NOT_REVIEWED>
+# demos/usage_telemetry/demo_usage_telemetry.py
 """
 Read the token counts, duration and stop reason an adapter attaches to a reply.
 
 Overview:
-    The demo makes one ordinary call through OllamaAdapter, which the model
-    ends on its own, then repeats it with a two-token output budget so the
-    model is cut off mid-answer. It then routes each reply on its DoneReason
-    member.
+    The demo makes one ordinary call through a ChatModel over OllamaAdapter,
+    which the model ends on its own, then repeats it with a two-token output
+    budget so the model is cut off mid-answer. It then routes each reply on its
+    DoneReason member.
 
 Teaches:
     - Message.usage: the Usage record on every reply (tokens, duration, model,
@@ -28,12 +28,14 @@ Run:
     python demos/usage_telemetry/demo_usage_telemetry.py
 """
 
+import asyncio
 import os
 from typing import Optional
 
-from fairlib import DoneReason, Message, OllamaAdapter, Usage
+from fairlib import ChatModel, DoneReason, Message, OllamaAdapter, Usage
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-vl-instruct-16k")
+QUESTION = "Reply with only the three primary colors of paint, separated by commas."
 
 
 def show(usage: Optional[Usage]) -> None:
@@ -47,25 +49,24 @@ def show(usage: Optional[Usage]) -> None:
     print(f"  done_reason:       {usage.done_reason} (raw: {usage.raw_done_reason})")
 
 
-def main() -> None:
+async def main() -> None:
     print(f"Model: {MODEL_NAME} via Ollama\n")
 
-    adapter = OllamaAdapter(model_name=MODEL_NAME)
+    model = ChatModel(
+        OllamaAdapter(model_name=MODEL_NAME), options={"temperature": 0.0}
+    )
 
     print("A normal call - the reply carries what it cost and why it stopped:")
-    reply = adapter.invoke([Message(role="user", content="Name three primary colors.")])
-    print(f'  reply: "{reply.content}"')
+    reply = await model.ainvoke([Message.user(QUESTION)])
+    print(f'  reply: "{reply.text}"')
     show(reply.usage)
 
     print(
         "\nThe same question with a two-token output budget - the model is cut"
         "\noff mid-answer, and the truncation is not silent:"
     )
-    truncated = adapter.invoke(
-        [Message(role="user", content="Name three primary colors.")],
-        num_predict=2,
-    )
-    print(f'  reply: "{truncated.content}"')
+    truncated = await model.ainvoke([Message.user(QUESTION)], max_tokens=2)
+    print(f'  reply: "{truncated.text}"')
     show(truncated.usage)
 
     # A caller branches on the DoneReason member, never on the provider's own
@@ -79,7 +80,7 @@ def main() -> None:
             print("  STOP:   the model ended its answer itself; use it as is")
         elif done_reason is DoneReason.LENGTH:
             print(
-                f'  LENGTH: the answer is cut off at "{message.content}"; raise the'
+                f'  LENGTH: the answer is cut off at "{message.text}"; raise the'
                 " output budget or shorten the request"
             )
         else:
@@ -87,4 +88,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

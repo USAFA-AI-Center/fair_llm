@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/core/test_tool_input_closure.py
 """Closure of the tool input contract: what validation refuses, over generated schemas and generated values.
 
 Each schema is drawn from a grammar of the shapes a tool input takes, the
@@ -62,6 +62,7 @@ from __future__ import annotations
 import array
 import asyncio
 import collections
+import collections.abc
 import copy
 import dataclasses
 import datetime
@@ -105,9 +106,13 @@ from pydantic.dataclasses import dataclass as pydantic_dataclass
 from pydantic_core import to_jsonable_python
 from typing_extensions import NotRequired, TypedDict
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.bounded_request import tool_input_wire
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, ToolInputValidationError
-from fairlib.core.interfaces.security import _tool_input_wire
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, TextResult
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_executor import ToolExecutor
 from fairlib.core.tool_input_schema import (
     _ACCEPTED_NODE_KINDS,
     _KEY_KINDS,
@@ -117,8 +122,8 @@ from fairlib.core.tool_input_schema import (
     input_wire_dump,
     validate_tool_input,
 )
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext
 from fairlib.modules.mal.schema_dialects import (
     _ANNOTATIONS,
     _CARRIED,
@@ -132,7 +137,8 @@ from fairlib.modules.mal.schema_dialects import (
     schema_refusal,
     without_added_nulls,
 )
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.dispatching import dispatch_one
 
 SEEDS = (20260929, 20260930, 20261001)
 SCHEMAS = 200
@@ -373,17 +379,17 @@ class _Grammar:
             elif spec.keys == "any":
                 spec.key_type = Any
             elif spec.keys == "str_enum":
-                spec.key_type = enum.Enum(  # type: ignore[misc]
+                spec.key_type = enum.Enum(
                     self.fresh("SE"),
                     [(value, value) for value in spec.domain],
                     type=str,
                 )
             elif spec.keys == "int_enum":
-                spec.key_type = enum.IntEnum(  # type: ignore[misc]
+                spec.key_type = enum.IntEnum(
                     self.fresh("IE"), [(f"K{value}", value) for value in spec.domain]
                 )
             else:
-                spec.key_type = Literal.__getitem__(tuple(spec.domain))  # type: ignore[attr-defined]
+                spec.key_type = Literal.__getitem__(tuple(spec.domain))  # pyright: ignore[reportAttributeAccessIssue]
         return spec.key_type
 
     def build(self, spec: _Spec, parent: str = "ignore") -> Any:
@@ -393,48 +399,48 @@ class _Grammar:
         if kind == "any":
             return Any
         if kind in ("list", "dict_str", "dict_int"):
-            inner = self.build(spec.inner, parent)  # type: ignore[arg-type]
+            inner = self.build(spec.inner, parent)  # pyright: ignore[reportArgumentType]
             if kind == "list":
-                built: Any = List[inner]  # type: ignore[valid-type]
+                built: Any = List[inner]
             else:
-                built = Dict[self.key_type(spec), inner]  # type: ignore[misc]
+                built = Dict[self.key_type(spec), inner]
             return Annotated[built, AfterValidator(_same)] if spec.after else built
         if kind == "tuple":
             parts = tuple(self.build(item, parent) for item in spec.items)
-            return Tuple[parts]  # type: ignore[valid-type]
+            return Tuple[parts]
         if kind == "tuple_var":
-            return Tuple[self.build(spec.inner, parent), ...]  # type: ignore[arg-type,misc]
+            return Tuple[self.build(spec.inner, parent), ...]  # pyright: ignore[reportArgumentType]
         if kind == "deque":
-            return Deque[self.build(spec.inner, parent)]  # type: ignore[arg-type,misc]
+            return Deque[self.build(spec.inner, parent)]  # pyright: ignore[reportArgumentType]
         if kind == "set":
-            member = self.build(spec.inner, parent)  # type: ignore[arg-type]
-            return Set[member] if self.rng.random() < 0.5 else FrozenSet[member]  # type: ignore[valid-type]
+            member = self.build(spec.inner, parent)  # pyright: ignore[reportArgumentType]
+            return Set[member] if self.rng.random() < 0.5 else FrozenSet[member]
         if kind == "optional":
-            return TypingOptional[self.build(spec.inner, parent)]  # type: ignore[arg-type,misc]
+            return TypingOptional[self.build(spec.inner, parent)]  # pyright: ignore[reportArgumentType]
         if kind in ("root_list", "root_dict"):
             # A root model validates its root under its own (default) config.
-            inner = self.build(spec.inner, "ignore")  # type: ignore[arg-type]
-            shape = List[inner] if kind == "root_list" else Dict[str, inner]  # type: ignore[valid-type]
-            return type(self.fresh("Root"), (RootModel[shape],), {})  # type: ignore[valid-type]
+            inner = self.build(spec.inner, "ignore")  # pyright: ignore[reportArgumentType]
+            shape = List[inner] if kind == "root_list" else Dict[str, inner]
+            return type(self.fresh("Root"), (RootModel[shape],), {})
         if kind in ("union", "tagged"):
-            members = Union[tuple(self.build(item, parent) for item in spec.items)]  # type: ignore[valid-type]
+            members = Union[tuple(self.build(item, parent) for item in spec.items)]
             if spec.mode == "left_to_right":
                 return Annotated[members, Field(union_mode="left_to_right")]
             return members
         if kind == "discriminated":
             members = tuple(self.build(item, parent) for item in spec.items)
-            return Annotated[Union[members], Field(discriminator="tag")]  # type: ignore[valid-type]
+            return Annotated[Union[members], Field(discriminator="tag")]
         if kind == "json":
-            return Json[self.build(spec.inner, parent)]  # type: ignore[arg-type,misc]
+            return Json[self.build(spec.inner, parent)]  # pyright: ignore[reportArgumentType]
         if kind == "recursive":
             return _RecursiveDeclared if self.has_allow else _Recursive
         if kind == "frozen":
-            return create_model(
+            return create_model(  # pyright: ignore[reportCallIssue]
                 self.fresh("Frozen"),
                 __config__=ConfigDict(
                     frozen=True, extra="forbid" if self.has_allow else "ignore"
                 ),
-                **{f.name: (int, ...) for f in spec.fields},
+                **{f.name: (int, ...) for f in spec.fields},  # pyright: ignore[reportArgumentType]
             )
         # A spec reused under two fields builds one class; the memo holds
         # the spec too, so its id is never reused.
@@ -464,7 +470,7 @@ class _Grammar:
                     ... if field.required else None, alias=field.alias
                 )
             if spec.tags:
-                annotations["tag"] = Literal.__getitem__(tuple(spec.tags))  # type: ignore[attr-defined]
+                annotations["tag"] = Literal.__getitem__(tuple(spec.tags))  # pyright: ignore[reportAttributeAccessIssue]
             if spec.extras is not None:
                 annotations["__pydantic_extra__"] = Dict[
                     str, self.build(spec.extras, "ignore")
@@ -472,7 +478,7 @@ class _Grammar:
             if spec.after:
                 namespace["after_check"] = model_validator(mode="after")(_same_model)
             namespace["__annotations__"] = annotations
-            namespace["model_config"] = ConfigDict(extra=extra)  # type: ignore[typeddict-item]
+            namespace["model_config"] = ConfigDict(extra=extra)  # pyright: ignore[reportArgumentType]
             return type(self.fresh("M"), (BaseModel,), namespace)
         if spec.kind == "typeddict":
             typed_fields = {}
@@ -481,9 +487,9 @@ class _Grammar:
                 typed_fields[field.name] = (
                     annotation if field.required else NotRequired[annotation]
                 )
-            typed = TypedDict(self.fresh("TD"), typed_fields)  # type: ignore[misc]
+            typed = TypedDict(self.fresh("TD"), typed_fields)  # pyright: ignore[reportArgumentType]
             if extra is not None:
-                typed.__pydantic_config__ = ConfigDict(extra=extra)  # type: ignore[attr-defined]
+                typed.__pydantic_config__ = ConfigDict(extra=extra)  # pyright: ignore[reportArgumentType, reportAttributeAccessIssue]
             return typed
         ordered = sorted(spec.fields, key=lambda f: not f.required)
         if spec.kind == "dataclass":
@@ -501,7 +507,7 @@ class _Grammar:
                 ],
             )
             if extra is not None:
-                made.__pydantic_config__ = ConfigDict(extra=extra)  # type: ignore[attr-defined]
+                made.__pydantic_config__ = ConfigDict(extra=extra)  # pyright: ignore[reportArgumentType]
             return made
         made = dataclasses.make_dataclass(
             self.fresh("PD"),
@@ -516,7 +522,7 @@ class _Grammar:
                 for f in ordered
             ],
         )
-        return pydantic_dataclass(made, config=ConfigDict(extra=extra))  # type: ignore[arg-type]
+        return pydantic_dataclass(made, config=ConfigDict(extra=extra))  # pyright: ignore[reportArgumentType]
 
     # Values.
 
@@ -542,7 +548,7 @@ class _Grammar:
             return given
         if kind in ("list", "tuple_var", "deque", "root_list"):
             items = [
-                self.value(spec.inner, slots, path + (str(index),), parent, in_json)  # type: ignore[arg-type]
+                self.value(spec.inner, slots, path + (str(index),), parent, in_json)  # pyright: ignore[reportArgumentType]
                 for index in range(rng.randint(0, 2))
             ]
             if kind == "tuple_var" and rng.random() < 0.5:
@@ -561,7 +567,7 @@ class _Grammar:
             for index in range(rng.randint(0, 2)):
                 member = {
                     f.name: index * 10 + rng.randint(0, 9)
-                    for f in spec.inner.fields  # type: ignore[union-attr]
+                    for f in spec.inner.fields  # pyright: ignore[reportOptionalMemberAccess]
                 }
                 slots.append((member, "closed", path + (str(index),), None, in_json))
                 members.append(member)
@@ -577,20 +583,21 @@ class _Grammar:
             given: dict = {}
             for key in drawn:
                 text = str(key)
+                assert spec.inner is not None
                 given[text] = self.value(
                     spec.inner, slots, path + (text,), parent, in_json
-                )  # type: ignore[arg-type]
+                )
             level = "map" if keys in ("str", "any") else "keyed_map"
             slots.append((given, level, path, spec.inner, in_json))
             return given
         if kind == "optional":
             if rng.random() < 0.3:
                 return None
-            return self.value(spec.inner, slots, path, parent, in_json)  # type: ignore[arg-type]
+            return self.value(spec.inner, slots, path, parent, in_json)  # pyright: ignore[reportArgumentType]
         if kind in ("union", "tagged", "discriminated"):
             return self.value(rng.choice(spec.items), slots, path, parent, in_json)
         if kind == "json":
-            return _JsonText(self.value(spec.inner, slots, path, parent, True))  # type: ignore[arg-type]
+            return _JsonText(self.value(spec.inner, slots, path, parent, True))  # pyright: ignore[reportArgumentType]
         if kind == "recursive":
             given = {"name": "r"}
             if rng.random() < 0.5:
@@ -707,7 +714,9 @@ class _Probe(AbstractTool):
     def __init__(self, schema: type[BaseModel]) -> None:
         self.input_schema = schema
 
-    async def acall(self, tool_input: BaseModel) -> TextResult:
+    async def acall(
+        self, tool_input: BaseModel, context: ToolCallContext
+    ) -> TextResult:
         return TextResult(result="ok")
 
 
@@ -1016,7 +1025,7 @@ class _InstrumentedHolder(BaseModel):
 
     def __getattr__(self, name: str) -> Any:
         _record("ITER:_InstrumentedHolder.__getattr__")
-        return super().__getattr__(name)  # type: ignore[misc]
+        return super().__getattr__(name)  # pyright: ignore[reportAttributeAccessIssue]
 
     def model_dump(self, *args: Any, **kwargs: Any) -> Any:
         _record("ITER:_InstrumentedHolder.model_dump")
@@ -1301,8 +1310,8 @@ def _mixin_member(kind: str, inner: Any) -> Any:
         "it": lambda: ([inner],),
         "gi": lambda: ([inner],),
     }[kind]()
-    made = enum.Enum(_enum_name("E" + kind), {"A": held}, type=base)  # type: ignore[call-overload]
-    return made.A
+    made: type[enum.Enum] = enum.Enum(_enum_name("E" + kind), {"A": held}, type=base)  # pyright: ignore[reportAssignmentType]
+    return made["A"]
 
 
 def _dataclass_member(inner: Any) -> Any:
@@ -1313,7 +1322,7 @@ def _dataclass_member(inner: Any) -> Any:
 
 
 def _plain_member(inner: Any) -> Any:
-    return enum.Enum(_enum_name("EP"), {"A": [inner]}).A  # type: ignore[call-overload]
+    return enum.Enum(_enum_name("EP"), {"A": [inner]}).A  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def _root_holding_itself(inner: Any) -> Any:
@@ -1367,19 +1376,19 @@ def _deep(inner: Any) -> Any:
 
 def _text_with_attribute(inner: Any) -> Any:
     text = _Text("t")
-    text.s = inner  # type: ignore[attr-defined]
+    text.s = inner  # pyright: ignore[reportAttributeAccessIssue]
     return text
 
 
 def _number_with_attribute(inner: Any) -> Any:
     number = _Number(1)
-    number.s = inner  # type: ignore[attr-defined]
+    number.s = inner  # pyright: ignore[reportAttributeAccessIssue]
     return number
 
 
 def _enum_key(inner: Any) -> Any:
-    made = enum.Enum(_enum_name("EK"), {"A": (inner,)}, type=tuple)  # type: ignore[call-overload]
-    return {made.A: 1}
+    made: type[enum.Enum] = enum.Enum(_enum_name("EK"), {"A": (inner,)}, type=tuple)  # pyright: ignore[reportAssignmentType]
+    return {made["A"]: 1}
 
 
 _WRAPS: dict[str, Any] = {
@@ -1668,7 +1677,9 @@ def _property_tool(schema: type[BaseModel], name: str) -> AbstractTool:
         output_schema = TextResult
         description = "Records what it receives."
 
-        async def acall(self, tool_input: BaseModel) -> TextResult:
+        async def acall(
+            self, tool_input: BaseModel, context: ToolCallContext
+        ) -> TextResult:
             _RECEIVED[name] = tool_input
             return TextResult(result="ok")
 
@@ -1687,7 +1698,7 @@ async def _dispatch(
     if path == "validate":
         return validate_tool_input(schema, given, tool_name=name), ""
     if path in ("exec", "exec_sm"):
-        observation = await executors[path].aexecute(name, given)
+        observation = await dispatch_one(executors[path], name, given)
         received = _RECEIVED.get(name)
         if received is None and "ToolInputValidationError" not in observation:
             return None, "a refusal that is not a typed input refusal"
@@ -1695,7 +1706,7 @@ async def _dispatch(
             raise ToolInputValidationError("refused", tool_name=name)
         return received, ""
     first = validate_tool_input(schema, given, tool_name=name)
-    wire = json.loads(json.dumps(_tool_input_wire(first, name), allow_nan=False))
+    wire = json.loads(json.dumps(tool_input_wire(first, name), allow_nan=False))
     return validate_tool_input(schema, wire, tool_name=name), ""
 
 
@@ -1732,7 +1743,9 @@ async def _run_property(seed: int, path: str) -> _PropertyRun:
         schemas[name] = model
     executors = {
         "exec": ToolExecutor(registry),
-        "exec_sm": ToolExecutor(registry, security_manager=BasicSecurityManager()),
+        "exec_sm": ToolExecutor(
+            registry, security_manager=SecurityManager(LocalWorkspace())
+        ),
     }
     run = _PropertyRun([], collections.Counter(), 0, 0, set())
     names = sorted(schemas)
@@ -1973,28 +1986,30 @@ def live_ollama() -> None:
 
 
 def test_a_live_ollama_reply_under_the_action_schema_is_accepted(live_ollama):
+    from fairlib.core.chat_model import ChatModel
     from fairlib.core.message import Message
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
-    adapter = OllamaAdapter(model_name=_OLLAMA_TAG, host=_OLLAMA_HOST, timeout=300)
+    model = ChatModel(
+        OllamaAdapter(model_name=_OLLAMA_TAG, host=_OLLAMA_HOST), timeout=300
+    )
     schema = action_json_schema({"calculator": _Calculation}, max_actions=None)
     reply = asyncio.run(
-        adapter.ainvoke(
+        model.ainvoke(
             [
-                Message(
-                    role="system",
-                    content="You choose one action. The calculator evaluates "
+                Message.system(
+                    "You choose one action. The calculator evaluates "
                     "an arithmetic expression; use it for any arithmetic before "
-                    "you answer.",
+                    "you answer."
                 ),
-                Message(role="user", content="What is 17 * 3?"),
+                Message.user("What is 17 * 3?"),
             ],
             response_schema=schema,
             temperature=0,
             max_tokens=200,
         )
     )
-    action = json.loads(reply.content)
+    action = json.loads(reply.text)
     assert jsonschema.Draft202012Validator(schema).is_valid(action)
     chosen = action["action"]
     assert chosen["tool_name"] == "calculator"
@@ -2099,21 +2114,21 @@ def _planner_and_executor_accept(planner: Any, schema: Any, text: str) -> bool:
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_each_planners_strict_path_agrees_with_the_action_schema(seed):
-    from fairlib.core.interfaces.planner import ReplyFormat
-    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
     problems: list[str] = []
     checked = 0
     for grammar, spec, schema in _cases(seed):
         registry = ToolRegistry()
         registry.register_tool(_Probe(schema))
+        llm = ChatModel(ScriptedAdapter([]))
         planners = {
             "key_value": ReActPlanner(
-                llm=None, tool_registry=registry, reply_format=ReplyFormat.KEY_VALUE
+                llm=llm, tool_registry=registry, reply_format=ReplyFormat.KEY_VALUE
             ),
-            "json_action": ReActPlanner(llm=None, tool_registry=registry),
+            "json_action": ReActPlanner(llm=llm, tool_registry=registry),
             "json_action_batch": ReActPlanner(
-                llm=None, tool_registry=registry, max_actions_per_turn=4
+                llm=llm, tool_registry=registry, max_actions_per_turn=4
             ),
         }
         validators = {

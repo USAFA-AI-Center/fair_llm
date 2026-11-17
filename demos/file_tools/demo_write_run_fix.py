@@ -1,20 +1,23 @@
-# <NEEDS_WORK>
+# demos/file_tools/demo_write_run_fix.py
 """
 Run, fix: an agent repairs buggy code until the application's check passes.
 
 Overview:
-    The application writes task.md, the spec of one function, a solution.py
-    that implements it with bugs, and check.py, its own check of that
-    function, into a temporary case folder. The agent runs check.py, reads
-    what fails, and edits or rewrites solution.py until check.py exits 0; that
-    exit code, not the model's claim, decides whether it works.
+    The application writes three files into a case folder: task.md, the
+    spec of one function; solution.py, which implements it with bugs; and
+    check.py, the application's own check. The agent reads check.py,
+    rewrites solution.py and runs check.py until it exits 0. That exit code
+    decides whether the fix works, not the model's claim. The agent runs
+    code only through RunPythonTool, which runs a script of the folder in an
+    isolated child and gives no shell. demo_sandboxed_edit_run gives the
+    agent a confined shell instead.
 
 Teaches:
     - EditFileTool, ReplaceFileTool, ReadFileTool: change, rewrite and read
         the files of one folder
     - RunPythonTool: runs a script of the folder in an isolated child; a
         BoundedRunEvent reports the isolation level the child reached
-    - BasicSecurityManager.from_settings: the security manager that confines
+    - SecurityManager.from_settings: the security manager that confines
         each run
     - ToolCallPostEvent.output: a call's typed output, here a PythonRunResult
         or a ReplaceResult
@@ -40,11 +43,12 @@ import tempfile
 from pathlib import Path
 
 from fairlib import (
-    BasicSecurityManager,
     BoundedRunEvent,
+    ChatModel,
     EditFileTool,
     FairlibError,
     HuggingFaceAdapter,
+    LocalWorkspace,
     PythonRunResult,
     ReActPlanner,
     ReadFileTool,
@@ -52,15 +56,15 @@ from fairlib import (
     ReplaceResult,
     RoleDefinition,
     RunPythonTool,
+    SecurityManager,
     SimpleAgent,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     settings,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # Each run of a script is stopped after this many seconds.
 RUN_WALL_SECONDS = 30
@@ -241,7 +245,7 @@ class CaseLog:
         )
 
 
-def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
+def build_agent(llm: ChatModel, case: Path) -> SimpleAgent:
     """An agent whose tools edit, rewrite, read and run case-folder files."""
     registry = ToolRegistry()
     registry.register_tool(EditFileTool(case))
@@ -249,7 +253,7 @@ def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
     registry.register_tool(ReadFileTool(case))
     registry.register_tool(RunPythonTool(case, wall_seconds=RUN_WALL_SECONDS))
 
-    security = BasicSecurityManager.from_settings(settings)
+    security = SecurityManager.from_settings(settings, LocalWorkspace())
     print(
         "Isolation levels this host reaches: "
         + ", ".join(sorted(level.value for level in security.available_levels()))
@@ -271,14 +275,15 @@ def build_agent(llm: HuggingFaceAdapter, case: Path) -> SimpleAgent:
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=WorkingMemory(),
         max_steps=MAX_STEPS,
     )
 
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME} via the HuggingFaceAdapter...")
-    llm = HuggingFaceAdapter(MODEL_NAME, temperature=0.2, options={"max_tokens": 1024})
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 1024}
+    )
 
     with tempfile.TemporaryDirectory() as tmp:
         case = Path(tmp).resolve()
@@ -286,7 +291,6 @@ async def main() -> None:
         (case / "solution.py").write_text(BUGGY_SOLUTION_PY)
         (case / "check.py").write_text(CHECK_PY)
         print(f"Case folder: {case}")
-        print(f"\ntask.md:\n{indented(TASK_MD)}")
         print(
             "\nsolution.py, the application's starting code:\n"
             f"{indented(BUGGY_SOLUTION_PY)}"

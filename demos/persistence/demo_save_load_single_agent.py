@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# demos/persistence/demo_save_load_single_agent.py
 """
 Save an agent to a file, edit the file, and load it back as a changed agent.
 
@@ -32,13 +32,14 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/persistence/demo_save_load_single_agent.py
 """
 
 import asyncio
+import os
 from pathlib import Path
 
 import yaml
@@ -47,6 +48,7 @@ from pydantic import BaseModel, Field
 from fairlib import (
     AbstractTool,
     AgentFactory,
+    ChatModel,
     ConfigurationError,
     HuggingFaceAdapter,
     ReActPlanner,
@@ -54,14 +56,16 @@ from fairlib import (
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
     load_agent,
     save_agent_config,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 QUESTION = "What is 25 times 4?"
 WORDS_ROLE = (
@@ -86,7 +90,9 @@ class MultiplyTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: MultiplyInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: MultiplyInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=f"{tool_input.a * tool_input.b:g}")
 
 
@@ -95,7 +101,7 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     print(f"  [{event.tool_name}] {event.tool_input} -> {event.observation}")
 
 
-def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
+def build_agent(llm: ChatModel) -> SimpleAgent:
     """A calculator agent with a one-sentence role."""
     registry = ToolRegistry()
     registry.register_tool(MultiplyTool())
@@ -107,7 +113,6 @@ def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=5,
     )
 
@@ -115,8 +120,8 @@ def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
 async def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
     path = OUTPUTS / "calculator_agent.yaml"
-    llm = HuggingFaceAdapter(
-        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     agent = build_agent(llm)
@@ -125,7 +130,7 @@ async def main() -> None:
     print(f"Answer: {await agent.arun(QUESTION)}")
 
     # The suffix picks the format: a .json path writes JSON.
-    save_agent_config(agent, str(path))
+    await save_agent_config(agent, str(path))
     print(f"\nSaved to {path}")
     with path.open(encoding="utf-8") as file:
         document = yaml.safe_load(file)
@@ -146,15 +151,16 @@ async def main() -> None:
     print("\nEdited in the file:")
     print(f"  role_definition: {WORDS_ROLE}")
 
+    # when loading from a custom tool, you must load through the factory.
     try:
-        load_agent(str(path), llm)
+        await load_agent(str(path), llm)
     except ConfigurationError as exc:
         print(f"\nload_agent refused the file: {exc}")
 
     # The file records each tool by its class name. The factory builds each
     # one from tool_classes, a map that replaces the shipped default.
     factory = AgentFactory(llm, tool_classes={"MultiplyTool": MultiplyTool})
-    loaded = factory.load(str(path))
+    loaded = await factory.load(str(path))
     loaded.events.subscribe(ToolCallPostEvent, on_tool_call)
     print(f"\nLoaded {path.name} as a new agent through AgentFactory.")
     exported = factory.export(loaded)

@@ -1,16 +1,17 @@
-# <NOT_REVIEWED>
+# tests/modules/action/test_external_read_dispatch_and_egress.py
 """EXTERNAL_READ grouping and network egress enforcement."""
 
 import asyncio
 import logging
 import time
-from typing import List, Optional
+from typing import List, Sequence, Tuple
 from urllib.parse import urlparse
 
 import pytest
 from pydantic import BaseModel
 
 from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
@@ -24,19 +25,21 @@ from fairlib.core.events import (
     NetworkEgressDeniedEvent,
     ToolBatchScheduledEvent,
 )
-from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import (
-    VERIFIED_NO_AGENT_SIDE_EGRESS,
-    AbstractTool,
-    SideEffect,
-    TextResult,
-    ToolOutput,
-)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.message import Action
 from fairlib.core.security_context import current_security_manager
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_declarations import VERIFIED_NO_AGENT_SIDE_EGRESS
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import SideEffect, TextResult, ToolCallContext, ToolOutput
+from fairlib.modules.action.tools.grading_tool import (
+    GradeCodeFromRubricTool,
+    GradeEssayFromRubricTool,
+)
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.dispatching import dispatch_batch, dispatch_one
+from tests.fake_adapter import FakeAdapter
 
 
 class _HostInput(BaseModel):
@@ -51,7 +54,9 @@ class _ExternalReadTool(AbstractTool):
     reaches_network = True
     network_egress = (("plc.local", 502),)
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.host)
 
 
@@ -77,7 +82,7 @@ def test_external_read_calls_group_in_parallel() -> None:
         Action(tool_name="read_a", tool_input={"host": "ok"}),
         Action(tool_name="read_b", tool_input={"host": "ok"}),
     ]
-    results = asyncio.run(ex.aexecute_batch(calls))
+    results = asyncio.run(dispatch_batch(ex, calls))
     assert len(results) == 2
     assert all(r.succeeded for r in results)
     assert all(r.side_effect is SideEffect.EXTERNAL_READ for r in results)
@@ -92,7 +97,9 @@ def test_external_read_calls_group_in_parallel() -> None:
 class _SlowReadA(_ExternalReadTool):
     name = "slow_a"
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.2)
         return TextResult(result="a")
 
@@ -100,7 +107,9 @@ class _SlowReadA(_ExternalReadTool):
 class _SlowReadB(_ExternalReadTool):
     name = "slow_b"
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         await asyncio.sleep(0.2)
         return TextResult(result="b")
 
@@ -109,7 +118,7 @@ def test_external_read_parallel_calls_overlap_in_time() -> None:
     registry = ToolRegistry()
     registry.register_tool(_SlowReadA())
     registry.register_tool(_SlowReadB())
-    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(
         registry, security_manager=mgr, parallel_read_only=True, max_parallel_tools=4
     )
@@ -118,7 +127,7 @@ def test_external_read_parallel_calls_overlap_in_time() -> None:
         Action(tool_name="slow_b", tool_input={"host": "ok"}),
     ]
     started = time.monotonic()
-    results = asyncio.run(ex.aexecute_batch(calls))
+    results = asyncio.run(dispatch_batch(ex, calls))
     elapsed = time.monotonic() - started
     assert len(results) == 2
     assert all(r.succeeded for r in results)
@@ -128,10 +137,10 @@ def test_external_read_parallel_calls_overlap_in_time() -> None:
 def test_egress_denied_when_not_allowlisted() -> None:
     registry = ToolRegistry()
     registry.register_tool(_ExternalReadA())
-    mgr = BasicSecurityManager(allowed_egress=[("other.host", 80)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("other.host", 80)])
     ex = ToolExecutor(registry, security_manager=mgr)
     with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("read_a", {"host": "x"}))
+        asyncio.run(dispatch_one(ex, "read_a", {"host": "x"}))
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
     assert ei.value.retryable is False
 
@@ -139,16 +148,13 @@ def test_egress_denied_when_not_allowlisted() -> None:
 def test_egress_allowed_when_on_allowlist() -> None:
     registry = ToolRegistry()
     registry.register_tool(_ExternalReadA())
-    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(registry, security_manager=mgr)
-    assert asyncio.run(ex.aexecute("read_a", {"host": "ok"})) == "ok"
+    assert asyncio.run(dispatch_one(ex, "read_a", {"host": "ok"})) == "ok"
 
 
-class _NoEgressManager(AbstractSecurityManager):
-    def validate_input(self, input_data, schema: Optional[dict] = None) -> bool:
-        return True
-
-    def validate_network_egress(self, host: str, port: int) -> None:
+class _NoEgressManager(SecurityManager):
+    def check_egress(self, host: str, port: int) -> None:
         raise AssertionError("should not be called without declared egress")
 
 
@@ -163,12 +169,14 @@ def test_egress_skipped_when_manager_does_not_require_declarations() -> None:
         side_effect = SideEffect.EXTERNAL
         reaches_network = True
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry.register_tool(_PlainExternal())
-    ex = ToolExecutor(registry, security_manager=_NoEgressManager())
-    assert asyncio.run(ex.aexecute("plain", {"host": "x"})) == "ok"
+    ex = ToolExecutor(registry, security_manager=_NoEgressManager(LocalWorkspace()))
+    assert asyncio.run(dispatch_one(ex, "plain", {"host": "x"})) == "ok"
 
 
 def test_undeclared_external_denied_when_allowlist_configured() -> None:
@@ -182,14 +190,16 @@ def test_undeclared_external_denied_when_allowlist_configured() -> None:
         side_effect = SideEffect.EXTERNAL
         reaches_network = True
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry.register_tool(_PlainExternal())
-    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(registry, security_manager=mgr)
     with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("plain", {"host": "x"}))
+        asyncio.run(dispatch_one(ex, "plain", {"host": "x"}))
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
@@ -201,7 +211,9 @@ class _MutatingNetworkTool(AbstractTool):
     reaches_network = True
     network_egress = (("plc.local", 502),)
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="written")
 
 
@@ -212,28 +224,28 @@ class _MutatingWrite(_MutatingNetworkTool):
 def test_mutating_declared_egress_denied_when_not_allowlisted() -> None:
     registry = ToolRegistry()
     registry.register_tool(_MutatingWrite())
-    mgr = BasicSecurityManager(allowed_egress=[("other.host", 80)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("other.host", 80)])
     ex = ToolExecutor(registry, security_manager=mgr)
     with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("mut_write", {"host": "x"}))
+        asyncio.run(dispatch_one(ex, "mut_write", {"host": "x"}))
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
 def test_mutating_declared_egress_allowed_when_on_allowlist() -> None:
     registry = ToolRegistry()
     registry.register_tool(_MutatingWrite())
-    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(registry, security_manager=mgr)
-    assert asyncio.run(ex.aexecute("mut_write", {"host": "x"})) == "written"
+    assert asyncio.run(dispatch_one(ex, "mut_write", {"host": "x"})) == "written"
 
 
 def test_egress_denied_via_batch_path() -> None:
     registry = ToolRegistry()
     registry.register_tool(_ExternalReadA())
-    mgr = BasicSecurityManager(allowed_egress=[("other.host", 80)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("other.host", 80)])
     ex = ToolExecutor(registry, security_manager=mgr)
     calls = [Action(tool_name="read_a", tool_input={"host": "x"})]
-    results = asyncio.run(ex.aexecute_batch(calls))
+    results = asyncio.run(dispatch_batch(ex, calls))
     assert len(results) == 1
     assert not results[0].succeeded
     assert results[0].error is not None
@@ -248,7 +260,9 @@ class _MutatingNoDecl(AbstractTool):
     side_effect = SideEffect.MUTATING
     reaches_network = False
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="ok")
 
 
@@ -260,25 +274,27 @@ class _NetworkMutatingNoDecl(AbstractTool):
     side_effect = SideEffect.MUTATING
     reaches_network = True
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="ok")
 
 
 def test_local_mutating_allowed_when_allowlist_configured() -> None:
     registry = ToolRegistry()
     registry.register_tool(_MutatingNoDecl())
-    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(registry, security_manager=mgr)
-    assert asyncio.run(ex.aexecute("mut_no_decl", {"host": "x"})) == "ok"
+    assert asyncio.run(dispatch_one(ex, "mut_no_decl", {"host": "x"})) == "ok"
 
 
 def test_undeclared_network_mutating_denied_when_allowlist_configured() -> None:
     registry = ToolRegistry()
     registry.register_tool(_NetworkMutatingNoDecl())
-    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(registry, security_manager=mgr)
     with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("net_mut_no_decl", {"host": "x"}))
+        asyncio.run(dispatch_one(ex, "net_mut_no_decl", {"host": "x"}))
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
@@ -288,9 +304,11 @@ class _MalformedEgressTool(AbstractTool):
     input_schema = _HostInput
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
-    network_egress = ("plc.local", 502)  # type: ignore[assignment]
+    network_egress = ("plc.local", 502)
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result="ok")
 
 
@@ -300,7 +318,7 @@ def test_malformed_network_egress_raises_at_registration() -> None:
         registry.register_tool(_MalformedEgressTool())
 
 
-def test_malformed_declared_egress_host_is_egress_denied_with_event() -> None:
+def test_malformed_declared_egress_host_is_egress_denied_with_event(caplog) -> None:
     """ConfigurationError from allows_host must not surface as kind UNKNOWN."""
     from fairlib.core.event_bus import AgentEventBus
     from fairlib.core.events import NetworkEgressDeniedEvent
@@ -313,7 +331,9 @@ def test_malformed_declared_egress_host_is_egress_denied_with_event() -> None:
         side_effect = SideEffect.EXTERNAL
         network_egress = (("plc.local", 502),)
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry = ToolRegistry()
@@ -323,7 +343,8 @@ def test_malformed_declared_egress_host_is_egress_denied_with_event() -> None:
     bus = AgentEventBus()
     seen: list = []
     bus.subscribe(NetworkEgressDeniedEvent, lambda e: seen.append(e))
-    mgr = BasicSecurityManager(
+    mgr = SecurityManager(
+        LocalWorkspace(),
         allowed_egress=[("plc.local", 502)],
         capability_bag=CapabilityBag.from_grants(
             tools=["ok_then_malformed_host"],
@@ -331,8 +352,10 @@ def test_malformed_declared_egress_host_is_egress_denied_with_event() -> None:
         ),
     )
     ex = ToolExecutor(registry, security_manager=mgr, events=bus)
-    with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("ok_then_malformed_host", {"host": "x"}))
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
+        with pytest.raises(ToolInvocationError) as ei:
+            asyncio.run(dispatch_one(ex, "ok_then_malformed_host", {"host": "x"}))
+    assert [r.levelno for r in caplog.records] == [logging.INFO]
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
     assert seen, "expected NetworkEgressDeniedEvent"
     assert seen[0].tool_name == "ok_then_malformed_host"
@@ -347,17 +370,19 @@ def test_malformed_network_egress_raises_typed_error_on_dispatch() -> None:
         side_effect = SideEffect.EXTERNAL
         network_egress = (("plc.local", 502),)
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry = ToolRegistry()
     tool = _OkEgressTool()
     registry.register_tool(tool)
     object.__setattr__(tool, "network_egress", ("plc.local", 502))
-    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(registry, security_manager=mgr)
     with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("ok_egress", {"host": "x"}))
+        asyncio.run(dispatch_one(ex, "ok_egress", {"host": "x"}))
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
@@ -370,17 +395,19 @@ def test_malformed_network_egress_batch_path() -> None:
         side_effect = SideEffect.EXTERNAL
         network_egress = (("plc.local", 502),)
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry = ToolRegistry()
     tool = _OkEgressTool()
     registry.register_tool(tool)
     object.__setattr__(tool, "network_egress", ("plc.local", 502))
-    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(registry, security_manager=mgr)
     calls = [Action(tool_name="ok_egress_batch", tool_input={"host": "x"})]
-    results = asyncio.run(ex.aexecute_batch(calls))
+    results = asyncio.run(dispatch_batch(ex, calls))
     assert len(results) == 1
     assert not results[0].succeeded
     assert results[0].error is not None
@@ -396,7 +423,9 @@ class _HttpsReadTool(AbstractTool):
     reaches_network = True
     network_egress = (("api.example.com", 443),)
 
-    async def acall(self, tool_input: _HostInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _HostInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.host)
 
 
@@ -408,14 +437,16 @@ def test_declared_https_egress_passes_a_matching_allowlist_only() -> None:
     assert tool.side_effect is SideEffect.EXTERNAL_READ
     allowed = ToolExecutor(
         registry,
-        security_manager=BasicSecurityManager(
-            allowed_egress=[("api.example.com", 443)]
+        security_manager=SecurityManager(
+            LocalWorkspace(), allowed_egress=[("api.example.com", 443)]
         ),
     )
     allowed._check_network_egress(tool, allowed.security_manager)  # does not raise
     other_port = ToolExecutor(
         registry,
-        security_manager=BasicSecurityManager(allowed_egress=[("api.example.com", 80)]),
+        security_manager=SecurityManager(
+            LocalWorkspace(), allowed_egress=[("api.example.com", 80)]
+        ),
     )
     with pytest.raises(NetworkEgressDeniedError):
         other_port._check_network_egress(tool, other_port.security_manager)
@@ -433,7 +464,9 @@ def test_empty_network_egress_rejected_at_registration() -> None:
         reaches_network = True
         network_egress = ()
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     with pytest.raises(ConfigurationError, match="must not be empty"):
@@ -452,13 +485,40 @@ def test_verified_no_agent_side_egress_allowed_under_allowlist() -> None:
         reaches_network = False
         network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     registry.register_tool(_NoTcpExternal())
-    mgr = BasicSecurityManager(allowed_egress=[("plc.local", 502)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("plc.local", 502)])
     ex = ToolExecutor(registry, security_manager=mgr)
-    assert asyncio.run(ex.aexecute("stdio_like", {"host": "x"})) == "ok"
+    assert asyncio.run(dispatch_one(ex, "stdio_like", {"host": "x"})) == "ok"
+
+
+def test_the_verified_no_egress_log_names_no_transport(caplog) -> None:
+    """The sentinel's log holds for any tool declaring it, whatever it runs over."""
+    registry = ToolRegistry()
+
+    class _NoTcpTool(AbstractTool):
+        name = "no_tcp"
+        description = "verified no agent-side TCP"
+        input_schema = _HostInput
+        output_schema = TextResult
+        side_effect = SideEffect.READ_ONLY
+        network_egress = VERIFIED_NO_AGENT_SIDE_EGRESS
+
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
+            return TextResult(result="ok")
+
+    registry.register_tool(_NoTcpTool())
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("plc.local", 502)])
+    ex = ToolExecutor(registry, security_manager=mgr)
+    with caplog.at_level(logging.INFO, logger="fairlib.core.tool_executor"):
+        asyncio.run(dispatch_one(ex, "no_tcp", {"host": "x"}))
+    assert "tool 'no_tcp' verified no agent-side TCP." in caplog.text
 
 
 def test_string_side_effect_rejected_at_registration() -> None:
@@ -469,149 +529,94 @@ def test_string_side_effect_rejected_at_registration() -> None:
         description = "invalid side_effect type"
         input_schema = _HostInput
         output_schema = TextResult
-        side_effect = "external"  # type: ignore[assignment]
+        side_effect = "external"  # pyright: ignore[reportAssignmentType]
 
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: _HostInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result="ok")
 
     with pytest.raises(ConfigurationError, match="side_effect must be a SideEffect"):
         registry.register_tool(_BadSideEffectTool())
 
 
-def test_validate_network_egress_rejects_bool_port() -> None:
+def test_check_egress_rejects_bool_port() -> None:
     with pytest.raises(ConfigurationError, match="port"):
-        from fairlib.core.interfaces.tools import validate_network_egress_declaration
+        from fairlib.core.tool_declarations import validate_network_egress_declaration
 
         validate_network_egress_declaration([("host.example", True)], tool_name="probe")
 
 
-def test_validate_network_egress_rejects_out_of_range_port() -> None:
+def test_check_egress_rejects_out_of_range_port() -> None:
     with pytest.raises(ConfigurationError, match="0..65535"):
-        from fairlib.core.interfaces.tools import validate_network_egress_declaration
+        from fairlib.core.tool_declarations import validate_network_egress_declaration
 
         validate_network_egress_declaration(
             [("host.example", 70000)], tool_name="probe"
         )
 
 
-class _DuckRestrictiveManager:
-    """Implements egress policy without inheriting AbstractSecurityManager."""
-
-    def validate_input(self, input_data, schema=None) -> bool:
-        return True
-
-    def requires_declared_egress(self) -> bool:
-        return True
-
-    def validate_network_egress(self, host: str, port: int) -> None:
-        raise AssertionError("should not be called without declared egress")
+_GRADING_TOOLS = pytest.mark.parametrize(
+    "grading_tool", [GradeEssayFromRubricTool, GradeCodeFromRubricTool]
+)
 
 
-def test_duck_typed_restrictive_manager_warns_and_allows_undeclared(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def _checked_under_allowlist(tool: AbstractTool) -> None:
+    """Run the egress check of an executor whose manager allows one remote host."""
     registry = ToolRegistry()
-
-    class _PlainExternal(AbstractTool):
-        name = "plain"
-        description = "external without egress declaration"
-        input_schema = _HostInput
-        output_schema = TextResult
-        side_effect = SideEffect.EXTERNAL
-        reaches_network = True
-
-        async def acall(self, tool_input: _HostInput) -> ToolOutput:
-            return TextResult(result="ok")
-
-    registry.register_tool(_PlainExternal())
-    mgr = _DuckRestrictiveManager()
-    ex = ToolExecutor(registry, security_manager=mgr)
-    with caplog.at_level(logging.WARNING):
-        assert asyncio.run(ex.aexecute("plain", {"host": "x"})) == "ok"
-    assert any(
-        "does not inherit AbstractSecurityManager" in record.message
-        for record in caplog.records
-    )
+    registry.register_tool(tool)
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("api.openai.com", 443)])
+    ToolExecutor(registry, security_manager=mgr)._check_network_egress(tool, mgr)
 
 
-class _DuckDenyingManager:
-    """Duck manager that denies declared egress targets off its allowlist."""
-
-    def validate_input(self, input_data, schema=None) -> bool:
-        return True
-
-    def requires_declared_egress(self) -> bool:
-        return True
-
-    def validate_network_egress(self, host: str, port: int) -> None:
-        if (host.lower(), port) != ("allowed.host", 443):
-            raise EgressPolicyDeniedError(
-                f"Network egress to {host}:{port} is not allowed.",
-                host=host,
-                port=port,
-            )
-
-
-def test_duck_manager_still_denies_declared_off_allowlist_egress() -> None:
-    registry = ToolRegistry()
-    registry.register_tool(_ExternalReadA())
-    mgr = _DuckDenyingManager()
-    ex = ToolExecutor(registry, security_manager=mgr)
-    with pytest.raises(NetworkEgressDeniedError) as ei:
-        asyncio.run(ex.aexecute("read_a", {"host": "x"}))
-    assert ei.value.tool_name == "read_a"
-
-
-class _DuckNoValidateManager:
-    """Duck manager with policy hooks but no validate_network_egress."""
-
-    def validate_input(self, input_data, schema=None) -> bool:
-        return True
-
-    def requires_declared_egress(self) -> bool:
-        return True
-
-
-def test_duck_manager_missing_validate_network_egress_denies_declared() -> None:
-    registry = ToolRegistry()
-    registry.register_tool(_ExternalReadA())
-    ex = ToolExecutor(registry, security_manager=_DuckNoValidateManager())
-    with pytest.raises(ToolInvocationError) as ei:
-        asyncio.run(ex.aexecute("read_a", {"host": "x"}))
-    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
-
-
+@_GRADING_TOOLS
 def test_grading_tool_unrecognized_remote_adapter_denied_under_allowlist(
-    tmp_path,
+    grading_tool, tmp_path
 ) -> None:
-    from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
+    class _UnknownRemote(FakeAdapter):
+        """A model whose one host is on no allowlist the manager holds."""
 
-    class _UnknownRemoteLLM:
-        """A model of a type the egress check cannot name."""
+        def network_egress(self) -> Sequence[Tuple[str, int]]:
+            return (("api.unknown.example", 443),)
 
-    registry = ToolRegistry()
-    tool = GradeEssayFromRubricTool(_UnknownRemoteLLM(), tmp_path)
-    registry.register_tool(tool)
-    mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
-    ex = ToolExecutor(registry, security_manager=mgr)
+    tool = grading_tool(ChatModel(_UnknownRemote()), tmp_path)
+    assert tool.reaches_network is True
+    assert tool.network_egress == (("api.unknown.example", 443),)
     with pytest.raises(ToolInvocationError) as ei:
-        ex._check_network_egress(tool, mgr)
+        _checked_under_allowlist(tool)
     assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
-def test_grading_tool_huggingface_adapter_allowed_under_allowlist(tmp_path) -> None:
-    from fairlib.core.interfaces.tools import VERIFIED_NO_AGENT_SIDE_EGRESS
-    from fairlib.modules.action.tools.grading_tool import GradeEssayFromRubricTool
-    from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
+@_GRADING_TOOLS
+def test_grading_tool_listed_remote_adapter_allowed_under_allowlist(
+    grading_tool, tmp_path
+) -> None:
+    class _Listed(FakeAdapter):
+        def network_egress(self) -> Sequence[Tuple[str, int]]:
+            return (("api.openai.com", 443),)
 
-    llm = object.__new__(HuggingFaceAdapter)
-    registry = ToolRegistry()
-    tool = GradeEssayFromRubricTool(llm, tmp_path)
-    assert tool.network_egress == VERIFIED_NO_AGENT_SIDE_EGRESS
-    registry.register_tool(tool)
-    mgr = BasicSecurityManager(allowed_egress=[("api.openai.com", 443)])
-    ex = ToolExecutor(registry, security_manager=mgr)
-    ex._check_network_egress(tool, mgr)
+    _checked_under_allowlist(grading_tool(ChatModel(_Listed()), tmp_path))
+
+
+@_GRADING_TOOLS
+def test_grading_tool_local_adapter_allowed_under_allowlist(
+    grading_tool, tmp_path
+) -> None:
+    tool = grading_tool(ChatModel(FakeAdapter("x")), tmp_path)
+    assert tool.reaches_network is False
+    assert tool.network_egress is VERIFIED_NO_AGENT_SIDE_EGRESS
+    _checked_under_allowlist(tool)
+
+
+def test_grading_tool_over_a_served_model_declares_the_server(tmp_path) -> None:
+    from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+
+    tool = GradeEssayFromRubricTool(ChatModel(OllamaAdapter()), tmp_path)
+    assert tool.reaches_network is True
+    assert tool.network_egress == (("localhost", 11434),)
+    with pytest.raises(ToolInvocationError) as ei:
+        _checked_under_allowlist(tool)
+    assert ei.value.kind is ToolInvocationError.Kind.EGRESS_DENIED
 
 
 class _UrlInput(BaseModel):
@@ -629,12 +634,14 @@ class _RuntimeHostCheckingTool(AbstractTool):
     reaches_network = True
     network_egress = (("allowed.host", 443),)
 
-    async def acall(self, tool_input: _UrlInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: _UrlInput, context: ToolCallContext
+    ) -> ToolOutput:
         host = urlparse(tool_input.url).hostname or ""
         manager = current_security_manager()
         assert manager is not None
         try:
-            manager.validate_network_egress(host, 443)
+            manager.check_egress(host, 443)
         except CapabilityDeniedError as exc:
             raise NetworkEgressDeniedError(
                 str(exc), host=host, port=443, tool_name=self.name
@@ -647,7 +654,7 @@ class _RuntimeHostCheckingTool(AbstractTool):
 
 
 def _runtime_host_executor(
-    mgr: BasicSecurityManager,
+    mgr: SecurityManager,
 ) -> tuple[ToolExecutor, list[NetworkEgressDeniedEvent], list[CapabilityDeniedEvent]]:
     registry = ToolRegistry()
     registry.register_tool(_RuntimeHostCheckingTool())
@@ -664,17 +671,19 @@ def _runtime_host_executor(
 
 
 def test_runtime_host_denial_from_acall_propagates_with_an_egress_event() -> None:
-    mgr = BasicSecurityManager(allowed_egress=[("allowed.host", 443)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("allowed.host", 443)])
     ex, egress, capability = _runtime_host_executor(mgr)
     assert (
         asyncio.run(
-            ex.aexecute("runtime_host_reader", {"url": "https://allowed.host/"})
+            dispatch_one(ex, "runtime_host_reader", {"url": "https://allowed.host/"})
         )
         == "read allowed.host"
     )
     with pytest.raises(NetworkEgressDeniedError) as ei:
         asyncio.run(
-            ex.aexecute("runtime_host_reader", {"url": "https://blocked.host/data.csv"})
+            dispatch_one(
+                ex, "runtime_host_reader", {"url": "https://blocked.host/data.csv"}
+            )
         )
     assert ei.value.tool_name == "runtime_host_reader"
     assert ei.value.host == "blocked.host"
@@ -687,11 +696,13 @@ def test_runtime_host_bag_denial_from_acall_is_a_capability_denied_event() -> No
         hosts=["allowed.host:443"], tools=["runtime_host_reader"]
     )
     ex, egress, capability = _runtime_host_executor(
-        BasicSecurityManager(capability_bag=bag)
+        SecurityManager(LocalWorkspace(), capability_bag=bag)
     )
     with pytest.raises(NetworkEgressDeniedError) as ei:
         asyncio.run(
-            ex.aexecute("runtime_host_reader", {"url": "https://blocked.host/data.csv"})
+            dispatch_one(
+                ex, "runtime_host_reader", {"url": "https://blocked.host/data.csv"}
+            )
         )
     assert ei.value.tool_name == "runtime_host_reader"
     assert type(ei.value.__cause__) is CapabilityDeniedError
@@ -701,11 +712,8 @@ def test_runtime_host_bag_denial_from_acall_is_a_capability_denied_event() -> No
     assert egress == []
 
 
-class _LegacyNetworkEgressManager(AbstractSecurityManager):
-    def validate_input(self, input_data, schema: Optional[dict] = None) -> bool:
-        return True
-
-    def validate_network_egress(self, host: str, port: int) -> None:
+class _LegacyNetworkEgressManager(SecurityManager):
+    def check_egress(self, host: str, port: int) -> None:
         raise NetworkEgressDeniedError(
             f"Network egress to {host}:{port} is not allowed.",
             host=host,
@@ -720,10 +728,12 @@ def test_legacy_network_egress_denied_error_relabels_tool_name() -> None:
     denied_events: list[NetworkEgressDeniedEvent] = []
     events.subscribe(NetworkEgressDeniedEvent, denied_events.append)
     ex = ToolExecutor(
-        registry, security_manager=_LegacyNetworkEgressManager(), events=events
+        registry,
+        security_manager=_LegacyNetworkEgressManager(LocalWorkspace()),
+        events=events,
     )
     with pytest.raises(NetworkEgressDeniedError) as ei:
-        asyncio.run(ex.aexecute("read_a", {"host": "x"}))
+        asyncio.run(dispatch_one(ex, "read_a", {"host": "x"}))
     assert ei.value.tool_name == "read_a"
     assert ei.value.host == "plc.local"
     assert ei.value.port == 502
@@ -734,13 +744,13 @@ def test_legacy_network_egress_denied_error_relabels_tool_name() -> None:
 def test_doc_contract_network_egress_denied_relabels_tool_name() -> None:
     registry = ToolRegistry()
     registry.register_tool(_ExternalReadA())
-    mgr = BasicSecurityManager(allowed_egress=[("other.host", 80)])
+    mgr = SecurityManager(LocalWorkspace(), allowed_egress=[("other.host", 80)])
     events = AgentEventBus()
     denied_events: list[NetworkEgressDeniedEvent] = []
     events.subscribe(NetworkEgressDeniedEvent, denied_events.append)
     ex = ToolExecutor(registry, security_manager=mgr, events=events)
     with pytest.raises(NetworkEgressDeniedError) as ei:
-        asyncio.run(ex.aexecute("read_a", {"host": "x"}))
+        asyncio.run(dispatch_one(ex, "read_a", {"host": "x"}))
     assert ei.value.tool_name == "read_a"
     assert len(denied_events) == 1
     assert denied_events[0].tool_name == "read_a"

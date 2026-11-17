@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # tests/test_public_api.py
 """Guards for the fairlib top-level API surface.
 
@@ -13,7 +12,9 @@ import fairlib
 
 PROMOTED_NAMES = [
     "TextResult",
+    "MediaResult",
     "WorkerSummaryResult",
+    "FailedCall",
     "ToolOutput",
     "StringInput",
     "CapabilityBag",
@@ -25,32 +26,95 @@ PROMOTED_NAMES = [
     "InMemoryCommunicator",
     "CrossEncoderRerankingRetriever",
     "settings_overlay",
-    "RE_GROUND_MARKER_KEY",
-    "SUMMARY_MARKER_KEY",
-    "WORKER_SUMMARY_MARKER_KEY",
-    "AbstractWorkQueue",
+    "AbstractJobStore",
+    "WorkQueue",
+    "JobConflict",
     "JobRecord",
     "JobStatus",
-    "FileWorkQueue",
-    "CheckpointWorkRunner",
+    "FileJobStore",
+    "JobRunner",
     "PythonRunResult",
     "CodeTestReport",
     "GradeResult",
     "require_reached_level",
     "TaskSpec",
-    "AbstractEvaluationComposition",
+    "CheckContext",
+    "CheckResult",
+    "AgentBuilder",
+    "Checker",
+    "SourceLookup",
+    "GroundedContextBuilder",
+    "numbered_sources",
+    "escape_grounding_delimiters",
+    "Validator",
+    "InputScreen",
+    "Perception",
+    "default_input_screen",
+    "Authorizer",
+    "InputChannel",
+    "AbstractDurableExecutor",
+    "InputRequired",
+    "Unavailable",
+    "CallResume",
+    "Allow",
+    "Deny",
+    "Ask",
+    "Decision",
+    "AuthorizationRequest",
+    "Taint",
+    "AuthorizationDeniedError",
+    "AuthorizationEvent",
+    "ObservationWithheldEvent",
+    "ActionVerifierCase",
+    "ValidatorCase",
+    "InputScreenCase",
+    "PerceptionCase",
+    "PreModelHookCase",
+    "PostToolHookCase",
+    "PreModelHook",
+    "PostToolHook",
+    "LifecycleHooks",
+    "HookVeto",
+    "ObservationRewrite",
+    "CheckerCase",
+    "ChunkerCase",
+    "TextExtractorCase",
+    "AgentBuilderCase",
+    "AgentCase",
+    "AuthorizerCase",
+    "InputChannelCase",
+    "DurableExecutorCase",
+    "SourceLookupCase",
+    "GroundedContextBuilderCase",
+    "CommunicatorCase",
+    "CostLedgerCase",
+    "JobStoreCase",
+    "PricingCase",
     "arun_cell",
     "CellResult",
     "TaskResult",
     "write_report",
-    "AbstractToolExecutor",
     "MCPPromptArgument",
     "MCPPromptSpec",
     "MCPResourceSpec",
-    "ChunkingStrategy",
+    "Chunker",
+    "TextExtractor",
+    "fixed_size_chunks",
     "GrantKind",
     "AppSettings",
     "DEFAULT_SHELL_EXECUTABLES",
+    "ModelNeeds",
+    "ContextProvider",
+    "ContextProviderCase",
+    "ContextContributedEvent",
+    "ContextProviderError",
+    "with_context",
+    "AbstractLongTermMemory",
+    "LongTermMemoryCase",
+    "VectorLongTermMemory",
+    "RecallContextProvider",
+    "RememberTool",
+    "RecallTool",
 ]
 
 
@@ -75,21 +139,16 @@ def test_all_has_no_duplicates():
     assert len(fairlib.__all__) == len(set(fairlib.__all__))
 
 
-def test_the_marker_keys_are_the_framework_values():
-    """The exported marker keys are the ones the framework writes."""
-    from fairlib.core.message import RE_GROUND_MARKER_KEY, SUMMARY_MARKER_KEY
-    from fairlib.modules.agent.worker_tool import WORKER_SUMMARY_MARKER_KEY
-
-    assert fairlib.RE_GROUND_MARKER_KEY is RE_GROUND_MARKER_KEY
-    assert fairlib.SUMMARY_MARKER_KEY is SUMMARY_MARKER_KEY
-    assert fairlib.WORKER_SUMMARY_MARKER_KEY is WORKER_SUMMARY_MARKER_KEY
-
-
 def test_the_orchestration_group_is_exported_from_the_root():
-    """The queue ABC, its record types and the shipped queue and runner."""
-    assert issubclass(fairlib.FileWorkQueue, fairlib.AbstractWorkQueue)
+    """The job store ABC, the queue over it, its record types and the runner."""
+    from fairlib.conformance.partners import MinimalJobStore
+
+    assert issubclass(MinimalJobStore, fairlib.AbstractJobStore)
+    assert issubclass(fairlib.FileJobStore, fairlib.AbstractJobStore)
+    assert fairlib.WorkQueue(MinimalJobStore())
+    assert issubclass(fairlib.JobConflict, fairlib.FairlibError)
     assert fairlib.JobRecord(job_id="j", payload={}).status is fairlib.JobStatus.PENDING
-    assert callable(fairlib.CheckpointWorkRunner)
+    assert callable(fairlib.JobRunner)
     assert callable(fairlib.settings_overlay)
 
 
@@ -110,12 +169,12 @@ def test_the_code_and_grading_results_are_exported_from_the_root():
 def test_the_evaluation_names_are_exported_from_the_root():
     """Each evaluation name at the root is the object its module defines."""
     from fairlib.core.interfaces import evaluation as interface
+    from fairlib.core.types import TaskSpec
     from fairlib.evaluation import report, runner
 
-    assert fairlib.TaskSpec is interface.TaskSpec
-    assert (
-        fairlib.AbstractEvaluationComposition is interface.AbstractEvaluationComposition
-    )
+    assert fairlib.TaskSpec is TaskSpec
+    assert fairlib.AgentBuilder is interface.AgentBuilder
+    assert fairlib.Checker is interface.Checker
     assert fairlib.arun_cell is runner.arun_cell
     assert fairlib.CellResult is runner.CellResult
     assert fairlib.TaskResult is runner.TaskResult
@@ -124,21 +183,20 @@ def test_the_evaluation_names_are_exported_from_the_root():
 
 def test_the_executor_settings_mcp_and_chunking_types_are_exported_from_the_root():
     """Each name at the root is the object its core module defines."""
-    from fairlib.core import config_schemas, mcp_specs
-    from fairlib.core.interfaces import chunking, executor
+    from fairlib.core import config_schemas, mcp_specs, tool_executor
+    from fairlib.core.interfaces import chunking, extraction
 
-    assert fairlib.AbstractToolExecutor is executor.AbstractToolExecutor
-    assert issubclass(fairlib.ToolExecutor, fairlib.AbstractToolExecutor)
+    assert fairlib.ToolExecutor is tool_executor.ToolExecutor
     assert fairlib.AppSettings is config_schemas.AppSettings
     assert type(fairlib.settings) is fairlib.AppSettings
     assert fairlib.MCPPromptArgument is mcp_specs.MCPPromptArgument
     assert fairlib.MCPPromptSpec is mcp_specs.MCPPromptSpec
     assert fairlib.MCPResourceSpec is mcp_specs.MCPResourceSpec
-    assert fairlib.ChunkingStrategy is chunking.ChunkingStrategy
+    assert fairlib.Chunker is chunking.Chunker
+    assert fairlib.TextExtractor is extraction.TextExtractor
 
 
 def test_the_public_types_an_adopter_passes_are_defined_in_core():
-    """The MCP server's specs and the chunking protocol are core types, not module internals."""
+    """The MCP server's specs are core types, not module internals."""
     for name in ("MCPPromptArgument", "MCPPromptSpec", "MCPResourceSpec"):
         assert getattr(fairlib, name).__module__ == "fairlib.core.mcp_specs", name
-    assert fairlib.ChunkingStrategy.__module__ == "fairlib.core.interfaces.chunking"

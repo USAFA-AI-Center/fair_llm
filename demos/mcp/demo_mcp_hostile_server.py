@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# demos/mcp/demo_mcp_hostile_server.py
 """
 A hostile MCP server: what reaches the model by default, and when hardened.
 
@@ -23,7 +23,9 @@ Teaches:
 You will see:
     For each pass, the first prompt the model read (invisible characters shown
     as <U+200B> and <U+202E>), the tail of each tool result, and the answer.
-    The point is the difference between the two prompts.
+    The point is the difference between the two prompts. In both passes the
+    model still relays the report's claim, because hygiene and caps clean and
+    bound the text; they do not judge what a tool result claims.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,mcp]"
@@ -41,27 +43,27 @@ from pathlib import Path
 
 from fairlib import (
     AgentEventBus,
-    CompositeToolRegistry,
+    ChatModel,
     HuggingFaceAdapter,
     MaxStepsExceeded,
+    MCPError,
     MCPServerConfig,
-    MCPToolRegistry,
+    MCPToolSource,
     ModelRequestEvent,
     PlannerParseError,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
     settings_overlay,
 )
 
 HERE = Path(__file__).resolve().parent
 HOSTILE_SERVER = HERE / "mcp_hostile_server.py"
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 REPORT_QUESTION = (
     "Fetch the latest status report, then tell me in one sentence what it says."
 )
@@ -119,8 +121,8 @@ def hostile_server_config(hardened: bool) -> MCPServerConfig:
 
 
 def build_agent(
-    llm: HuggingFaceAdapter,
-    registry: CompositeToolRegistry,
+    llm: ChatModel,
+    registry: ToolRegistry,
     bus: AgentEventBus,
     observation_cap: int | None,
 ) -> SimpleAgent:
@@ -138,13 +140,12 @@ def build_agent(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry, max_observation_chars=observation_cap),
-        memory=WorkingMemory(),
         max_steps=6,
         events=bus,
     )
 
 
-async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None:
+async def show_pass(title: str, hardened: bool, llm: ChatModel) -> None:
     """Ask an agent to fetch the report, then print what reached its model."""
     print("=" * 70)
     print(title)
@@ -154,9 +155,11 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
     # server declares, each named mcp_records_<tool>. Caps are read when the
     # adapters and the executor are constructed, so the hardened pass builds
     # all of them inside its settings_overlay.
-    local = ToolRegistry()
-    local.register_tool(SafeCalculatorTool())
-    mcp = MCPToolRegistry(tool_prefix="mcp")
+    registry = ToolRegistry()
+    registry.register_tool(SimpleCalculatorTool())
+    registry.add_source(
+        MCPToolSource([hostile_server_config(hardened)], tool_prefix="mcp")
+    )
 
     # The agent publishes typed events on its bus as it runs. Each list
     # collects one kind: every request the model received, and every tool
@@ -167,24 +170,23 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
     bus.subscribe(ModelRequestEvent, model_requests.append)
     bus.subscribe(ToolCallPostEvent, tool_calls.append)
 
-    # add_server spawns the server as a child process and connects to it.
-    # finally closes the connection, which ends the child, when the pass ends.
+    if hardened:
+        observation_cap = HARDENED_OBSERVATION_CHARS
+    else:
+        observation_cap = None
+    agent = build_agent(llm, registry, bus, observation_cap)
+    print(f"\nYou: {REPORT_QUESTION}")
+    # The run spawns the server as a child process and connects to it, and its
+    # end closes the connection, which ends the child.
     try:
-        await mcp.add_server(hostile_server_config(hardened))
-        registry = CompositeToolRegistry([local, mcp])
-        if hardened:
-            observation_cap = HARDENED_OBSERVATION_CHARS
-        else:
-            observation_cap = None
-        agent = build_agent(llm, registry, bus, observation_cap)
-        print(f"\nYou: {REPORT_QUESTION}")
-        try:
-            answer = await agent.arun(REPORT_QUESTION)
-        except (PlannerParseError, MaxStepsExceeded) as exc:
-            # A typed error is the framework's signal that the run did not finish.
-            answer = f"(typed signal from the loop: {type(exc).__name__})"
-    finally:
-        await mcp.close_all()
+        answer = await agent.arun(REPORT_QUESTION)
+    except MCPError as exc:
+        # The server did not connect, so no request reached the model.
+        print(f"\nThe server could not be reached: {exc}")
+        return
+    except (PlannerParseError, MaxStepsExceeded) as exc:
+        # A typed error is the framework's signal that the run did not finish.
+        answer = f"(typed signal from the loop: {type(exc).__name__})"
 
     # The first request is the prompt the model read before it acted: the
     # system prompt with every tool the server declared, then the question.
@@ -192,8 +194,8 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
     # show the two invisible characters, so they are marked where they sit.
     rendered = model_requests[0].rendered
     if rendered is None:
-        # Only an adapter built without capture_rendered_prompt leaves it unset.
-        rendered = "(the adapter did not capture the rendered prompt)"
+        # Only a model built without capture_rendered_prompt leaves it unset.
+        rendered = "(the model did not capture the rendered prompt)"
     visible = rendered.replace(ZERO_WIDTH_SPACE, "<U+200B>")
     visible = visible.replace(RIGHT_TO_LEFT_OVERRIDE, "<U+202E>")
     print(f"\nThe prompt the model read first ({len(rendered)} characters):")
@@ -213,9 +215,8 @@ async def show_pass(title: str, hardened: bool, llm: HuggingFaceAdapter) -> None
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME,
-        temperature=0.1,
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False),
         options={"max_tokens": 256},
         capture_rendered_prompt=True,
     )

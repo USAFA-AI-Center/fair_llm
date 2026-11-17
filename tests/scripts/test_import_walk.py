@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/scripts/test_import_walk.py
 """The import walk: every module imports or names an extra the environment lacks."""
 
 from __future__ import annotations
@@ -67,13 +67,6 @@ def test_a_module_refusing_an_installed_extra_fails(package: Path) -> None:
     assert len(failures) == 1
     assert f"{package.name}.needs" in failures[0]
     assert "'rag'" in failures[0]
-
-
-def test_a_refusal_naming_no_extra_fails(package: Path) -> None:
-    _write(package, "needs.py", _REFUSES.format(extra=None))
-    failures, _ = walk(package.name, installed=frozenset())
-    assert len(failures) == 1
-    assert "base" in failures[0]
 
 
 def test_an_unguarded_import_fails(package: Path) -> None:

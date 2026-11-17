@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# demos/autograders/demo_committee_of_agents_coding_autograder.py
 """
 A committee of agents grades programming assignments against a rubric.
 
@@ -14,7 +14,7 @@ Overview:
 Teaches:
     - build_worker_manager and WorkerAgentTool: a manager whose tools are
         other agents
-    - CodeExecutionTool, BasicSecurityManager and CapabilityBag: student code
+    - CodeExecutionTool, SecurityManager and CapabilityBag: student code
         runs in an isolated child process
     - BoundedRunEvent: the isolation level each test run reached
     - ToolCallPostEvent: each review is filed from the typed result the call
@@ -23,7 +23,7 @@ Teaches:
 You will see:
     Each seat's tool calls and how the scheduler grouped each manager turn,
     then one FINAL SCORE line per submission. The reports are written to
-    demos/outputs/coding_autograder/.
+    demos/autograders/outputs/coding_autograder/.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]" pytest
@@ -47,7 +47,6 @@ from typing import List, Optional, Tuple
 # The helpers both committee demos share.
 from autograder_common import (
     CaseClerk,
-    assistant_turn,
     create_agent,
     format_report,
     score_line,
@@ -56,31 +55,42 @@ from autograder_common import (
 )
 
 from fairlib import (
-    AbstractChatModel,
     AbstractTool,
+    Action,
     AgentEventBus,
-    BasicSecurityManager,
     BoundedRunEvent,
     CapabilityBag,
+    ChatModel,
     CodeExecutionTool,
     CodeTestReport,
     DocumentProcessor,
     Example,
     FairlibError,
+    FinalAnswer,
     GradeCodeFromRubricTool,
     HuggingFaceAdapter,
+    LocalWorkspace,
+    Observation,
     PromptBuilder,
     ReadFileTool,
     RoleDefinition,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
+    Thought,
     ToolBatchScheduledEvent,
+    ToolCallBatch,
     ToolCallPostEvent,
     WorkerAgentTool,
     build_worker_manager,
-    observation_text,
     settings,
 )
+
+# One model plays every seat for the whole batch. The grade must tell an
+# excellent submission from an average one, and a 7B grader scores them
+# alike, so the default is a 14B instruct model; override with
+# FAIR_LLM_DEMO_MODEL to experiment.
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct")
 
 # The wall clock each test run may take, the child's start-up included.
 # A submission that loops forever is reported as timed out at this bound.
@@ -109,8 +119,7 @@ GRADE_INPUT = {
 }
 
 
-DEMOS_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_OUTPUT = DEMOS_DIR / "outputs" / "coding_autograder"
+DEFAULT_OUTPUT = Path(__file__).parent / "outputs" / "coding_autograder"
 
 # The built-in samples the demo grades
 SAMPLE_RUBRIC = """Programming Assignment 1: Calculator Functions
@@ -297,10 +306,10 @@ def on_bounded_run(event: BoundedRunEvent) -> None:
 
 
 def build_committee(
-    llm: AbstractChatModel, case: Path, clerk: CaseClerk, run_tests: bool
+    llm: ChatModel, case: Path, clerk: CaseClerk, run_tests: bool
 ) -> SimpleAgent:
     """Build the manager over the committee, every tool rooted at the case folder."""
-    # The reviewers are ordinary stateless SimpleAgents that read the case
+    # The reviewers are ordinary SimpleAgents that read the case
     # folder with read_file; wrapping one in a WorkerAgentTool puts it on
     # the manager's roster, and the manager model reads the description.
     # READ_ONLY is the author's assertion that a reviewer mutates nothing,
@@ -358,7 +367,7 @@ def build_committee(
             path_prefixes=[str(case)],
             models=[llm.describe_config().model_name],
         )
-        security = BasicSecurityManager.from_settings(settings)
+        security = SecurityManager.from_settings(settings, LocalWorkspace())
         runner_bus = watch_seat(AgentEventBus(), "code_runner")
         runner_bus.subscribe(BoundedRunEvent, on_bounded_run)
 
@@ -405,12 +414,15 @@ def build_committee(
     # examples of the turn shapes to hit the contract reliably. The examples
     # teach delegation, grading, recovering from a review not filed yet,
     # the final answer and a grading tool that keeps failing.
-    grade = ("grade_code_from_rubric", GRADE_INPUT)
-    review_logic = (
+    grade = Action("grade_code_from_rubric", GRADE_INPUT)
+    review_logic = Action(
         "logic_reviewer",
         {"subtask": f"Review {CODE_FILE} for its logic, edge cases and efficiency."},
     )
-    grading_failed = "Error in tool 'grade_code_from_rubric': No grade was produced ..."
+    grading_failed = Observation(
+        "grade_code_from_rubric",
+        "Error in tool 'grade_code_from_rubric': No grade was produced ...",
+    )
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition(
         "You are the lead developer coordinating a code review committee. "
@@ -422,67 +434,84 @@ def build_committee(
     )
     builder.examples.append(
         Example(
-            "User: Grade the submission in the case folder.\n"
-            + assistant_turn(
-                "The two reviews are independent, so I delegate both in one turn.",
-                (
-                    "static_analyzer",
-                    {
-                        "subtask": f"Review {CODE_FILE} for style, comments and complexity."
-                    },
+            "Grade the submission in the case folder.",
+            (
+                ToolCallBatch(
+                    Thought(
+                        "The two reviews are independent, so I delegate both "
+                        "in one turn."
+                    ),
+                    (
+                        Action(
+                            "static_analyzer",
+                            {
+                                "subtask": f"Review {CODE_FILE} for style, "
+                                "comments and complexity."
+                            },
+                        ),
+                        review_logic,
+                    ),
                 ),
-                review_logic,
-            )
+            ),
         )
     )
     builder.examples.append(
         Example(
-            observation_text("logic_reviewer", "<the last review>")
-            + "\n"
-            + assistant_turn("Every review is filed, so I grade.", grade)
+            None,
+            (
+                Observation("logic_reviewer", "<the last review>"),
+                ToolCallBatch(Thought("Every review is filed, so I grade."), (grade,)),
+            ),
         )
     )
     builder.examples.append(
         Example(
-            observation_text(
-                "grade_code_from_rubric",
-                "Error in tool 'grade_code_from_rubric': File "
-                f"'{REVIEW_FILES['logic_reviewer']}' does not exist. ...",
-            )
-            + "\n"
-            + assistant_turn(
-                "The logic review is not filed yet, so I delegate it.", review_logic
-            )
-        )
-    )
-    builder.examples.append(
-        Example(
-            observation_text(
-                "grade_code_from_rubric",
-                '{"graded_criteria": [...], "overall_feedback": "...", "final_score": 72}',
-            )
-            + "\n"
-            + assistant_turn(
-                "The grade is in, so I finish.",
-                ("final_answer", {"text": "Graded: final score 72."}),
-            )
-        )
-    )
-    builder.examples.append(
-        Example(
-            observation_text("grade_code_from_rubric", grading_failed)
-            + "\n"
-            + assistant_turn("Grading failed once, so I call it once more.", grade)
-            + "\n"
-            + observation_text("grade_code_from_rubric", grading_failed)
-            + "\n"
-            + assistant_turn(
-                "Grading failed twice, so there is no grade to report.",
-                (
-                    "final_answer",
-                    {"text": "No grade was produced: the grading tool failed twice."},
+            None,
+            (
+                Observation(
+                    "grade_code_from_rubric",
+                    "Error in tool 'grade_code_from_rubric': File "
+                    f"'{REVIEW_FILES['logic_reviewer']}' does not exist. ...",
                 ),
-            )
+                ToolCallBatch(
+                    Thought("The logic review is not filed yet, so I delegate it."),
+                    (review_logic,),
+                ),
+            ),
+        )
+    )
+    builder.examples.append(
+        Example(
+            None,
+            (
+                Observation(
+                    "grade_code_from_rubric",
+                    '{"graded_criteria": [...], "overall_feedback": "...", '
+                    '"final_score": 72}',
+                ),
+                FinalAnswer(
+                    "Graded: final score 72.",
+                    thought=Thought("The grade is in, so I finish."),
+                ),
+            ),
+        )
+    )
+    builder.examples.append(
+        Example(
+            None,
+            (
+                grading_failed,
+                ToolCallBatch(
+                    Thought("Grading failed once, so I call it once more."), (grade,)
+                ),
+                grading_failed,
+                FinalAnswer(
+                    "No grade was produced: the grading tool failed twice.",
+                    thought=Thought(
+                        "Grading failed twice, so there is no grade to report."
+                    ),
+                ),
+            ),
         )
     )
 
@@ -532,11 +561,13 @@ async def main(
     # is missing, unreadable or not UTF-8 text is a typed error, said here.
     doc_proc = DocumentProcessor()
     try:
-        rubric = doc_proc.read_file_text(rubric_path)
+        rubric = await doc_proc.read_file_text(rubric_path)
         tests = (
-            doc_proc.read_file_text(tests_path) if run_tests and tests_path else None
+            await doc_proc.read_file_text(tests_path)
+            if run_tests and tests_path
+            else None
         )
-        submissions = doc_proc.load_whole_documents(submissions_dir)
+        submissions = await doc_proc.load_whole_documents(submissions_dir)
     except (OSError, ImportError, FairlibError) as exc:
         print(f"Could not read the input files: {type(exc).__name__}: {exc}")
         return
@@ -550,13 +581,12 @@ async def main(
         print(f"No submissions found in {submissions_dir}.")
         return
 
-    # One model plays every seat for the whole batch. The grade must tell an
-    # excellent submission from an average one, and a 7B grader scores them
-    # alike, so the default is a 14B instruct model; override with
-    # FAIR_LLM_DEMO_MODEL to experiment.
-    llm = HuggingFaceAdapter(
-        os.environ.get("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-14B-Instruct"),
-        options={"max_tokens": 2048, "do_sample": False},
+    llm = ChatModel(
+        HuggingFaceAdapter(
+            MODEL_NAME,
+            do_sample=False,
+        ),
+        options={"max_tokens": 2048},
     )
 
     # The committee grades anonymous labels and a case folder that holds the
@@ -622,7 +652,7 @@ if __name__ == "__main__":
         "--output",
         type=str,
         default=str(DEFAULT_OUTPUT),
-        help="Directory to save grade reports (default: demos/outputs/coding_autograder).",
+        help="Directory to save grade reports (default: demos/autograders/outputs/coding_autograder).",
     )
     parser.add_argument(
         "--tests",

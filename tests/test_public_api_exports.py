@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/test_public_api_exports.py
 """Top-level fairlib re-exports for tool extension primitives and agent config."""
 
 import ast
@@ -51,17 +51,23 @@ def test_version_importable_from_fairlib() -> None:
 
 
 def test_grounding_types_importable_from_fairlib() -> None:
+    import fairlib
     from fairlib import (
         CitationCheckStatus,
         CitationVerificationError,
         CitationVerifier,
         GroundedContextBuilder,
+        escape_grounding_delimiters,
         extract_citations,
+        numbered_sources,
     )
 
     assert CitationCheckStatus.VERIFIED.value == "verified"
     assert callable(extract_citations)
+    assert callable(numbered_sources)
+    assert callable(escape_grounding_delimiters)
     assert GroundedContextBuilder is not None
+    assert not hasattr(fairlib, "AbstractGroundedContextBuilder")
     assert CitationVerifier is not None
     assert issubclass(CitationVerificationError, Exception)
 
@@ -212,7 +218,7 @@ def test_the_mcp_specs_and_the_chunking_protocol_load_without_their_extras() -> 
     probe = (
         "import sys, fairlib\n"
         "names = ('MCPPromptArgument', 'MCPPromptSpec', 'MCPResourceSpec', "
-        "'ChunkingStrategy')\n"
+        "'Chunker', 'TextExtractor')\n"
         "for name in names:\n"
         "    getattr(fairlib, name)\n"
         "heavy = ('mcp', 'fairlib.modules.mcp', 'numpy', 'torch')\n"
@@ -227,24 +233,22 @@ def test_the_mcp_specs_and_the_chunking_protocol_load_without_their_extras() -> 
 
 def test_conformance_suite_importable_from_fairlib() -> None:
     from fairlib import (
-        ChatModelConformanceCase,
         CheckStatus,
+        ConformanceCase,
         ConformanceFinding,
         ConformanceReport,
-        ToolConformanceCase,
-        acheck_chat_model_conformance,
-        acheck_tool_conformance,
-        check_chat_model_conformance,
-        check_tool_conformance,
+        ToolCase,
+        VectorStoreCase,
+        WorkspaceCase,
+        check_conformance,
     )
 
-    assert CheckStatus.SKIPPED.value == "skipped"
-    assert callable(check_tool_conformance)
-    assert callable(acheck_tool_conformance)
-    assert callable(check_chat_model_conformance)
-    assert callable(acheck_chat_model_conformance)
-    assert ChatModelConformanceCase is not None
-    assert ToolConformanceCase is not None
+    assert CheckStatus.NOT_OBSERVED.value == "not_observed"
+    assert callable(check_conformance)
+    assert ConformanceCase is not None
+    assert VectorStoreCase is not None
+    assert WorkspaceCase is not None
+    assert ToolCase is not None
     assert ConformanceFinding is not None
     assert ConformanceReport is not None
 
@@ -369,12 +373,28 @@ def test_the_escape_mix_family_and_the_literal_reader_are_removed() -> None:
         assert not hasattr(json_utils, name), name
 
 
-def test_reply_format_is_defined_beside_the_planner_interface() -> None:
+def test_reply_format_is_defined_with_react_planner() -> None:
     import fairlib
-    from fairlib.core.interfaces import planner
+    from fairlib.core import types
+    from fairlib.modules.planning.react_planner import ReplyFormat
 
-    assert fairlib.ReplyFormat is planner.ReplyFormat
-    assert planner.ReplyFormat.__module__ == "fairlib.core.interfaces.planner"
+    assert fairlib.ReplyFormat is ReplyFormat
+    assert ReplyFormat.__module__ == "fairlib.modules.planning.react_planner"
+    assert not hasattr(types, "ReplyFormat")
+
+
+def test_no_core_module_names_reply_format() -> None:
+    from pathlib import Path
+
+    import fairlib
+
+    core = Path(fairlib.__file__).parent / "core"
+    naming = [
+        str(path.relative_to(core))
+        for path in sorted(core.rglob("*.py"))
+        if "ReplyFormat" in path.read_text(encoding="utf-8")
+    ]
+    assert naming == []
 
 
 def test_core_events_does_not_list_reply_format() -> None:
@@ -384,20 +404,30 @@ def test_core_events_does_not_list_reply_format() -> None:
 
 
 def test_the_key_value_labels_are_in_contract_order() -> None:
-    from fairlib.core.interfaces.planner import KEY_VALUE_LABELS
+    from fairlib.modules.planning.key_value_reply import KEY_VALUE_LABELS
 
     assert KEY_VALUE_LABELS == ("Thought:", "Action:", "tool_name:", "tool_input:")
 
 
-def test_the_key_value_reader_and_stream_filter_fold_with_the_interface_rule() -> None:
-    from fairlib.core.interfaces import planner
+def test_the_key_value_labels_and_their_fold_belong_to_the_key_value_module() -> None:
+    from fairlib.core import types
     from fairlib.modules.planning import key_value_reply, streaming
 
-    assert planner.fold_label_case.__module__ == "fairlib.core.interfaces.planner"
-    assert key_value_reply.fold_label_case is planner.fold_label_case
-    assert streaming.fold_label_case is planner.fold_label_case
+    for name in ("KEY_VALUE_LABELS", "fold_label_case", "_ASCII_FOLD"):
+        assert not hasattr(types, name)
+    module = "fairlib.modules.planning.key_value_reply"
+    assert key_value_reply.fold_label_case.__module__ == module
+    assert streaming.fold_label_case is key_value_reply.fold_label_case
+    assert streaming.KEY_VALUE_LABELS is key_value_reply.KEY_VALUE_LABELS
     assert not hasattr(key_value_reply, "SIMPLE_REACT_KV_LABELS")
-    assert not hasattr(key_value_reply, "_ASCII_FOLD")
+
+
+def test_prompt_entry_is_a_root_name() -> None:
+    import fairlib
+    from fairlib.core.prompts.models import PromptEntry
+
+    assert fairlib.PromptEntry is PromptEntry
+    assert "PromptEntry" in fairlib.__all__
 
 
 # One ReAct planner: the removed planner classes and their modules.
@@ -444,13 +474,11 @@ def test_the_one_react_planner_is_exported_from_its_module() -> None:
 # Plumbing fairlib's own modules use; not part of the package root.
 _PLUMBING_NAMES = (
     "current_generation_options",
-    "generation_options_scope",
     "MCPClient",
     "MCPToolAdapter",
     "JsonFinalAnswerStreamFilter",
     "KVFinalAnswerStreamFilter",
     "CallDeadlineError",
-    "ResetHookError",
     "attenuate",
     "CircuitBreakerRegistry",
     "BreakerState",
@@ -464,3 +492,28 @@ def test_a_plumbing_name_is_not_exported_from_the_root(name: str) -> None:
     assert name not in fairlib.__all__
     assert name not in fairlib._LAZY_LOAD_MAP
     assert not hasattr(fairlib, name)
+
+
+def test_the_workspace_seam_is_importable_from_fairlib() -> None:
+    import fairlib
+    from fairlib.core import sandbox
+    from fairlib.core.interfaces.workspace import AbstractWorkspace
+    from fairlib.modules.security.local_workspace import LocalWorkspace
+
+    assert fairlib.AbstractWorkspace is AbstractWorkspace
+    assert fairlib.LocalWorkspace is LocalWorkspace
+    for name in ("Isolation", "ExecConfinement", "ExecResult"):
+        assert name in fairlib.__all__
+        assert getattr(fairlib, name) is getattr(sandbox, name)
+    for name in ("AbstractWorkspace", "LocalWorkspace"):
+        assert name in fairlib.__all__
+
+
+def test_every_run_event_is_importable_from_fairlib() -> None:
+    """A trace names each run event by its class, and a reader imports it from the root."""
+    import fairlib
+    from fairlib.core import events
+
+    for name in ("AgentRunStartEvent", "AgentRunEndEvent", "DraftRejectedEvent"):
+        assert name in fairlib.__all__
+        assert getattr(fairlib, name) is getattr(events, name)

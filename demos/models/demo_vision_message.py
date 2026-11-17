@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/models/demo_vision_message.py
 """
 Ask a local vision model about an image carried on a Message.
 
@@ -8,12 +8,14 @@ Overview:
     built with vision=False, which refuses the image with a typed error.
 
 Teaches:
-    - Message images: raw image bytes carried on the message
-    - get_model_capabilities().vision: the flag code checks, never the adapter class
-    - ConfigurationError: raised when an image goes to a model without vision
+    - Message media blocks: an image carried on the message as a MediaBlock
+    - get_model_capabilities().input_media: the media types a model declares
+    - ConfigurationError: raised when a message carries media input_media does not name
 
 You will see:
-    The model's two answers and the typed refusal from the text-only adapter.
+    The path of the image the model is sent, then the model's two answers and
+    the typed refusal from the text-only adapter. The image stays in
+    demos/models/outputs/ to open after the run.
 
 Prerequisites:
     - Packages: pip install fair-llm
@@ -24,12 +26,22 @@ Run:
     python demos/models/demo_vision_message.py
 """
 
+import asyncio
 import base64
 import os
+from pathlib import Path
 
-from fairlib import ConfigurationError, Message, OllamaAdapter
+from fairlib import (
+    ChatModel,
+    ConfigurationError,
+    MediaBlock,
+    Message,
+    OllamaAdapter,
+    TextBlock,
+)
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_VLM", "qwen3-vl-instruct-16k")
+OUTPUTS = Path(__file__).parent / "outputs"
 
 # A 96x96 JPEG: a red square with a blue circle, on white. Embedded so the
 # demo is self-contained; any JPEG or PNG bytes work the same way.
@@ -61,46 +73,55 @@ SAMPLE_JPEG = base64.b64decode(
 )
 
 
-def ask(adapter: OllamaAdapter, question: str) -> str:
+async def ask(model: ChatModel, question: str) -> str:
     """Send the sample image with a question and return the reply text."""
-    reply = adapter.invoke(
-        [Message(role="user", content=question, images=(SAMPLE_JPEG,))]
+    reply = await model.ainvoke(
+        [
+            Message(
+                role="user",
+                content=(TextBlock(question), MediaBlock("image/jpeg", SAMPLE_JPEG)),
+            )
+        ]
     )
-    return reply.content
+    return reply.text
 
 
-def main() -> None:
+async def main() -> None:
     print(f"Model: {MODEL_NAME} via Ollama\n")
 
-    vision = OllamaAdapter(model_name=MODEL_NAME, vision=True)
+    OUTPUTS.mkdir(exist_ok=True)
+    image_path = OUTPUTS / "vision_sample.jpg"
+    image_path.write_bytes(SAMPLE_JPEG)
+    print(f"The image we send (ctrl+click to view): {image_path}\n")
+
+    vision = ChatModel(
+        OllamaAdapter(model_name=MODEL_NAME, vision=True),
+        options={"temperature": 0.0},
+    )
     print("We hand the model a small image as raw bytes on the Message and")
     print("just ask about it. The calling code never builds a provider")
-    print("payload, and get_model_capabilities() reports vision =", end=" ")
-    print(f"{vision.get_model_capabilities().vision}.\n")
+    print("payload, and get_model_capabilities() reports input_media =", end=" ")
+    print(f"{sorted(vision.get_model_capabilities().input_media)}.\n")
 
-    first = "Describe this image in one short sentence."
+    first = "In one short sentence, what shapes and colors are in this image?"
     print(f"  you   > {first}")
-    print(f"  model > {ask(vision, first)}\n")
+    print(f"  model > {await ask(vision, first)}\n")
 
     second = (
         "Answer in one short phrase: what single shape is in the center, "
         "and what color is it?"
     )
     print(f"  you   > {second}")
-    print(f"  model > {ask(vision, second)}\n")
+    print(f"  model > {await ask(vision, second)}\n")
 
-    print("Those answers came from the pixels we sent, not from the prompt text.\n")
-
-    print("Route the same image to a text-only model and fairlib stops you.")
-    print("The vision flag, not the adapter class, is what code branches on:\n")
-    text_only = OllamaAdapter(model_name=MODEL_NAME, vision=False)
+    print("The same image through an adapter built with vision=False, whose")
+    print("input_media declares no image, is refused with a typed error:\n")
+    text_only = ChatModel(OllamaAdapter(model_name=MODEL_NAME, vision=False))
     try:
-        ask(text_only, "Describe this image.")
-        print("  no refusal (this line should never print)")
+        await ask(text_only, "Describe this image.")
     except ConfigurationError as exc:
         print(f"  typed refusal: {exc}")
-    print("  (a misrouted pipeline fails loudly instead of captioning thin air)")
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

@@ -1,4 +1,3 @@
-% <NOT_REVIEWED>
 \chapter{Under the Hood - How a FAIR Agent Thinks and Acts}\label{chapter-2-under-the-hood---how-a-fair-agent-thinks-and-acts}
 
 
@@ -7,7 +6,7 @@
 This is the chapter where FAIR becomes concrete. Keep the following files open
 while you read: \texttt{modules/agent/simple\_agent.py},
 \texttt{modules/planning/react\_planner.py}, and
-\texttt{core/prompts.py}. Then compare them to the assembly pattern in
+\texttt{core/prompts/}. Then compare them to the assembly pattern in
 \texttt{demo\_single\_agent\_calculator.py}. The goal is not merely to admire
 how the framework is organized. The goal is to be able to trace one request
 through the loop and say, with confidence, \emph{I know where the next decision
@@ -28,10 +27,15 @@ because inspectable systems are easier to debug, extend, and trust.
 As you read, it can help to keep the corresponding code open beside you,
 especially \texttt{modules/agent/simple\_agent.py},
 \texttt{modules/planning/react\_planner.py}, and
-\texttt{core/prompts.py}. This chapter is not just a theory
+\texttt{core/prompts/}. This chapter is not just a theory
 chapter. It is meant to make the code easier to read.
 
-A good checkpoint for a beginner is simple: by the end of this chapter, you should be able to point at one line of code and explain why the agent is planning, at another and explain why it is executing, and at another and explain why the observation is being written back into memory. Once that clicks, agentic systems start to feel much less magical and much more engineerable.
+A good checkpoint for a beginner is simple: by the end of this
+chapter, you should be able to point at one line of code and explain
+why the agent is planning, at another and explain why it is executing,
+and at another and explain why the observation is being written back
+into memory. Once that clicks, agentic systems start to feel much less
+magical and much more engineerable.
 
 \section{The Core Loop: A Walk Through SimpleAgent.arun()}\label{the-core-loop-a-walk-through-simpleagent.arun}
 
@@ -46,18 +50,20 @@ When you call agent.arun("your query"), this is what happens:
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  \textbf{Memory Check:} For "stateless" agents (often used as workers
-  in a multi-agent team), the agent first clears its WorkingMemory. For
-  a typical conversational agent, it preserves the history.
-\item
-  \textbf{History Retrieval:} The agent asks its WorkingMemory
-  (modules/memory/base.py) for the current conversation history. This
-  history is a list of Message objects (core/message.py).
+  \textbf{History Retrieval:} The agent reads its transcript, the view of
+  its SessionLog (core/session\_log.py), for the current conversation
+  history; a compactor, when the agent has one, bounds that view first.
+  This history is a sequence of Message objects (core/message.py). A worker
+  in a multi-agent team runs each delegation on a fresh session log, and a
+  caller that wants an unrelated run to start empty calls
+  session\_log.reset().
 \item
   \textbf{The Critical Step: Calling the Planner:} The agent passes the
-  entire history and the current user request to its assigned
-  \textbf{Planner} by calling planner.aplan(history, user\_input). This
-  is the moment the agent "thinks."
+  entire history, which ends on the current user request, to its
+  assigned \textbf{Planner} by calling planner.aplan(history, request,
+  step=step, generation\_options=options). request is the user's
+  message on the step that answers it and None on every later step of
+  the turn. This is the moment the agent "thinks."
 \item
   \textbf{Decision Point:} The Planner returns one of two things:
 
@@ -66,7 +72,7 @@ When you call agent.arun("your query"), this is what happens:
     A FinalAnswer: If the Planner believes the task is complete, the
     arun loop terminates and the answer is returned to the user.
   \item
-    A (Thought, Action) tuple: This is the core of the ReAct cycle. The
+    A ToolCallBatch, the turn's Thought and its Actions: This is the core of the ReAct cycle. The
     agent has reasoned about what to do next.
   \end{itemize}
 \item
@@ -74,7 +80,7 @@ When you call agent.arun("your query"), this is what happens:
   it to the ToolExecutor.
 \item
   \textbf{Observation:} The ToolExecutor runs the specified tool and
-  returns a string result. The planner's format\_observation\_for\_memory
+  returns a string result. The planner's render\_observation
   wraps this result in the framework observation block, a user turn that
   names the tool and closes:
   \texttt{<observation tool="NAME">}, the result, then
@@ -82,7 +88,7 @@ When you call agent.arun("your query"), this is what happens:
 \item
   \textbf{Memory Update:} The agent's Thought (as an
   assistant message) and the resulting observation (as a user message
-  carrying the observation marker) are added back to WorkingMemory.
+  carrying the observation marker) are appended to the session log.
 \item
   \textbf{Loop:} The process repeats, but this time the Planner has the
   previous turn's Thought and Observation as context to
@@ -175,7 +181,10 @@ final system prompt that gets sent to the LLM:
 \item
   \textbf{Example}: This provides few-shot examples of a perfect
   thought/action process. This is one of the most powerful ways to guide
-  the LLM's reasoning, especially for multi-step tasks.
+  the LLM's reasoning, especially for multi-step tasks. An example is
+  data, the steps of a run (a ToolCallBatch, the Observation that answers
+  it, a FinalAnswer), and the planner writes each turn in its own reply
+  format.
 \item
 \end{itemize}
 
@@ -271,55 +280,77 @@ planner.prompt_builder.role_definition = \
 \subsection{Teaching the Agent New Tricks (Changing the Examples)}\label{teaching-the-agent-new-tricks-changing-the-examples}
 
 If you are building an agent for a complex task that requires a specific
-sequence of actions, the best way to teach it is by example. You can
-clear the default examples and add your own.
+sequence of actions, the best way to teach it is by example. fairlib
+ships no examples, so you add your own.
 
+An Example holds an optional user request and the steps of its run, built
+from the same values a run commits to its session log: a ToolCallBatch
+(a Thought and its Actions), the Observation that answers each call, and a
+FinalAnswer. You never write the reply format yourself. The planner renders
+every example in the reply format of the path a call takes, with the same
+render\_step and render\_observation that write the session history, so the
+example shows the model exactly the turns it is asked to write, and
+switching a planner from JSON\_ACTION to KEY\_VALUE re-renders every
+example. An example may also open on an Observation (a run already under
+way) and end on a call.
 
 \begin{lstlisting}[language=Python]
-# Clear existing examples
-planner.prompt_builder.examples.clear()
+from fairlib import Action, Example, Observation, Thought, ToolCallBatch
+
 # Add a new, custom example
 planner.prompt_builder.examples.append(
     Example(
-        "# --- Example: Custom Multi-Step Workflow ---\n"
-        "user: Find the price of Bitcoin and tell me the weather in that city.\n"
-        "assistant: "
-        "Thought: First, I need to find the price of Bitcoin to know what "
-        "'that city' refers to. I will use the price_lookup tool.\n"
-        "Action:\n"
-        "tool_name: price_lookup\n"
-        "tool_input: current price of Bitcoin\n"
-        "\n"
-        '<observation tool="price_lookup">\n'
-        "The current price of Bitcoin is $65,000 USD in San Francisco.\n"
-        "</observation>\n"
-        "assistant: "
-        "Thought: I have the price and the city (San Francisco). Now I need to "
-        "find the weather there. I will use the weather tool.\n"
-        "Action:\n"
-        "tool_name: weather\n"
-        "tool_input: weather in San Francisco"
+        "Find the price of Bitcoin and tell me the weather in that city.",
+        (
+            ToolCallBatch(
+                Thought(
+                    "First, I need to find the price of Bitcoin to know what "
+                    "'that city' refers to. I will use the price_lookup tool."
+                ),
+                (Action("price_lookup", {"query": "current price of Bitcoin"}),),
+            ),
+            Observation(
+                "price_lookup",
+                "The current price of Bitcoin is $65,000 USD in San Francisco.",
+            ),
+            ToolCallBatch(
+                Thought(
+                    "I have the price and the city (San Francisco). Now I need "
+                    "to find the weather there. I will use the weather tool."
+                ),
+                (Action("weather", {"city": "San Francisco"}),),
+            ),
+        ),
     )
 )
 \end{lstlisting}
 
+PromptBuilder.set\_example(name, user, steps) adds a named example, or
+replaces the one with that name, and remove\_example(name) removes it. When
+the prompt is rendered (on every call, and in render\_system\_prompt()),
+a stale example is refused with ConfigurationError before any model call.
+The PromptBuilder refuses a call or an observation that names a tool its
+catalog (the registry's tools, from add\_tool\_registry) does not hold, and
+an input the tool's input\_schema refuses; the planner refuses a step whose
+turn its own reader does not read back as the same step.
+
 \section{From Thought to Action: The ToolExecutor}\label{from-thought-to-action-the-toolexecutor}
 
-Once the Planner produces an Action, the SimpleAgent passes it to the
-ToolExecutor. The ToolExecutor.execute() method from
-modules/action/executor.py is simple but robust. It's
-responsible for finding the tool in the ToolRegistry, (optionally)
-validating input with the SecurityManager, running the
-tool's .use() method, and handling errors gracefully.
+Once the Planner produces its actions, the SimpleAgent passes them to
+ToolExecutor.aexecute\_batch (core/tool\_executor.py), inside the
+executor's run. For each call it finds the tool in the ToolRegistry,
+validates the input against the tool's input\_schema, (optionally)
+screens it with the SecurityManager, awaits the tool's acall, and turns
+a failure into a typed ToolInvocationError.
 
 \subsection{Completing the Loop: Memory and Observation}\label{completing-the-loop-memory-and-observation}
 
 The ToolExecutor's output (the result) is wrapped in an observation
-message. The planner builds it (format\_observation\_for\_memory returns
-Message(role="user", content=observation\_text(tool\_name, result)), marked
-as an observation), so the result sits in a block that names its tool and
+message. The planner builds it (ReActPlanner.render\_observation returns
+Message.user(observation\_text(tool\_name, observation))), so the result
+sits in a block that names its tool and
 closes, \texttt{<observation tool="NAME">} to \texttt{</observation>},
-and the SimpleAgent adds it back to WorkingMemory. This observation
+and the SimpleAgent appends it to its session log. This observation
 becomes the key piece of new information for the Planner
 in the \emph{next} loop iteration, allowing the agent to react to the
 results of its actions.
@@ -341,7 +372,7 @@ through the loop in order.
 \item
   Did the executor call the intended tool with the intended input?
 \item
-  Did the resulting observation get written back to memory in a way the next
+  Did the resulting observation get written back to the session log in a way the next
   planner step can use?
 \end{enumerate}
 
@@ -351,5 +382,5 @@ mysterious.
 \section{Try This Next}\label{ch02-try-this-next}
 
 Take the single-agent calculator demo and instrument it. Print the planner
-output, the selected tool, the observation, and the memory contents after each
+output, the selected tool, the observation, and the session log's transcript after each
 step. That one exercise turns this chapter from theory into working intuition.

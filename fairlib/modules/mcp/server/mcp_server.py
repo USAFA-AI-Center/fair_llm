@@ -1,15 +1,17 @@
-# <NOT_REVIEWED>
 # fairlib/modules/mcp/server/mcp_server.py
 """
 MCP server that exposes fair_llm tools, prompts, and resources to external MCP
 clients such as Claude Desktop. Tool calls go through the executor the adopter
 passes, so a served tool gets that executor's security manager (its input
-scan, egress check, capability bag and isolation decision). The server starts
-no agent run, so no tool's on_run_start is called.
+scan, egress check, capability bag and isolation decision). A server's life is
+one run of that executor: a tool's on_run_start and the manager's begin_run
+fire once per server, not per call, so run-scoped tool state spans all of the
+server's clients, and a spent EXTERNAL call ceiling stays spent.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, cast
+import base64
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, cast
 
 from pydantic import AnyUrl, ValidationError
 
@@ -19,8 +21,10 @@ if TYPE_CHECKING:
     from mcp.server.lowlevel.helper_types import ReadResourceContents
     from mcp.server.stdio import stdio_server
     from mcp.types import (
+        AudioContent,
         CallToolResult,
         GetPromptResult,
+        ImageContent,
         Prompt,
         PromptArgument,
         PromptMessage,
@@ -36,8 +40,10 @@ else:
         from mcp.server.lowlevel.helper_types import ReadResourceContents
         from mcp.server.stdio import stdio_server
         from mcp.types import (
+            AudioContent,
             CallToolResult,
             GetPromptResult,
+            ImageContent,
             Prompt,
             PromptArgument,
             PromptMessage,
@@ -52,8 +58,10 @@ else:
         Server = None
         ReadResourceContents = None
         stdio_server = None
+        AudioContent = None
         CallToolResult = None
         GetPromptResult = None
+        ImageContent = None
         Prompt = None
         PromptArgument = None
         PromptMessage = None
@@ -61,23 +69,36 @@ else:
         TextContent = None
         Tool = None
 
-from fairlib.core.errors import ConfigurationError, FairlibError, ToolInvocationError
-from fairlib.core.interfaces.executor import AbstractToolExecutor
-from fairlib.core.interfaces.tools import AbstractTool, AbstractToolRegistry
+from fairlib.core.errors import (
+    AuthorizationDeniedError,
+    ConfigurationError,
+    FairlibError,
+    ToolInvocationError,
+)
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 from fairlib.core.limits import (
     bounded,
     exact_isinstance,
-    exact_str,
     exception_text,
     exception_type_name,
     type_name,
 )
 from fairlib.core.log import get_logger
-from fairlib.core.mcp_specs import MCPPromptSpec, MCPResourceSpec
+from fairlib.core.mcp_specs import (
+    MCP_REFUSED_META_KEY,
+    MCPPromptSpec,
+    MCPResourceSpec,
+)
+from fairlib.core.message import Action
+from fairlib.core.tool_executor import ToolExecutor, checked_tool_executor
 from fairlib.core.tool_input_schema import input_json_schema
+from fairlib.core.tool_observations import attached_media_note
 
 logger = get_logger(__name__)
+
+# The MCP content type each media type's top-level type is sent as.
+_WIRE = {"image": ImageContent, "audio": AudioContent}
 
 # A failed call's text returns to the client, which may have sent a large
 # input that the error message echoes, so it is cut to this many characters.
@@ -86,56 +107,7 @@ _ERROR_TEXT_CHARS = 4000
 # The text a client reads for a call the server's security configuration
 # refused; the refusal's detail names that configuration, so it stays in the
 # server's log.
-_SECURITY_REFUSAL_TEXT = "refused by the server's security configuration"
-
-
-def _registry_of(tool_executor: AbstractToolExecutor) -> AbstractToolRegistry:
-    """The registry the executor dispatches from, read once and checked.
-
-    The property belongs to whoever wrote the executor, so its answer is
-    classified by its real type. A fairlib error it raises passes on; any
-    other raise is refused as a ConfigurationError.
-    """
-    try:
-        registry = tool_executor.tool_registry
-    except FairlibError:
-        raise
-    except Exception as exc:
-        raise ConfigurationError(
-            "MCPServer reads the tools it serves from tool_executor.tool_registry, "
-            f"which raised {exception_type_name(exc)}: {exception_text(exc)}"
-        ) from exc
-    if not exact_isinstance(registry, AbstractToolRegistry):
-        raise ConfigurationError(
-            "MCPServer reads the tools it serves from tool_executor.tool_registry, "
-            f"which must be an AbstractToolRegistry, not a {type_name(registry)}."
-        )
-    return registry
-
-
-def _require_security_manager(tool_executor: AbstractToolExecutor) -> None:
-    """Refuse an executor that holds no security manager.
-
-    The attribute belongs to whoever wrote the executor, so it is read as
-    the registry is: a fairlib error it raises passes on, any other raise is
-    refused as a ConfigurationError. Only None is refused, so a duck-typed
-    manager serves.
-    """
-    try:
-        manager = tool_executor.security_manager
-    except FairlibError:
-        raise
-    except Exception as exc:
-        raise ConfigurationError(
-            "MCPServer reads tool_executor.security_manager, which raised "
-            f"{exception_type_name(exc)}: {exception_text(exc)}"
-        ) from exc
-    if manager is None:
-        raise ConfigurationError(
-            "MCPServer refuses an executor with no security manager: an MCP "
-            "server faces external clients; give its executor a security "
-            "manager, for example ToolExecutor(registry, BasicSecurityManager())"
-        )
+_SECURITY_REFUSAL_TEXT = "The server's security configuration refused this call."
 
 
 def _specs(value: object, keyword: str, spec_type: type) -> Sequence[Any]:
@@ -204,18 +176,19 @@ class MCPServer:
 
     The tools are listed from the executor's tool_registry and every call is
     dispatched through the executor, so the security manager it holds applies
-    to a call from an external client as it does to an agent's.
+    to a call from an external client as it does to an agent's. A result's
+    media blocks follow its text as image or audio content.
 
     Usage:
         registry = ToolRegistry()
-        registry.register_tool(SafeCalculatorTool())
-        executor = ToolExecutor(registry, BasicSecurityManager())
+        registry.register_tool(SimpleCalculatorTool())
+        executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
         MCPServer(executor, name="fair_llm_tools").run()
     """
 
     def __init__(
         self,
-        tool_executor: AbstractToolExecutor,
+        tool_executor: ToolExecutor,
         name: str = "fair_llm_tools",
         version: str = "1.0.0",
         prompts: Optional[Sequence[MCPPromptSpec]] = None,
@@ -238,28 +211,35 @@ class MCPServer:
 
         Raises:
             MissingExtraError: If mcp is not installed (the mcp extra).
-            ConfigurationError: If tool_executor is not an
-                AbstractToolExecutor, its tool_registry is not an
-                AbstractToolRegistry, its security_manager is None, prompts
+            ConfigurationError: If tool_executor is not a ToolExecutor, its
+                security_manager is None, prompts
                 or resources is not a list or tuple of its spec type, two
                 prompts share a name, two resources share a URI once
-                normalized, or a resource URI does not parse.
+                normalized, a resource URI does not parse, or a tool declares
+                an output media type that is neither image nor audio.
         """
         if not MCP_INSTALLED:
             from fairlib.core.optional_deps import missing_extra_error
 
             missing_extra_error(extra="mcp", purpose="MCPServer", package="mcp")
 
-        if not exact_isinstance(tool_executor, AbstractToolExecutor):
+        tool_executor = checked_tool_executor(tool_executor, "MCPServer")
+        if tool_executor.security_manager is None:
             raise ConfigurationError(
-                "MCPServer takes the AbstractToolExecutor that dispatches its "
-                f"tool calls, not a {type_name(tool_executor)}; wrap a registry "
-                "in one, for example "
-                "MCPServer(ToolExecutor(registry, BasicSecurityManager()))"
+                "MCPServer refuses an executor with no security manager: an MCP "
+                "server faces external clients; give its executor a security "
+                "manager, for example ToolExecutor(registry, SecurityManager(LocalWorkspace()))"
             )
         self._executor = tool_executor
-        self._registry = _registry_of(tool_executor)
-        _require_security_manager(tool_executor)
+        self._registry = tool_executor.tool_registry
+        for tool_name, tool in self._registry.get_all_tools().items():
+            unsent = [t for t in tool.output_media if t.split("/")[0] not in _WIRE]
+            if unsent:
+                raise ConfigurationError(
+                    f"MCPServer refuses tool '{tool_name}': it declares "
+                    f"{', '.join(sorted(unsent))} media, and MCP content carries "
+                    "image and audio media only."
+                )
         self._name = name
         self._prompts = _prompts_by_name(_specs(prompts, "prompts", MCPPromptSpec))
         self._resources = _resources_by_uri(
@@ -297,23 +277,40 @@ class MCPServer:
         ) -> CallToolResult:
             """Run the tool through the executor, which validates the
             arguments, applies its security manager and renders the output.
+            The result's media blocks follow its text as image or audio content.
 
             A failure is returned as the protocol's tool error, a result
             with isError set, so the client reads it as a failed call
-            rather than as the tool's output. Its text is bounded, since it
-            can carry the client's own input back.
+            rather than as the tool's output. Its text is the failure's own
+            (a call that waits for a person's input reads a fixed text),
+            with no framing, since the client frames it, and is bounded,
+            since it can carry the client's own input back. A call a check
+            refused also sets MCP_REFUSED_META_KEY in the result's _meta.
+            The dispatch happens in the run arun opened, which this
+            handler's task inherits.
             """
             try:
-                result = await self._executor.aexecute(name, arguments)
-            except Exception as exc:
-                return _tool_error(name, _failure_detail(name, exc))
-            if not exact_isinstance(result, str):
-                return _tool_error(
-                    name, f"the executor returned a {type_name(result)}, not a str."
+                (result,) = await self._executor.aexecute_batch(
+                    [Action(tool_name=name, tool_input=arguments)]
                 )
+            except Exception as exc:
+                return _tool_error(*_failure_detail(name, exc))
+            if result.error is not None:
+                failure = result.security_refusal or result.error
+                return _tool_error(*_failure_detail(name, failure))
+            # The client names each block it receives, so the text goes without
+            # the executor's note naming them.
+            text = result.observation.removesuffix(attached_media_note(result.media))
+            media = [
+                _WIRE[(kind := block.media_type.split("/")[0])](
+                    type=kind,
+                    data=base64.b64encode(block.data).decode("ascii"),
+                    mimeType=block.media_type,
+                )
+                for block in result.media
+            ]
             return CallToolResult(
-                content=[TextContent(type="text", text=exact_str(result))],
-                isError=False,
+                content=[TextContent(type="text", text=text), *media], isError=False
             )
 
     def _setup_prompt_handlers(self) -> None:
@@ -381,37 +378,64 @@ class MCPServer:
         return input_json_schema(tool.input_schema)
 
     def run(self) -> None:
-        """Run the stdio server, blocking until terminated."""
+        """Run the stdio server, blocking until terminated; arun says what it raises."""
         logger.info(f"Starting MCP server '{self._name}'...")
         asyncio.run(self.arun())
 
     async def arun(self) -> None:
-        """Run the stdio server inside an existing event loop."""
-        async with stdio_server() as (read_stream, write_stream):
-            init_options = self._server.create_initialization_options()
-            await self._server.run(read_stream, write_stream, init_options)
+        """Run the stdio server inside an existing event loop, as one executor run.
+
+        Raises:
+            FairlibError: The run's own refusal, as ToolExecutor.run raises it,
+                when the run cannot start. The transport does not open.
+        """
+        async with self._executor.run():
+            async with stdio_server() as (read_stream, write_stream):
+                init_options = self._server.create_initialization_options()
+                await self._server.run(read_stream, write_stream, init_options)
 
 
-def _failure_detail(name: str, exc: Exception) -> str:
-    """The text a client reads for a call the executor failed.
+def _failure_detail(name: str, exc: Exception) -> Tuple[str, bool]:
+    """The text a client reads for a call the executor failed, and whether a check refused it.
 
     A ConfigurationError from the executor is a refusal by the server's
-    security configuration (its capability bag could not be read, or the
-    executor's manager is wider than the enclosing scope's); its detail is
-    logged here and the client reads a fixed text. A fairlib error is shown
-    as it is. Any other raise is a defect in the executor, logged once with
-    its traceback and shown as ToolInvocationError.wrap renders it.
+    security configuration (its capability bag could not be read, the
+    executor's manager is wider than the enclosing scope's, the handler
+    runs outside a run of the executor, or an authorizer could not decide),
+    and so is an authorizer's run-ending Deny; the detail of either is
+    logged here and the client reads a fixed text. A paused call, one that
+    waits for a person's input, is logged and read as a fixed text too,
+    not refused: the server has nobody to ask and no way to resume it.
+    Any other ToolInvocationError is shown as it is, refused when its kind
+    is a refusal, a spent external budget among them; any other fairlib
+    error is shown as it is. Any other raise is a defect in the executor,
+    logged once with its traceback and shown as ToolInvocationError.wrap
+    renders it.
     """
     quoted = bounded(name, MAX_QUOTED_KEY_CHARS)
-    if exact_isinstance(exc, ConfigurationError):
+    if exact_isinstance(exc, (ConfigurationError, AuthorizationDeniedError)):
         logger.warning(
             "MCP call to tool %r was refused by the security configuration: %s",
             quoted,
             exception_text(exc),
         )
-        return _SECURITY_REFUSAL_TEXT
+        return _SECURITY_REFUSAL_TEXT, True
+    if exact_isinstance(exc, ToolInvocationError):
+        failure = cast(ToolInvocationError, exc)
+        if failure.kind is ToolInvocationError.Kind.PAUSED:
+            logger.warning(
+                "MCP call to tool %r needs a person's input, which this server "
+                "cannot ask for; the call fails.",
+                quoted,
+            )
+            return (
+                f"The call to tool '{quoted}' needs a person's input, and this "
+                f"server cannot ask for it.",
+                False,
+            )
+        return exception_text(exc), failure.refused
     if exact_isinstance(exc, FairlibError):
-        return exception_text(exc)
+        return exception_text(exc), False
     logger.error(
         "The executor raised an untyped %s for MCP tool %r; the call fails with "
         "its text.",
@@ -419,10 +443,14 @@ def _failure_detail(name: str, exc: Exception) -> str:
         quoted,
         exc_info=exc,
     )
-    return exception_text(ToolInvocationError.wrap(name, exc))
+    return exception_text(ToolInvocationError.wrap(name, exc)), False
 
 
-def _tool_error(name: str, detail: str) -> "CallToolResult":
-    """The protocol's tool error for a failed call, its text bounded."""
-    text = bounded(f"Error executing tool '{name}': {detail}", _ERROR_TEXT_CHARS)
-    return CallToolResult(content=[TextContent(type="text", text=text)], isError=True)
+def _tool_error(detail: str, refused: bool) -> "CallToolResult":
+    """The protocol's tool error for a failed call, its text bounded, marked when refused."""
+    text = bounded(detail, _ERROR_TEXT_CHARS)
+    return CallToolResult(
+        content=[TextContent(type="text", text=text)],
+        isError=True,
+        _meta={MCP_REFUSED_META_KEY: True} if refused else None,
+    )

@@ -1,4 +1,3 @@
-% <NOT_REVIEWED>
 \chapter{The Crucible - Pre-Execution Plan Validation}\label{chapter-8-the-crucible---pre-execution-plan-validation}
 
 
@@ -150,8 +149,8 @@ clearly handled?"
 
 \section{The ValidatedPlannerRunner - The Orchestrator}\label{the-validatedplannerrunner---the-orchestrator}
 
-The HierarchicalAgentRunner from our previous multi-agent systems is not
-suitable for this validation loop. We need a new orchestrator, the
+The manager calling its workers as WorkerAgentTool tools, from our previous
+multi-agent systems, is not suitable for this validation loop. We need a new orchestrator, the
 ValidatedPlannerRunner, to manage the three-agent committee and the plan
 refinement cycle.
 

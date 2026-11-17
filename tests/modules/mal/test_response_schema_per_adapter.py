@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/mal/test_response_schema_per_adapter.py
 """response_schema on every shipped adapter: its wire field, its dialect and its refusals.
 
 Each adapter that declares response_schema sends a call's schema in its
@@ -14,15 +14,18 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, Dict
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.message import Message
+from fairlib.core.model_events import ModelRequest
+from tests.modules.mal.adapter_access import adapter_of
 from tests.modules.mal.test_stop_option_per_adapter import _ADAPTERS
 
-_MESSAGES = [Message(role="user", content="hi")]
+_MESSAGES = [Message.user("hi")]
 
 _SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -46,7 +49,7 @@ _SENT: Dict[str, Any] = {
 # A schema no dialect takes: an unknown keyword.
 _INEXPRESSIBLE: Dict[str, Any] = {
     "type": "object",
-    "properties": {"answer": {"type": "string", "x-note": "kept out"}},
+    "properties": {"answer": {"type": "string", "contains": "kept out"}},
     "additionalProperties": False,
 }
 
@@ -58,84 +61,84 @@ def _openai_reply():
     )
 
 
-def _openai():
-    adapter, sent = _ADAPTERS["openai"]()
-    create = adapter.async_client.chat.completions.create
-    create.side_effect = AsyncMock(return_value=_openai_reply())
-    return adapter, sent, lambda: create.call_args.kwargs["response_format"]
+def _openai(reply=None):
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+
+    adapter, mocks = _make_adapter()
+    create = mocks["async_client"].chat.completions.create
+    create.side_effect = AsyncMock(return_value=reply or _openai_reply())
+    return (
+        adapter,
+        lambda: bool(create.called),
+        lambda: create.call_args.kwargs["response_format"],
+    )
 
 
 def _anthropic():
-    adapter, sent = _ADAPTERS["anthropic"]()
+    from tests.modules.mal.test_anthropic_adapter import _make_adapter
+
+    adapter, mocks = _make_adapter()
     response = SimpleNamespace(
         content=[SimpleNamespace(type="text", text="{}")],
         stop_reason="end_turn",
         usage=SimpleNamespace(input_tokens=1, output_tokens=1),
         model="m",
     )
-    create = adapter.async_client.messages.create
+    create = mocks["async_client"].messages.create
     create.side_effect = AsyncMock(return_value=response)
-    return adapter, sent, lambda: create.call_args.kwargs["output_config"]
+    return (
+        adapter,
+        lambda: bool(create.called),
+        lambda: create.call_args.kwargs["output_config"],
+    )
 
 
 def _gemini():
-    from tests.modules.mal.test_gemini_adapter import _response
+    from tests.modules.mal.test_gemini_adapter import _make_adapter, _response
 
-    adapter, sent = _ADAPTERS["gemini"]()
-    generate = adapter.client.aio.models.generate_content
+    adapter, client, _ = _make_adapter()
+    generate = client.aio.models.generate_content
     generate.side_effect = AsyncMock(return_value=_response())
 
     def wire():
         config = generate.call_args.kwargs["config"]
         return {
-            "response_json_schema": config.response_json_schema,
-            "response_mime_type": config.response_mime_type,
+            "response_json_schema": config["response_json_schema"],
+            "response_mime_type": config["response_mime_type"],
         }
 
-    return adapter, sent, wire
+    return adapter, lambda: bool(generate.called), wire
 
 
 def _ollama():
-    adapter, sent = _ADAPTERS["ollama"]()
-    client = adapter.client
+    from tests.modules.mal.test_ollama_adapter import _ALL_SIGNALS, _show_adapter
 
-    def wire():
-        chat = [body for url, body in client.posts if url.endswith("/api/chat")]
-        return chat[-1]
+    adapter, client = _show_adapter(_ALL_SIGNALS)
 
-    return adapter, sent, wire
+    def chats():
+        return [body for url, body in client.posts if url.endswith("/api/chat")]
+
+    return adapter, lambda: bool(chats()), lambda: chats()[-1]
+
+
+def _scripted_load_balancer(declared=True):
+    """A load balancer chat model and the scripted transport it answers through."""
+    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
+    from tests.modules.mal.lb_transport import json_response, scripted_transport
+
+    names = {"max_tokens", "stop", *(("response_schema",) if declared else ())}
+    adapter = LoadBalancerAdapter("10.0.0.1", "m", port=8123, generation_options=names)
+    transport = scripted_transport(adapter)
+    transport.post.return_value = json_response(
+        {"choices": [{"message": {"content": '{"answer": "a", "count": 1}'}}]}
+    )
+    return ChatModel(adapter), transport
 
 
 def _load_balancer(declared=True):
-    from tests.modules.mal.lb_transport import Transport, standin_httpx
-
-    module = "fairlib.modules.mal.load_balancer_adapter"
-    transport = Transport()
-    validate = MagicMock()
-    validate.json.return_value = {"supported_models": ["m"]}
-    transport.get.return_value = validate
-    reply = MagicMock(status_code=200)
-    reply.json.return_value = {
-        "choices": [{"message": {"content": '{"answer": "a", "count": 1}'}}]
-    }
-    transport.post.return_value = reply
-    patcher = patch(f"{module}.httpx", standin_httpx(transport))
-    patcher.start()
-    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-    names = {"max_tokens", "stop", *(("response_schema",) if declared else ())}
-    adapter = LoadBalancerAdapter(
-        manager_ip="10.0.0.1",
-        model="m",
-        port=8123,
-        preload_model=False,
-        verbose=False,
-        generation_options=names,
-    )
-    adapter._patcher = patcher
-    adapter._transport = transport
+    model, transport = _scripted_load_balancer(declared)
     return (
-        adapter,
+        model,
         lambda: bool(transport.post.called),
         lambda: transport.post.call_args.kwargs["json"]["response_format"],
     )
@@ -144,7 +147,8 @@ def _load_balancer(declared=True):
 def _huggingface():
     from fairlib.modules.mal import huggingface_adapter
 
-    adapter, sent = _ADAPTERS["huggingface"]()
+    model, sent = _ADAPTERS["huggingface"]()
+    adapter = adapter_of(model)
     compiled = []
 
     class _Compiler:
@@ -166,13 +170,12 @@ def _huggingface():
     )
     patcher.start()
     processor.start()
-    adapter._patcher = SimpleNamespace(stop=lambda: (patcher.stop(), processor.stop()))
 
     def wire():
-        call = adapter.generator.call_args
+        call = adapter.model.generate.call_args
         return {"compiled": compiled[-1], "processors": call.kwargs["logits_processor"]}
 
-    return adapter, sent, wire
+    return model, sent, wire
 
 
 _WITH_SCHEMA = {
@@ -199,13 +202,15 @@ _EXPECTED_WIRE = {
 }
 
 
+def _bounded(coroutine):
+    """Run coroutine to its end, or fail the test when it does not end in time."""
+    return asyncio.run(asyncio.wait_for(coroutine, 30))
+
+
 @pytest.fixture
 def built(request):
-    made = _WITH_SCHEMA[request.param]()
-    yield made
-    patcher = getattr(made[0], "_patcher", None)
-    if patcher is not None:
-        patcher.stop()
+    yield _WITH_SCHEMA[request.param]()
+    patch.stopall()
 
 
 @pytest.mark.parametrize("built", sorted(_WITH_SCHEMA), indirect=True)
@@ -218,7 +223,7 @@ def test_each_adapter_declares_response_schema(built):
 def test_the_schema_reaches_the_provider_field_in_the_dialect(built, request):
     adapter, sent, wire = built
     name = request.node.callspec.params["built"]
-    asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
+    _bounded(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
     assert sent()
     if name == "ollama":
         body = wire()
@@ -233,8 +238,10 @@ def test_the_schema_reaches_the_provider_field_in_the_dialect(built, request):
 @pytest.mark.parametrize("built", sorted(_WITH_SCHEMA), indirect=True)
 def test_a_schema_the_dialect_cannot_express_is_refused_before_the_transport(built):
     adapter, sent, _ = built
-    with pytest.raises(ConfigurationError, match="cannot express the keyword 'x-note'"):
-        asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=_INEXPRESSIBLE))
+    with pytest.raises(
+        ConfigurationError, match="cannot express the keyword 'contains'"
+    ):
+        _bounded(adapter.ainvoke(_MESSAGES, response_schema=_INEXPRESSIBLE))
     assert not sent()
     assert adapter.response_schema_refusal(_INEXPRESSIBLE) is not None
     assert adapter.response_schema_refusal(_SCHEMA) is None
@@ -252,9 +259,9 @@ def test_construction_options_refuse_the_schema(name):
         "gemini": lambda options: __import__(
             "tests.modules.mal.test_gemini_adapter", fromlist=["_make_adapter"]
         )._make_adapter(options=options),
-        "huggingface": lambda options: __import__(
-            "tests.modules.mal.test_huggingface_adapter", fromlist=["_make_adapter"]
-        )._make_adapter(options=options),
+        "huggingface": lambda options: ChatModel(
+            adapter_of(_ADAPTERS["huggingface"]()[0]), options=options
+        ),
         "ollama": lambda options: __import__(
             "tests.modules.mal.test_ollama_adapter", fromlist=["_make_adapter"]
         )._make_adapter(options=options),
@@ -265,53 +272,39 @@ def test_construction_options_refuse_the_schema(name):
 
 
 def _load_balancer_with_options(options):
-    from tests.modules.mal.lb_transport import patched_transport
+    from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-    with patched_transport() as transport:
-        validate = MagicMock()
-        validate.json.return_value = {"supported_models": ["m"]}
-        transport.get.return_value = validate
-        from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
-
-        return LoadBalancerAdapter(
-            manager_ip="10.0.0.1",
-            model="m",
-            preload_model=False,
-            verbose=False,
-            generation_options={"max_tokens", "response_schema"},
-            options=options,
-        )
+    return ChatModel(
+        LoadBalancerAdapter(
+            "10.0.0.1", "m", generation_options={"max_tokens", "response_schema"}
+        ),
+        options=options,
+    )
 
 
 def test_a_load_balancer_that_does_not_declare_it_refuses_the_call():
     adapter, sent, _ = _load_balancer(declared=False)
-    try:
-        assert adapter.response_schema_refusal(_SCHEMA) == (
-            "LoadBalancerAdapter does not declare response_schema"
-        )
-        with pytest.raises(ConfigurationError, match="does not carry"):
-            adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
-        assert not sent()
-    finally:
-        adapter._patcher.stop()
+    assert adapter.response_schema_refusal(_SCHEMA) == (
+        "this adapter names no response_schema dialect"
+    )
+    with pytest.raises(ConfigurationError, match="does not carry"):
+        _bounded(adapter.ainvoke(_MESSAGES, response_schema=_SCHEMA))
+    assert not sent()
 
 
 def test_openai_removes_the_null_it_added_from_the_reply():
-    adapter, _, _ = _openai()
     reply = _openai_reply()
     reply.choices[0].message.content = '{"answer": "a", "count": null}'
-    adapter.async_client.chat.completions.create.side_effect = AsyncMock(
-        return_value=reply
-    )
+    adapter, _, _ = _openai(reply)
     schema = {**_SCHEMA, "required": ["answer"]}
-    message = asyncio.run(adapter.ainvoke(_MESSAGES, response_schema=schema))
-    assert json.loads(message.content) == {"answer": "a"}
+    message = _bounded(adapter.ainvoke(_MESSAGES, response_schema=schema))
+    assert json.loads(message.text) == {"answer": "a"}
 
 
 def test_gemini_refuses_a_schema_beside_another_mime_type():
     adapter, sent, _ = _gemini()
     with pytest.raises(ConfigurationError, match="application/json"):
-        asyncio.run(
+        _bounded(
             adapter.ainvoke(
                 _MESSAGES, response_schema=_SCHEMA, response_mime_type="text/plain"
             )
@@ -321,7 +314,7 @@ def test_gemini_refuses_a_schema_beside_another_mime_type():
 
 def test_gemini_carries_the_synonym_like_the_neutral_name():
     adapter, _, wire = _gemini()
-    asyncio.run(adapter.ainvoke(_MESSAGES, response_json_schema=_SCHEMA))
+    _bounded(adapter.ainvoke(_MESSAGES, response_json_schema=_SCHEMA))
     assert wire() == _EXPECTED_WIRE["gemini"]
 
 
@@ -329,29 +322,32 @@ def test_the_huggingface_adapter_without_the_grammar_backend_refuses_the_call():
     from fairlib.modules.mal import huggingface_adapter
 
     with patch.object(huggingface_adapter, "GRAMMAR_INSTALLED", False):
-        adapter, sent = _ADAPTERS["huggingface"]()
-        assert adapter.response_schema_refusal(_SCHEMA) == (
-            "HuggingFaceAdapter does not declare response_schema"
-        )
+        model, sent = _ADAPTERS["huggingface"]()
+        capabilities = adapter_of(model).get_model_capabilities()
+        assert "response_schema" not in capabilities.generation_options
         with pytest.raises(ConfigurationError, match="does not carry"):
-            adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
+            asyncio.run(
+                asyncio.wait_for(model.ainvoke(_MESSAGES, response_schema=_SCHEMA), 30)
+            )
     assert not sent()
 
 
 def test_the_huggingface_adapter_names_a_compile_failure_typed():
-    adapter, sent, _ = _huggingface()
+    model, sent, _ = _huggingface()
     try:
 
         class _Failing:
             def compile_json_schema(self, text, any_whitespace=True):
                 raise RuntimeError("bad grammar")
 
-        adapter._grammar_compiler = lambda: _Failing()
+        adapter_of(model)._grammar_compiler = lambda: _Failing()
         with pytest.raises(ConfigurationError, match="could not compile"):
-            adapter.invoke(_MESSAGES, response_schema=_SCHEMA)
+            asyncio.run(
+                asyncio.wait_for(model.ainvoke(_MESSAGES, response_schema=_SCHEMA), 30)
+            )
         assert not sent()
     finally:
-        adapter._patcher.stop()
+        patch.stopall()
 
 
 def _real_compiler():
@@ -365,7 +361,7 @@ def test_the_huggingface_processor_is_fresh_per_call_over_one_compiled_grammar()
     xgrammar, compiler = _real_compiler()
     from xgrammar.contrib.hf import LogitsProcessor
 
-    adapter, _ = _ADAPTERS["huggingface"]()
+    adapter = adapter_of(_ADAPTERS["huggingface"]()[0])
     adapter._grammar_compiler = lambda: compiler
     first = adapter._schema_processors(_SCHEMA)
     second = adapter._schema_processors(_SCHEMA)
@@ -384,7 +380,7 @@ def test_the_huggingface_grammar_takes_only_replies_the_schema_takes():
             seen["grammar"] = compiler.compile_json_schema(text, **kwargs)
             return seen["grammar"]
 
-    adapter, _ = _ADAPTERS["huggingface"]()
+    adapter = adapter_of(_ADAPTERS["huggingface"]()[0])
     adapter._grammar_compiler = lambda: _Spy()
     adapter._schema_processors(_SCHEMA)
     assert seen["kwargs"] == {"any_whitespace": False}
@@ -398,3 +394,16 @@ def test_the_huggingface_grammar_takes_only_replies_the_schema_takes():
     assert accepts('{"answer": "a", "count": 3}')
     assert not accepts('{"answer": "a", "count": 3, "extra": 1}')
     assert not accepts('{"answer": "a"}')
+
+
+def test_two_prepares_of_a_schema_that_adds_nulls_give_equal_payloads():
+    from tests.modules.mal.test_openai_adapter import _make_adapter
+
+    _, mocks = _make_adapter()
+    request = ModelRequest(
+        tuple(_MESSAGES), response_schema={**_SCHEMA, "required": ["answer"]}
+    )
+    first = mocks["adapter"].prepare(request, stream=False).payload
+    second = mocks["adapter"].prepare(request, stream=False).payload
+    assert first["strict_schema"].adds_nulls
+    assert first == second

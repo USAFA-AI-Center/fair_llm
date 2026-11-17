@@ -1,14 +1,13 @@
-# <NEEDS_WORK>
-# fairlib.modules.action/tools/code_execution_tool.py
+# fairlib/modules/action/tools/code_execution_tool.py
 """
 Code execution tool.
 
 Runs a pytest test module of the tool's root in an isolated child, against
 the code the root holds. The tool itself runs in the agent's process: it
 reads every file of its root there and runs fairlib's driver,
-code_drivers.run_tests, through the security manager's arun_bounded at
+code_drivers.run_tests, through the call's workspace, run_entry_point at
 IsolationLevel.ISOLATED. The files reach the driver as its arguments, plain
-data. The driver checks its own confinement, writes the files as copies in
+data. The driver reads its level, writes the files as copies in
 a run directory of its own, runs pytest in-process on the test module there
 with OutcomeCounter, a plugin that counts the test outcomes, and returns the
 exit code, the counts and the report, which become a CodeTestReport here.
@@ -21,9 +20,9 @@ from pydantic import AfterValidator, BaseModel, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ConfigurationError, ResourceBoundExceededError
-from fairlib.core.interfaces.tools import ToolOutput
 from fairlib.core.limits import bounded
 from fairlib.core.sandbox import Bound, BoundedResult
+from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedCodeTool,
     checked_relative_path,
@@ -72,7 +71,10 @@ class CodeTestReport(ToolOutput):
     passed is true only when the driver ran to its end, pytest exited 0, at
     least one test was collected, every collected test passed, and none
     failed, errored, was skipped or was marked as an expected failure. A
-    run the wall bound ended has timed_out true and exit_code -1. A run
+    run the wall bound ended has timed_out true and exit_code -1, an empty
+    stdout, and a stderr holding a note naming the bound after anything
+    that reached the child's descriptors past pytest's capture; the report
+    pytest was building is lost with the child. A run
     that produced no pytest exit code (a raise in the child, or a result
     the driver did not leave) has exit_code -1, passed false and timed_out
     false. The counts are zero for a run that produced none.
@@ -229,24 +231,27 @@ class CodeExecutionTool(RootedCodeTool):
     of the root or to a directory, a broken link, a special file, an
     unreadable file and files past what one run may send are refused, typed
     and naming the path; nothing is skipped silently. The files reach the
-    child through the security manager bound for the dispatch (the executor
-    binds its own): its arun_bounded runs fairlib's driver,
-    code_drivers.run_tests, at IsolationLevel.ISOLATED, which runs on Linux
-    x86_64 with Landlock ABI 4 or later and seccomp. The driver checks its
-    own confinement, so the run needs fairlib's isolated worker, as
-    ShellTool does. The driver runs pytest on the test file as python -m
-    pytest <test_file> would from the root, so the test imports the code
-    under test by its own module name. The child is never granted the root,
-    by design: pytest and the code under test work on copies in the child's
-    own run directory, so the code cannot change the test file, the
-    submission or anything else in the root. Where no manager is bound, or
-    it cannot reach that level, the call raises SandboxUnavailableError.
-    pytest must be installed in the agent's environment; the child imports
-    it from there.
+    child through the call's workspace, which the executor builds from its
+    security manager: the tool declares exec_isolation as
+    IsolationLevel.ISOLATED, and context.workspace.run_entry_point runs
+    fairlib's driver, code_drivers.run_tests, at that level on the manager's
+    workspace, held to one BoundedRunEvent. The driver reads the level it
+    runs at and refuses below it. It runs pytest on the test file as
+    python -m pytest <test_file> would from the root, so the test imports
+    the code under test by its own module name. The child is never granted
+    the root, by design: pytest and the code under test work on copies in
+    the child's own run directory, so the code cannot change the test file,
+    the submission or anything else in the root. Where no manager is bound,
+    or its workspace cannot reach that level, the workspace refuses the call
+    with SandboxUnavailableError. pytest must be installed in the agent's
+    environment; the child imports it from there.
 
     wall_seconds is required and greater than 0, a deliberate exception to
     fairlib's limits being off by default, for the code-running tools only:
     a run with no wall bound never returns from code that loops forever.
+    The workspace clamps it to the manager's compute_bounds=, limits.compute
+    and an entry named for the tool under bounded_tools= or
+    limits.compute.tools.
 
     Exactly three outcomes are a grade: the driver's report, a raise in
     the child (not passed) and a run the wall bound ended (timed_out). The
@@ -254,7 +259,7 @@ class CodeExecutionTool(RootedCodeTool):
     and passed: a skip, an expected failure, or a run that collected
     nothing is not a pass. Each test counts once however many subtests it
     runs, and a failing subtest fails its test. Every other failure of the
-    run passes through as the manager raised it and is never a grade:
+    run passes through as the workspace raised it and is never a grade:
     SandboxWorkerError when the child died outside the tests (os._exit in
     the submission included), SandboxUnavailableError,
     ResourceBoundExceededError for any bound but the wall, and
@@ -300,13 +305,15 @@ class CodeExecutionTool(RootedCodeTool):
     input_schema = CodeExecutionInput
     output_schema = CodeTestReport
 
-    async def acall(self, tool_input: CodeExecutionInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: CodeExecutionInput, context: ToolCallContext
+    ) -> ToolOutput:
         """Run the test file in an isolated child on copies of the root.
 
         Raises:
-            SandboxUnavailableError: No security manager is bound, it
-                cannot run a child at the isolated level on this host, or
-                its result reports a weaker level.
+            SandboxUnavailableError: The call's workspace holds no backend,
+                as with no security manager bound, it cannot run a child at
+                the isolated level, or its result reports a weaker level.
             ConfigurationError: pytest is not installed, or the driver
                 reported that it could not set the run up in the child.
             ToolInvocationError: The test file is missing, outside the
@@ -318,8 +325,6 @@ class CodeExecutionTool(RootedCodeTool):
                 raised anywhere in the driver, a test or the collection
                 included.
         """
-        # A missing manager is refused before pytest is looked for.
-        self._bound_manager()
         if importlib.util.find_spec("pytest") is None:
             raise ConfigurationError(
                 f"{self.name} runs the tests with pytest, which is not installed "
@@ -327,8 +332,10 @@ class CodeExecutionTool(RootedCodeTool):
             )
         test_file, files = await self._case_files(tool_input.test_file)
         try:
-            result = await self._run_driver(
-                _TESTS_DRIVER, {"files": files, "test_file": test_file}
+            result = await context.workspace.run_entry_point(
+                _TESTS_DRIVER,
+                {"files": files, "test_file": test_file},
+                limits=self._bounds,
             )
         except ResourceBoundExceededError as exc:
             if exc.bound is not Bound.WALL:
@@ -336,7 +343,7 @@ class CodeExecutionTool(RootedCodeTool):
             return CodeTestReport(
                 exit_code=-1,
                 passed=False,
-                stdout=exc.stdout or "",
+                stdout="",
                 stderr=wall_stop_text(exc),
                 timed_out=True,
             )

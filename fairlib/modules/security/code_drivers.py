@@ -1,12 +1,12 @@
-# <NOT_REVIEWED>
+# fairlib/modules/security/code_drivers.py
 """The drivers fairlib's code tools run inside an isolated child, and their helpers.
 
 RunPythonTool runs run_script, and CodeExecutionTool runs run_tests, through
-its security manager's arun_bounded at IsolationLevel.ISOLATED. A driver is
+the run_entry_point of its call's workspace at IsolationLevel.ISOLATED. A driver is
 fairlib's own code, registered with bounded_entry_point; the files it runs
-are the model's. Before it writes anything it checks, as run_code does, that
-the process it runs in is confined (confinement_gap), and refuses otherwise,
-so anywhere but in a confined child it runs nothing.
+are the model's. Before it writes anything it reads the level
+it runs at (current_isolation), and refuses below IsolationLevel.ISOLATED, so
+anywhere but in a child at that level it runs nothing.
 
 The helpers are shared by the tools and the drivers: tail keeps the end of a
 captured stream, the cap a tool's report and its driver both apply;
@@ -27,7 +27,7 @@ from typing import Any, Mapping
 from fairlib.core.errors import SandboxUnavailableError
 from fairlib.core.limits import exact_isinstance, exception_text, exception_type_name
 from fairlib.core.sandbox import IsolationLevel, JsonValue, bounded_entry_point
-from fairlib.modules.security.code_run import confinement_gap
+from fairlib.core.security_context import current_isolation
 
 __all__ = [
     "RAISED_TEXT_CHARS",
@@ -98,13 +98,14 @@ def relative_paths(text: str, directory: str) -> str:
     return text.replace(directory + os.sep, "").replace(directory, ".")
 
 
-def _refuse_unconfined() -> None:
-    """Raise SandboxUnavailableError unless this process is confined at the isolated level."""
-    gap = confinement_gap()
-    if gap is not None:
+def _refuse_below_isolated() -> None:
+    """Raise SandboxUnavailableError unless this process runs at the isolated level."""
+    level = current_isolation()
+    if level is not IsolationLevel.ISOLATED:
+        shown = "no level" if level is None else f"the {level.value} level"
         raise SandboxUnavailableError(
-            "A code tool's driver runs only in a child confined at the isolated "
-            f"level, and this one is not: {gap}. Nothing was run.",
+            "A code tool's driver runs only in a child at the isolated level, and "
+            f"this process runs at {shown}. Nothing was run.",
             required=IsolationLevel.ISOLATED,
             available=(),
         )
@@ -143,7 +144,7 @@ def run_script(files: Mapping[str, str], entry: str) -> dict[str, JsonValue]:
     """Run the file entry of files as python <entry> would, and return how it ended.
 
     Refused with SandboxUnavailableError, before anything is written, when
-    this process is not confined at the isolated level. files maps each
+    this process does not run at the isolated level. files maps each
     root-relative path to the file's bytes as base64 text, and entry is the
     root-relative path of the file to run. Every file is written into a run
     subdirectory of the working directory, keeping the relative paths, so
@@ -161,7 +162,7 @@ def run_script(files: Mapping[str, str], entry: str) -> dict[str, JsonValue]:
     frame on, and is 1. A MemoryError is not caught, so the run's memory
     bound, not the entry, is what the worker reports.
     """
-    _refuse_unconfined()
+    _refuse_below_isolated()
     import runpy
 
     run_dir = os.path.join(os.getcwd(), _RUN_DIRECTORY)
@@ -265,7 +266,7 @@ def run_tests(files: Mapping[str, str], test_file: str) -> dict[str, JsonValue]:
     """Run the test module test_file of files as python -m pytest would, and return how it ended.
 
     Refused with SandboxUnavailableError, before anything is written, when
-    this process is not confined at the isolated level. files maps each
+    this process does not run at the isolated level. files maps each
     root-relative path to the file's bytes as base64 text, and test_file is
     the root-relative path of the test module. It first sets the run up: it
     writes the files as copies into a case directory under a run
@@ -292,7 +293,7 @@ def run_tests(files: Mapping[str, str], test_file: str) -> dict[str, JsonValue]:
     MemoryError, so the run's memory bound, not the tests or the set-up, is
     what the worker reports.
     """
-    _refuse_unconfined()
+    _refuse_below_isolated()
     try:
         run_dir = os.path.join(os.getcwd(), _RUN_DIRECTORY)
         case_dir = os.path.join(run_dir, _CASE_DIRECTORY)

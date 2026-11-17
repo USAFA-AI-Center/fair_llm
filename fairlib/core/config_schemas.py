@@ -1,5 +1,7 @@
-# <NOT_REVIEWED>
+# fairlib/core/config_schemas.py
+import ipaddress
 import os
+from collections.abc import Mapping
 from typing import (
     Annotated,
     Any,
@@ -10,25 +12,30 @@ from typing import (
     Optional,
     Tuple,
 )
+from urllib.parse import urlparse
 
 from pydantic import (
     AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     StrictBool,
     StrictInt,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 from pydantic_core import PydanticCustomError
 
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.limits import (
     _COUNT_CEILING,
     _SECONDS_CEILING,
     exception_text,
     optional_float,
 )
+from fairlib.core.sandbox import task_bound_refusal
 
 """Pydantic schemas for settings.yml; AppSettings is the validated root."""
 
@@ -50,7 +57,10 @@ class ModelSettings(BaseModel):
     """One named model entry in the models map."""
 
     provider: str
-    """The provider name, such as openai, anthropic, gemini, or ollama."""
+    """The provider name, such as openai, anthropic, gemini, or ollama.
+
+    Or one given in ModelManager's providers.
+    """
 
     model_name: str
     """The provider's model identifier."""
@@ -62,11 +72,15 @@ class ModelSettings(BaseModel):
     """Maximum tokens to generate. None means the adapter default applies."""
 
     kwargs: Dict[str, Any] = Field(default_factory=dict)
-    """Additional keyword arguments passed to the selected MAL adapter."""
+    """Keyword arguments for the adapter.
+
+    Except options, capture_rendered_prompt, timeout and max_retries, which its
+    ChatModel holds.
+    """
 
 
 class GrantsSettings(BaseModel):
-    """The capability bag BasicSecurityManager.from_settings attaches: what it grants, default-deny.
+    """The capability bag SecurityManager.from_settings attaches: what it grants, default-deny.
 
     Each list holds grants as CapabilityBag.from_grants reads them. A path
     prefix is absolute after a leading ~ is expanded against the loading
@@ -131,7 +145,6 @@ class GrantsSettings(BaseModel):
     def _host_grant(cls, values: List[str]) -> List[str]:
         """Refuse a host the capability bag's own parser cannot read."""
         from fairlib.core.capability_bag import CapabilityBag
-        from fairlib.core.errors import ConfigurationError
 
         for value in values:
             try:
@@ -156,7 +169,7 @@ class SecuritySettings(BaseModel):
     """Allowlist of (host, port) pairs, ports 0..65535; when set, other egress is refused."""
 
     grants: Optional[GrantsSettings] = None
-    """The capability bag BasicSecurityManager.from_settings attaches; None enforces no grants."""
+    """The capability bag SecurityManager.from_settings attaches; None enforces no grants."""
 
 
 # RAG system configuration
@@ -226,18 +239,34 @@ class LLMSettings(BaseModel):
     timeout: int = Field(default=120, ge=10, le=_COUNT_CEILING)
     """Timeout in seconds for LLM calls"""
 
+    max_retries: int = Field(default=0, ge=0, le=_COUNT_CEILING)
+    """How many times one model call is resent after a retryable failure; 0 disables."""
+
+    retry_backoff_seconds: float = Field(default=0.5, gt=0)
+    """The first wait before a resend, doubling each time; a failure's retry_after beats it."""
+
 
 # MCP configuration
 
 
 class MCPServerConfig(BaseModel):
-    """One MCP server connection, over stdio (subprocess) or SSE (HTTP)."""
+    """One MCP server connection: a stdio subprocess, or an HTTP server over
+    the SSE or the Streamable HTTP transport.
+
+    The fields are held to the transport when the config is built: a stdio
+    config names a command and no HTTP field; an HTTP config names an http or
+    https URL with a host and no stdio field. A credential travels only as
+    auth_token, so an Authorization header is refused, as is a header name or
+    value holding a line break. A token is sent over plain http only to a
+    loopback host (localhost, 127.0.0.0/8, ::1).
+    """
 
     name: str
     """Unique identifier for this MCP server."""
 
-    transport: Literal["stdio", "sse"] = "stdio"
-    """Transport type: stdio for a subprocess, sse for HTTP SSE."""
+    transport: Literal["stdio", "sse", "streamable_http"] = "stdio"
+    """Transport type: stdio for a subprocess, sse for an HTTP server over the
+    SSE transport, streamable_http for one over the Streamable HTTP transport."""
 
     # stdio transport
     command: Optional[str] = None
@@ -249,9 +278,18 @@ class MCPServerConfig(BaseModel):
     env: Optional[Dict[str, str]] = None
     """Environment variables to pass to the subprocess."""
 
-    # SSE transport
+    # HTTP transports (sse, streamable_http)
     url: Optional[str] = None
-    """URL for SSE transport."""
+    """The server's endpoint URL, http or https, for the sse and streamable_http transports."""
+
+    headers: Optional[Dict[str, str]] = None
+    """Extra request headers both HTTP transports send on every request. Never
+    a credential: Authorization is refused, since a credential is auth_token."""
+
+    auth_token: Optional[SecretStr] = None
+    """A bearer token both HTTP transports send as Authorization: Bearer on
+    every request. A SecretStr: repr, str and a JSON dump of the config show
+    a mask, never the token."""
 
     # Common options
     timeout: int = Field(default=30, ge=1, le=_COUNT_CEILING)
@@ -266,6 +304,167 @@ class MCPServerConfig(BaseModel):
 
     max_tools_per_server: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Tools registered from this server; the overflow is dropped with a warning. 0 = unlimited."""
+
+    output_media: frozenset[str] = frozenset()
+    """The media types, such as image/png, of this server's image and audio
+    results that reach the model as media; each needs a model whose
+    input_media names it. Any other non-text block reaches it as a line naming
+    its type and size. Empty, the default, declares none."""
+
+    @model_validator(mode="after")
+    def _fields_fit_the_transport(self) -> "MCPServerConfig":
+        """Refuse a config whose fields do not fit its transport when it is built.
+
+        A missing command or URL, a field of the other transport, a URL
+        without an http or https scheme or without a host, an Authorization
+        header, a header holding a line break, and a token over plain http
+        to a host that is not loopback are each refused here, so a bad
+        pairing never reaches connect. The refusal is a ConfigurationError
+        naming the server and the rule, never a header value or the token:
+        a FairlibError leaves pydantic unwrapped, with no copy of the input.
+        """
+        if self.transport == "stdio":
+            if not self.command:
+                raise self._refusal(
+                    self.name,
+                    "command_required",
+                    "the stdio transport names the command that launches the server",
+                )
+            for field in ("url", "headers", "auth_token"):
+                if getattr(self, field) is not None:
+                    raise self._refusal(
+                        self.name,
+                        "http_field_on_stdio",
+                        f"'{field}' belongs to the sse and streamable_http "
+                        "transports; a stdio config holds command, args and env",
+                    )
+            return self
+        for field in ("command", "args", "env"):
+            if getattr(self, field) is not None:
+                raise self._refusal(
+                    self.name,
+                    "stdio_field_on_http",
+                    f"'{field}' belongs to the stdio transport; the "
+                    f"{self.transport} transport holds url, headers and auth_token",
+                )
+        if not self.url:
+            raise self._refusal(
+                self.name,
+                "url_required",
+                f"the {self.transport} transport names the server's URL",
+            )
+        parsed = urlparse(self.url)
+        if parsed.scheme not in ("http", "https"):
+            raise self._refusal(
+                self.name, "url_scheme", "the url's scheme is http or https"
+            )
+        if not parsed.hostname:
+            raise self._refusal(self.name, "url_host", "the server URL names a host")
+        for header, value in (self.headers or {}).items():
+            if header.lower() == "authorization":
+                raise self._refusal(
+                    self.name,
+                    "authorization_header",
+                    "a credential is 'auth_token', which is sent as the "
+                    "Authorization header; 'headers' cannot hold one",
+                )
+            if "\r" in header or "\n" in header or "\r" in value or "\n" in value:
+                raise self._refusal(
+                    self.name,
+                    "header_line_break",
+                    "a header name or value holds a line break",
+                )
+        if (
+            self.auth_token is not None
+            and parsed.scheme == "http"
+            and not _is_loopback_host(parsed.hostname)
+        ):
+            raise self._refusal(
+                self.name,
+                "token_over_plain_http",
+                "a bearer token travels over plain http only to a loopback host "
+                "(localhost, 127.0.0.0/8, ::1)",
+            )
+        return self
+
+    @model_validator(mode="before")
+    @classmethod
+    def _every_key_is_a_field(cls, data: Any) -> Any:
+        """Refuse an input holding a key the config does not declare.
+
+        A misspelt field is never dropped in silence, so a token under a
+        wrong name never leaves the config connecting without it. The
+        refusal names the unknown keys and no value; an input that is not a
+        mapping is refused without rendering it.
+        """
+        if not isinstance(data, Mapping):
+            raise cls._refusal(
+                None,
+                "not_a_mapping",
+                "an MCP server config is built from a mapping of field to value",
+            )
+        unknown = sorted(str(key) for key in data if key not in cls.model_fields)
+        if unknown:
+            named = ", ".join(f"'{key}'" for key in unknown)
+            raise cls._refusal(
+                data.get("name"),
+                "unknown_field",
+                f"{named}: not a field of an MCP server config; the fields are "
+                + ", ".join(cls.model_fields),
+            )
+        return data
+
+    @field_validator("auth_token", mode="before")
+    @classmethod
+    def _auth_token_is_a_str(cls, value: Any, info: ValidationInfo) -> Any:
+        """Refuse a token that is not a str or a SecretStr, naming the field
+        and no value, so a config rebuilt from another's dump keeps its token."""
+        if value is None or isinstance(value, (str, SecretStr)):
+            return value
+        raise cls._refusal(
+            info.data.get("name"),
+            "auth_token_type",
+            "'auth_token' is a str or a SecretStr",
+        )
+
+    @field_validator("headers", mode="before")
+    @classmethod
+    def _headers_map_str_to_str(cls, value: Any, info: ValidationInfo) -> Any:
+        """Refuse headers that are not a mapping of str to str, naming the
+        field and no key or value."""
+        if value is None or (
+            isinstance(value, Mapping)
+            and all(
+                isinstance(header, str) and isinstance(content, str)
+                for header, content in value.items()
+            )
+        ):
+            return value
+        raise cls._refusal(
+            info.data.get("name"),
+            "headers_type",
+            "'headers' is a mapping of header name to value, each a str",
+        )
+
+    @staticmethod
+    def _refusal(name: object, rule: str, text: str) -> ConfigurationError:
+        """The construction refusal for one rule, naming the server and the rule.
+
+        The server name is rendered only when it is a str, so the text holds
+        nothing else of the input.
+        """
+        server = f"MCP server '{name}'" if isinstance(name, str) else "MCP server"
+        return ConfigurationError(f"{server} ({rule}): {text}")
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    """True for localhost and a loopback IP address (127.0.0.0/8, ::1)."""
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
 
 
 # Main application settings
@@ -347,9 +546,9 @@ class BreakerSettings(BaseModel):
 class PlannerSettings(BaseModel):
     """How the ReAct planner asks its model for the next action.
 
-    The switch is read on every planner call, so a settings change reaches
-    a planner already built; a planner keyword given at construction beats
-    the setting.
+    A planner reads the switch once, when it is built, so a settings change
+    reaches the planners built after it; a planner keyword given at
+    construction beats the setting.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -435,7 +634,7 @@ class LoggingLimits(BaseModel):
 
 
 class MemoryLimits(BaseModel):
-    """Caps on text that compaction writes back into memory. 0 = unlimited or off."""
+    """Caps on text compaction writes into the session log. 0 = unlimited or off."""
 
     max_summary_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Characters of a model-written summary reinjected after compaction."""
@@ -443,8 +642,8 @@ class MemoryLimits(BaseModel):
     observation_snip_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Head plus tail characters kept when a long observation is snipped; 0 never snips."""
 
-    max_artifact_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Characters of a re-grounded artifact body."""
+    max_file_chars: int = Field(default=0, ge=0, le=_COUNT_CEILING)
+    """Characters of one file's body a FileContextProvider adds to a request."""
 
 
 class MCPLimits(BaseModel):
@@ -489,11 +688,11 @@ class FileLimits(BaseModel):
 
 
 class ShellLimits(BaseModel):
-    """Timeouts for the built-in shell tool, which runs in an isolated child.
+    """Timeouts for the built-in shell tool, whose commands run at the isolated level.
 
-    The timeout is enforced inside that child: at the timeout the command
-    and everything it started are ended and the partial output returns
-    marked timed out. 0 = no timeout.
+    The timeout is the command's wall: at the timeout the command and
+    everything it started are ended and the partial output returns marked
+    timed out. 0 = no timeout.
     """
 
     default_timeout_seconds: int = Field(default=0, ge=0, le=_SECONDS_CEILING)
@@ -516,12 +715,11 @@ class ShellLimits(BaseModel):
 
 
 def _task_bound(value: int) -> int:
-    """Refuse a task bound of 1: a child's leader and its watchdog thread are two."""
-    if value == 1:
+    """Refuse a task bound no child can start under."""
+    refusal = task_bound_refusal(value)
+    if refusal is not None:
         raise PydanticCustomError(
-            "task_bound_too_small",
-            "max_tasks must be 0 (unlimited) or at least 2: the child's leader "
-            "and its watchdog thread are two tasks",
+            "task_bound_too_small", "{reason}", {"reason": refusal}
         )
     return value
 
@@ -529,9 +727,11 @@ def _task_bound(value: int) -> int:
 class ComputeToolLimits(BaseModel):
     """The bounds of one tool named under limits.compute.tools.
 
-    Naming a tool here runs it in the bounded child whether or not the tool
-    declares an isolation level. Each field is that tool's own bound, held
-    beneath the global ceiling; 0 inherits the global value.
+    Naming a tool here runs it in the bounded child, unless the tool declares
+    exec_isolation and no isolation: such a tool stays in-process and the
+    entry bounds each run it starts through its workspace. Each field is that
+    tool's own bound, held beneath the global ceiling; 0 inherits the global
+    value.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -607,7 +807,8 @@ class ComputeLimits(BaseModel):
     unlimited. A user systemd scope enforces it, so a run with it set is
     refused where no user systemd session with the pids controller is
     available. A fork or a thread past it fails inside the child. The
-    child's leader and its watchdog thread are two tasks, so 1 is refused."""
+    child's leader, its watcher and the fork that starts the watcher are three
+    tasks at once, so 1 and 2 are refused."""
 
     @field_validator("max_tasks")
     @classmethod
@@ -629,9 +830,10 @@ class ComputeLimits(BaseModel):
     the 0 = unlimited rule and has no per-call override."""
 
     tools: Dict[str, ComputeToolLimits] = Field(default_factory=dict)
-    """Tools that run bounded by name, each with its own bounds beneath the
-    ceiling above. A tool that declares IsolationLevel.BOUNDED needs no
-    entry; an entry bounds a tool that declares nothing."""
+    """Per-tool bounds by name, each beneath the ceiling above. A tool that
+    declares IsolationLevel.BOUNDED needs no entry; an entry runs a tool that
+    declares nothing in the bounded child, and bounds each run a tool
+    declaring exec_isolation starts through its workspace."""
 
 
 class EventLimits(BaseModel):
@@ -672,6 +874,9 @@ class OrchestrationSettings(BaseModel):
     claim_lease_seconds: float = Field(default=300.0, gt=0)
     """Seconds a claim stays live without renew(); must be > 0."""
 
+    poll_seconds: float = Field(default=1.0, gt=0)
+    """Seconds JobRunner.run waits before it looks again when no job is pending; must be > 0."""
+
     max_attempts: int = Field(default=0, ge=0, le=_COUNT_CEILING)
     """Claim generations before dead-letter; 0 means unlimited."""
 
@@ -686,9 +891,9 @@ class PersistenceLimits(BaseModel):
     """Caps on the persisted files fairlib reads back. 0 = unlimited."""
 
     max_document_bytes: int = Field(default=0, ge=0, le=_COUNT_CEILING)
-    """Bytes a persisted JSON file may hold when it is read: a session,
-    checkpoint, day ledger and its deferred side files, work-queue job,
-    claim marker, or FAISS mapping. A longer file is refused with
+    """Bytes a persisted JSON file may hold when it is read: a session, day
+    ledger and its deferred side files, a FileJobStore job, or a FAISS
+    mapping. A longer file is refused with
     ConfigurationError naming it, after at most one byte past the cap is
     read. 0 = unlimited."""
 
@@ -821,8 +1026,8 @@ class AppSettings(BaseModel):
                 "mcp_removed",
                 "connects the MCP servers the section lists, which fairlib "
                 "does not read from settings; pass each MCPServerConfig to "
-                "MCPToolRegistry.add_server and combine the registries with "
-                "CompositeToolRegistry",
+                "MCPToolSource and add the source to the ToolRegistry with "
+                "add_source",
             ),
         )
         for key, error_type, effect in retired:

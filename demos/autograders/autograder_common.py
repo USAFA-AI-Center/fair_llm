@@ -1,15 +1,14 @@
-# <REVIEWED_APPROVED>
+# demos/autograders/autograder_common.py
 """
 Helpers the two committee autograder demos share.
 
 Overview:
-    create_agent builds one committee seat, a stateless SimpleAgent over its
-    tools. CaseClerk files each review a seat returns into the case folder
+    create_agent builds one committee seat, a SimpleAgent over its tools.
+    CaseClerk files each review a seat returns into the case folder
     and keeps the grade, both taken from the typed output a
     ToolCallPostEvent carries. watch_seat and show_schedule print what a
-    seat and the manager's scheduler do, assistant_turn writes one turn of
-    the manager's prompt examples, and format_report and score_line render
-    a grade as text.
+    seat and the manager's scheduler do, and format_report and score_line
+    render a grade as text.
 
 Used by:
     - demos/autograders/demo_committee_of_agents_coding_autograder.py
@@ -20,21 +19,20 @@ Used by:
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from fairlib import (
-    AbstractChatModel,
-    AbstractSecurityManager,
     AbstractTool,
     AgentEventBus,
+    ChatModel,
     FinalGrade,
     GradeResult,
     LoopGuardTrippedEvent,
     PlannerParseErrorEvent,
     ReActPlanner,
     RoleDefinition,
+    SecurityManager,
     SimpleAgent,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
@@ -42,22 +40,22 @@ from fairlib import (
     ToolExecutor,
     ToolRegistry,
     WorkerSummaryResult,
-    WorkingMemory,
 )
 
 
 def create_agent(
-    llm: AbstractChatModel,
+    llm: ChatModel,
     role_description: str,
     tools: List[AbstractTool],
     events: AgentEventBus,
     *,
-    security_manager: Optional[AbstractSecurityManager] = None,
+    security_manager: Optional[SecurityManager] = None,
 ) -> SimpleAgent:
-    """Build one committee seat: a stateless SimpleAgent over the given tools.
+    """Build one committee seat: a SimpleAgent over the given tools.
 
-    The seat is stateless, so every delegation is planned fresh instead of
-    against the history of the previous submissions' reviews.
+    The WorkerAgentTool that seats it runs every delegation on a fresh
+    session log, so each one is planned fresh instead of against the history
+    of the previous submissions' reviews.
 
     Args:
         security_manager: The manager the executor binds for every dispatch.
@@ -73,21 +71,9 @@ def create_agent(
     return SimpleAgent(
         llm,
         planner,
-        WorkingMemory(),
         tool_executor=executor,
-        stateless=True,
         events=events,
     )
-
-
-def assistant_turn(thought: str, *actions: Tuple[str, Dict[str, object]]) -> str:
-    """One manager turn of a prompt example: its thought and its tool calls.
-
-    Each action is a tool name and its input. The turn is written with
-    json.dumps, so an example is always the JSON the planner expects.
-    """
-    calls = [{"tool_name": name, "tool_input": args} for name, args in actions]
-    return "Assistant: " + json.dumps({"thought": thought, "actions": calls})
 
 
 def watch_seat(bus: AgentEventBus, seat: str) -> AgentEventBus:

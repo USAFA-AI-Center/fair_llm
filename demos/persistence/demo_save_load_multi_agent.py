@@ -1,9 +1,9 @@
-# <REVIEWED_APPROVED>
+# demos/persistence/demo_save_load_multi_agent.py
 """
 Save a manager and its workers to one file and load the whole team back.
 
 Overview:
-    A manager delegates to two workers: a Calculator with SafeCalculatorTool
+    A manager delegates to two workers: a Calculator with SimpleCalculatorTool
     and a Calculus worker with AdvancedCalculusTool. The team is saved to one
     YAML file, the file is read back as a typed MultiAgentConfigDocument and
     an outline of it is printed, and the team is loaded back from it. The
@@ -28,35 +28,38 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local,math]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/persistence/demo_save_load_multi_agent.py
 """
 
 import asyncio
+import os
 from pathlib import Path
 
 from fairlib import (
     AbstractTool,
     AdvancedCalculusTool,
     AgentFactory,
+    ChatModel,
     HuggingFaceAdapter,
     MultiAgentConfigDocument,
     PromptBuilder,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
     WorkerAgentTool,
-    WorkingMemory,
     build_worker_manager,
     load_multi_agent,
     save_multi_agent_config,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 QUESTIONS = [
     "What is 12 times 7?",
@@ -66,7 +69,7 @@ QUESTIONS = [
 OUTPUTS = Path(__file__).parent / "outputs"
 
 
-def build_worker(llm: HuggingFaceAdapter, tool: AbstractTool, role: str) -> SimpleAgent:
+def build_worker(llm: ChatModel, tool: AbstractTool, role: str) -> SimpleAgent:
     """A worker agent with one tool and a one-sentence role."""
     registry = ToolRegistry()
     registry.register_tool(tool)
@@ -76,9 +79,7 @@ def build_worker(llm: HuggingFaceAdapter, tool: AbstractTool, role: str) -> Simp
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=5,
-        stateless=True,
     )
 
 
@@ -91,12 +92,12 @@ def on_delegation(event: ToolCallPostEvent) -> None:
 async def main() -> None:
     OUTPUTS.mkdir(exist_ok=True)
     path = OUTPUTS / "math_team.yaml"
-    llm = HuggingFaceAdapter(
-        "qwen25-7b", options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     calculator = build_worker(
-        llm, SafeCalculatorTool(), "You are a calculator who does arithmetic."
+        llm, SimpleCalculatorTool(), "You are a calculator who does arithmetic."
     )
     calculus = build_worker(
         llm,
@@ -118,11 +119,11 @@ async def main() -> None:
         prompt_builder=manager_prompts,
     )
 
-    save_multi_agent_config(manager, str(path))
+    await save_multi_agent_config(manager, str(path))
     print(f"Saved the team to {path}\n")
     # read_document gives an AgentConfigDocument for one agent's file and a
     # MultiAgentConfigDocument for a team's.
-    document = AgentFactory.read_document(str(path))
+    document = await AgentFactory.read_document(str(path))
     print(f"{path.name} reads as a {type(document).__name__}.")
     if isinstance(document, MultiAgentConfigDocument):
         print("manager.workers in the file:")
@@ -133,9 +134,7 @@ async def main() -> None:
             role = worker.prompts.content.role_definition
             print(f"    prompts.content.role_definition: {role}")
 
-    # A tool of your own is loaded through AgentFactory(llm, tool_classes=...),
-    # which lists every class a file may build.
-    team = load_multi_agent(str(path), llm)
+    team = await load_multi_agent(str(path), llm)
     print(f"\nLoaded the team from {path.name}.")
     team.events.subscribe(ToolCallPostEvent, on_delegation)
 

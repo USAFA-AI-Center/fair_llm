@@ -1,4 +1,3 @@
-% <NOT_REVIEWED>
 \chapter{The FAIR Agentic Framework Explained}
 
 
@@ -149,7 +148,7 @@ major modules.
   the result into either a \texttt{(Thought, Action)} pair or a
   \texttt{FinalAnswer}. Prompt construction is handled by the prompting layer,
   especially \texttt{PromptBuilder} and the reusable prompt items defined in
-  \texttt{core/prompts.py}.
+  \texttt{core/prompts/}.
 \item
   \textbf{The model interface: the MAL layer.}
   FAIR uses message-oriented adapters so that the rest of the framework can talk
@@ -158,22 +157,24 @@ major modules.
 \item
   \textbf{The hands: tools and execution.}
   Tools give the agent ways to act on the world. A tool has a name, a
-  description, and a \texttt{use()} method. The \texttt{ToolRegistry} holds the
+  description, input and output schemas, and an async \texttt{acall()} method.
+  The \texttt{ToolRegistry} holds the
   available tools, and the \texttt{ToolExecutor} looks them up and runs them.
-  Built-in examples in the codebase include \texttt{SafeCalculatorTool},
+  Built-in examples in the codebase include \texttt{SimpleCalculatorTool},
   \texttt{RAGQueryTool}, \texttt{GradeEssayFromRubricTool},
   \texttt{GradeCodeFromRubricTool}, \texttt{CodeExecutionTool}, and
   \texttt{RunPythonTool}.
 \item
   \textbf{The memory: short-term and retrieval-oriented context.}
-  \texttt{WorkingMemory} stores the current conversation history. When longer
-  interactions need compression, \texttt{SummarizingMemory} provides an alternate
-  strategy. For grounded retrieval workflows, long-term knowledge can be stored
+  Every agent keeps the current conversation in its \texttt{SessionLog}. When
+  longer interactions need bounding, a compactor such as
+  \texttt{WindowCompactor} or \texttt{SummarizingCompactor} decides what the
+  model reads. For grounded retrieval workflows, long-term knowledge can be stored
   through vector-store-backed components such as \texttt{ChromaDBVectorStore} and
   \texttt{FaissVectorStore}.
 \item
   \textbf{The immune system: security and validation.}
-  \texttt{BasicSecurityManager} provides a simple validation hook, and the tool
+  \texttt{SecurityManager} provides a simple validation hook, and the tool
   executor can use it before sending model-generated input into a tool. This is
   useful, but it is not a substitute for real operational isolation. Sensitive
   tools still require careful deployment choices.
@@ -276,11 +277,11 @@ Consider a simple request from the calculator demo:
   it the expression as input.
 \item
   \textbf{Execute.} The \texttt{ToolExecutor} finds the calculator in the
-  registry and calls its \texttt{use()} method.
+  registry and awaits its \texttt{acall()} method.
 \item
-  \textbf{Observe.} The calculator returns a string result such as
-  ``The result of '(100 + 50) / 25' is 6.0''. The agent stores that as an
-  observation in memory.
+  \textbf{Observe.} The calculator returns a result that renders as
+  ``The result of '(100 + 50) / 25' is 6''. The agent stores that as an
+  observation in its session log.
 \item
   \textbf{Plan again.} Now the planner sees the observation and recognizes that
   it has what it needs. It emits a \texttt{FinalAnswer}.
@@ -311,8 +312,6 @@ A typical first agent setup follows a recognizable pattern:
 \item
   create a \texttt{ToolExecutor};
 \item
-  create a memory object such as \texttt{WorkingMemory};
-\item
   create a planner using the model and registry; and
 \item
   assemble everything into a \texttt{SimpleAgent}.
@@ -324,33 +323,34 @@ accident. Repetition is how the framework teaches you its architecture.
 \subsection{A Minimal First Example}\label{a-minimal-first-example}
 
 \begin{lstlisting}[language=Python]
+import asyncio
+
 from fairlib import (
+    ChatModel,
     HuggingFaceAdapter,
     ToolRegistry,
     ToolExecutor,
-    WorkingMemory,
     SimpleAgent,
     ReActPlanner,
     ReplyFormat,
-    SafeCalculatorTool,
+    SimpleCalculatorTool,
 )
 
-llm = HuggingFaceAdapter("dolphin3-qwen25-3b")
+llm = ChatModel(HuggingFaceAdapter("dolphin3-qwen25-3b"))
 
 registry = ToolRegistry()
-registry.register_tool(SafeCalculatorTool())
+registry.register_tool(SimpleCalculatorTool())
 
 executor = ToolExecutor(registry)
-memory = WorkingMemory()
 planner = ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE)
 
 agent = SimpleAgent(
     llm=llm,
     planner=planner,
     tool_executor=executor,
-    memory=memory,
     max_steps=5,
 )
+print(asyncio.run(agent.arun("What is (100 + 50) / 25?")))
 \end{lstlisting}
 
 That small block of code captures the heart of FAIR. Once you understand it,
@@ -367,7 +367,7 @@ As you work through the companion demos, ask the same questions each time:
 \item
   Which planner is being used, and why?
 \item
-  Is the agent stateful or stateless?
+  Does the agent carry its session log from run to run, or reset it?
 \item
   What role does memory play in this example?
 \item

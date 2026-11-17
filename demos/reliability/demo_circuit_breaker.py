@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/reliability/demo_circuit_breaker.py
 """
 A circuit breaker makes a failing provider fail fast, then lets it recover.
 
@@ -6,17 +6,19 @@ Overview:
     The demo puts a small proxy, opened by this file, between an OllamaAdapter
     and the running Ollama server. While its outage lasts, the proxy answers
     every request with HTTP 503 after a one second pause, the way an
-    overloaded server does. The adapter is built inside settings_overlay with
-    breaker.enabled set, so it guards its calls with a circuit breaker. Five
-    slow failures open the breaker, and the calls after that fail at once
+    overloaded server does. The ChatModel around that adapter is built inside
+    settings_overlay with breaker.enabled set, so the ChatModel holds a circuit
+    breaker around its calls and the adapter knows nothing of it. Five slow
+    failures open the breaker, and the calls after that fail at once
     without reaching the network. main() then ends the outage, waits out the
-    cooldown, and asks again: the breaker lets one probe request through to
+    cooldown, and asks again: the breaker lets one probe request (the
+    adapter's first request, which reads the model's details) through to
     the real server, the probe succeeds, the breaker closes, and the model
     answers.
 
 Teaches:
     - breaker.enabled, breaker.failure_threshold, breaker.cooldown_seconds:
-        the settings an adapter reads when it is built; settings_overlay sets
+        the settings a ChatModel reads when it is built; settings_overlay sets
         them for the construction only
     - BreakerStateChangeEvent: one per state change ("closed", "open",
         "half_open"), heard on the agent's bus while a run calls the model
@@ -47,15 +49,15 @@ import time
 
 from fairlib import (
     BreakerStateChangeEvent,
+    ChatModel,
     DegradedResponse,
     OllamaAdapter,
     ReActPlanner,
     SimpleAgent,
-    WorkingMemory,
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "llama3.1:8b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "llama3.1:8b")
 OLLAMA_PORT = 11434
 FAILURE_THRESHOLD = 5
 COOLDOWN_SECONDS = 10.0
@@ -155,26 +157,26 @@ class OutageProxy:
             upstream_writer.close()
 
 
-def show_state_change(event: BreakerStateChangeEvent) -> None:
-    """Print one breaker transition the adapter published."""
-    print(
-        f"  [event] breaker for {event.provider}: {event.old_state} -> "
-        f"{event.new_state} ({event.failure_count} failures in the window)"
-    )
+def show_state_changes(changes: list[BreakerStateChangeEvent]) -> None:
+    """Print the breaker transitions heard since the last call, then forget them."""
+    for event in changes:
+        print(
+            f"  [event] breaker for {event.provider}: {event.old_state} -> "
+            f"{event.new_state} ({event.failure_count} failures in the window)"
+        )
+    changes.clear()
 
 
-def build_agent(llm: OllamaAdapter) -> SimpleAgent:
-    """An agent with no tools over llm, printing the breaker's state changes."""
-    agent = SimpleAgent(
-        llm=llm, planner=ReActPlanner(llm), memory=WorkingMemory(), max_steps=3
-    )
-    agent.events.subscribe(BreakerStateChangeEvent, show_state_change)
+def build_agent(llm: ChatModel, changes: list[BreakerStateChangeEvent]) -> SimpleAgent:
+    """An agent with no tools over llm, collecting the breaker's state changes."""
+    agent = SimpleAgent(llm=llm, planner=ReActPlanner(llm), max_steps=3)
+    agent.events.subscribe(BreakerStateChangeEvent, changes.append)
     return agent
 
 
 async def main() -> None:
     async with OutageProxy() as proxy:
-        # The adapter reads the breaker settings when it is built, so the
+        # The ChatModel reads the breaker settings when it is built, so the
         # overlay only has to cover its construction.
         with settings_overlay(
             {
@@ -183,8 +185,13 @@ async def main() -> None:
                 "breaker.cooldown_seconds": COOLDOWN_SECONDS,
             }
         ):
-            llm = OllamaAdapter(model_name=MODEL_NAME, host=proxy.url, timeout=300)
-        agent = build_agent(llm)
+            llm = ChatModel(
+                OllamaAdapter(model_name=MODEL_NAME, host=proxy.url),
+                options={"temperature": 0.0},
+                timeout=300,
+            )
+        changes: list[BreakerStateChangeEvent] = []
+        agent = build_agent(llm, changes)
 
         print(f"Step 1: the provider is in an outage ({MODEL_NAME} behind a proxy)")
         for number in range(1, FAILURE_THRESHOLD + 4):
@@ -197,6 +204,7 @@ async def main() -> None:
                 if error.kind is DegradedResponse.Kind.CIRCUIT_OPEN:
                     line += f", retry after {error.retry_after:.1f} s"
                 print(line)
+            show_state_changes(changes)
 
         print("\nStep 2: the outage ends; the proxy forwards to Ollama")
         proxy.end_outage()
@@ -206,6 +214,7 @@ async def main() -> None:
         start = time.monotonic()
         answer = await agent.arun(QUESTION)
         print(f"  Answer after {time.monotonic() - start:.1f} s: {answer}")
+        show_state_changes(changes)
 
 
 if __name__ == "__main__":

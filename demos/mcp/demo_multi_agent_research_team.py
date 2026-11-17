@@ -1,9 +1,9 @@
-# <REVIEWED_APPROVED>
+# demos/mcp/demo_multi_agent_research_team.py
 """
 A manager agent leads a researcher, an analyst and a writer, with search over MCP.
 
 Overview:
-    Three stateless worker agents are wrapped as READ_ONLY tools: a researcher
+    Three worker agents are wrapped as READ_ONLY tools: a researcher
     whose only tools come from a Brave Search MCP server, an analyst with a
     calculator, and a writer with no tools. A manager built by
     build_worker_manager answers a scripted investment question, delegating
@@ -11,27 +11,29 @@ Overview:
     of input.
 
 Teaches:
-    - WorkerAgentTool: wraps an agent as a tool the manager delegates to
+    - WorkerAgentTool: wraps an agent as a tool the manager delegates to,
+        running each delegation on a fresh session log
     - build_worker_manager: builds the manager, a plain SimpleAgent over the
         worker tools
-    - MCPToolRegistry: gives a worker the tools an MCP server declares
+    - MCPToolSource: gives a worker the tools an MCP server declares
     - ToolBatchScheduledEvent, ToolCallPreEvent, ToolCallPostEvent: each
         delegation as seen on the event bus
 
 You will see:
     Each turn's scheduler groups, each delegation's subtask and result, the
     final report, and the manager's observations. A PARALLEL group holding the
-    price search and the fee calculation is the point.
+    price search and the fee calculation is the point. A scripted run the team
+    does not finish ends the demo with its error and exit status 1.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local,mcp]"
-    - Hardware: a GPU with about 30 GB
+    - Hardware: two GPUs, about 60 GB in total
     - Services: the Brave Search MCP server at http://localhost:8080/sse (set
         BRAVE_MCP_SSE_URL for another address), started with:
         docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" \\
           --name brave-search-mcp shoofio/brave-search-mcp-sse:latest
     - Keys: a Brave Search API key, given to the server as BRAVE_API_KEY
-    - Model: qwen25-14b
+    - Model: qwen3-coder-30b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/mcp/demo_multi_agent_research_team.py
@@ -45,32 +47,31 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from fairlib import (
-    OBSERVATION_MARKER_KEY,
-    AbstractToolRegistry,
     AgentEventBus,
+    ChatModel,
     FairlibError,
     HuggingFaceAdapter,
     MCPError,
     MCPServerConfig,
-    MCPToolRegistry,
+    MCPToolSource,
     PromptBuilder,
+    Provenance,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SideEffect,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
     ToolExecutor,
     ToolRegistry,
     WorkerAgentTool,
-    WorkingMemory,
     build_worker_manager,
-    has_marker,
 )
 
 DEFAULT_BRAVE_SSE_URL = "http://localhost:8080/sse"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 QUERY = (
     "I have $5,000 to invest. Find the current price of Bitcoin, and "
@@ -96,7 +97,7 @@ def print_section(title: str, width: int = 70):
 
 def create_worker_agent(
     llm,
-    registry: Optional[AbstractToolRegistry] = None,
+    registry: Optional[ToolRegistry] = None,
     max_steps: int = 5,
     role: Optional[str] = None,
 ):
@@ -104,13 +105,12 @@ def create_worker_agent(
     Factory function to create a specialized worker agent.
 
     This function demonstrates the standard pattern for building an agent:
-        1. Take the registry that holds the worker's tools (any
-           AbstractToolRegistry: a ToolRegistry of local tools, or an
-           MCPToolRegistry of the tools an MCP server declares)
+        1. Take the registry that holds the worker's tools (a ToolRegistry
+           of local tools, or one fed by an MCPToolSource of the tools a server
+           declares)
         2. Create a Planner with the registry
         3. Create a ToolExecutor with the planner's registry
-        4. Create WorkingMemory
-        5. Assemble into a SimpleAgent
+        4. Assemble into a SimpleAgent, which keeps its own session log
 
     Nothing here is manager-specific: this is the same construction a
     standalone agent uses. A worker only becomes delegable when it is
@@ -130,21 +130,14 @@ def create_worker_agent(
 
     executor = ToolExecutor(planner.tool_registry)
 
-    memory = WorkingMemory()
-
     return SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=memory,
         max_steps=max_steps,
-        stateless=True,  # Workers clear memory between delegations
     )
 
 
-# =================================================================
-# EVENT-BUS INSTRUMENTATION
-# =================================================================
 class DelegationReporter:
     """Bus subscriber narrating the manager's fan-out as it happens.
 
@@ -190,24 +183,23 @@ class DelegationReporter:
         )
 
 
-# =================================================================
-#  BUILDING THE RESEARCH TEAM
-# =================================================================
 def build_research_team(
-    llm, brave: MCPToolRegistry
+    llm, brave: MCPToolSource
 ) -> Tuple[SimpleAgent, DelegationReporter]:
     """Construct a 3-worker research team behind a fan-out manager."""
     print_section("BUILDING THE RESEARCH TEAM")
 
     # RESEARCHER: its only tools are the Brave Search MCP tools
-    researcher = create_worker_agent(llm, brave, max_steps=3)
+    researcher_tools = ToolRegistry()
+    researcher_tools.add_source(brave)
+    researcher = create_worker_agent(llm, researcher_tools, max_steps=3)
     print("    Researcher agent ready [Brave Search via MCP]")
 
-    # ANALYST: Uses SafeCalculatorTool for math
+    # ANALYST: Uses SimpleCalculatorTool for math
     analyst_tools = ToolRegistry()
-    analyst_tools.register_tool(SafeCalculatorTool())
+    analyst_tools.register_tool(SimpleCalculatorTool())
     analyst = create_worker_agent(llm, analyst_tools, max_steps=3)
-    print("    Analyst agent ready [SafeCalculatorTool]")
+    print("    Analyst agent ready [SimpleCalculatorTool]")
 
     # WRITER: No tools - relies on the LLM's own writing ability
     writer = create_worker_agent(
@@ -239,7 +231,7 @@ def build_research_team(
             description=(
                 "Delegate a math subtask, phrased as a complete request with "
                 "the numbers included, to an analyst whose only tool is a "
-                "safe calculator. It evaluates arithmetic expressions, "
+                "simple calculator. It evaluates arithmetic expressions, "
                 "percentages, and conversions. It cannot search the web and "
                 "cannot write reports."
             ),
@@ -294,23 +286,21 @@ def build_research_team(
     return manager, reporter
 
 
-# =================================================================
-#  RUNNING THE TEAM
-# =================================================================
 async def run_scripted_question(
     manager: SimpleAgent, reporter: DelegationReporter
-) -> None:
-    """Ask the team the scripted question and show how it was answered.
+) -> bool:
+    """Ask the team the scripted question and return whether it finished.
 
     The price search and the fee calculation are independent of each other,
     so the manager can delegate both in one turn and the executor runs them
     in parallel. The number of Bitcoin needs the price and the summary needs
-    every figure, so those should delegated in later turns.
+    every figure, so those should be delegated in later turns.
     """
     print_section("SCRIPTED QUESTION")
     print(f"\n  Query: {QUERY}")
     print("-" * 70)
 
+    finished = True
     try:
         result = await manager.arun(QUERY)
         print("\n" + "=" * 70)
@@ -319,15 +309,17 @@ async def run_scripted_question(
         print(result)
     except FairlibError as exc:
         print(f"\n  The team did not finish: {type(exc).__name__}: {exc}")
+        finished = False
 
     print("\n  Delegations this run (from the event bus):")
     for line in reporter.log:
         print(f"    {line}")
 
-    print("\n  Manager memory (one observation per delegation, in call order):")
-    for message in manager.memory.get_history():
-        if has_marker(message, OBSERVATION_MARKER_KEY):
-            print(f"    {message.content[:140]}")
+    print("\n  Manager transcript (one observation per delegation, in call order):")
+    for message in manager.transcript.messages:
+        if message.provenance is Provenance.OBSERVATION:
+            print(f"    {message.text}")
+    return finished
 
 
 async def run_interactive(manager: SimpleAgent) -> None:
@@ -368,16 +360,37 @@ async def main() -> int:
     """
     print_section("FAIR-LLM SHOWCASE: Multi-Agent Research Team")
 
-    # configure mcp tool registry
-    brave = MCPToolRegistry(tool_prefix="mcp")
+    # Holding the source keeps one connection across the team's delegations.
     sse_url = os.environ.get("BRAVE_MCP_SSE_URL", DEFAULT_BRAVE_SSE_URL)
-
-    try:
-        await brave.add_server(
+    brave = MCPToolSource(
+        [
             MCPServerConfig(
                 name="brave-search", transport="sse", url=sse_url, timeout=30
             )
-        )
+        ],
+        tool_prefix="mcp",
+    )
+    try:
+        # A source no block holds connects at the start of each run and closes at
+        # its end. Holding it lists the tools first and keeps one connection
+        # for the whole team's run.
+        async with brave:
+            print(f"    Connected at {sse_url}")
+            for name in brave.get_tools_by_server("brave-search"):
+                print(f"    - {name}")
+
+            # One model plays every seat. The manager's longest turn is a
+            # writer delegation carrying every figure, or the final report,
+            # so the budget holds both with room to spare.
+            llm = ChatModel(
+                HuggingFaceAdapter(MODEL_NAME, do_sample=False),
+                options={"max_tokens": 2048},
+            )
+            manager, reporter = build_research_team(llm, brave)
+            if not await run_scripted_question(manager, reporter):
+                return 1
+            await run_interactive(manager)
+            print("\n  Closing the MCP connection...")
     except MCPError as exc:
         print(f"\n  Brave Search MCP server not reachable at {sse_url}: {exc}")
         print("  The Researcher's only tools come from this server, so the demo")
@@ -386,24 +399,7 @@ async def main() -> int:
             '    docker run -d -p 8080:8080 -e BRAVE_API_KEY="YOUR_KEY" '
             "--name brave-search-mcp shoofio/brave-search-mcp-sse:latest"
         )
-        await brave.close_all()
         return 1
-    print(f"    Connected at {sse_url}")
-    for name in brave.get_all_tools():
-        print(f"    - {name}")
-
-    # From here on the MCP connection is open; finally closes it.
-    try:
-        llm = HuggingFaceAdapter(
-            "qwen25-14b", options={"max_tokens": 512, "do_sample": False}
-        )
-        manager, reporter = build_research_team(llm, brave)
-        await run_scripted_question(manager, reporter)
-        await run_interactive(manager)
-    finally:
-        print("\n  Closing the MCP connection...")
-        await brave.close_all()
-        print("    Brave Search (SSE) closed.")
 
     print_section("DEMO COMPLETE")
     return 0

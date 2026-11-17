@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # -----------------------------------------------------------------------------
 # FAIR-LLM Framework Configuration
 # -----------------------------------------------------------------------------
@@ -77,7 +76,7 @@ default_model: "openai_gpt4"
 
 # --- Security Settings ---
 security:
-  # The capability bag BasicSecurityManager.from_settings attaches (and the
+  # The capability bag SecurityManager.from_settings attaches (and the
   # agent factory's manager with it). null (the default) enforces no grants.
   # A block is default-deny: only what it lists is granted, and an empty
   # block (grants: {}) denies every tool, path, host and model.
@@ -111,6 +110,13 @@ rag_system:
 # --- LLM Configuration ---
 llm:
   timeout: 120
+  # Resends of one model call whose failure may clear by itself (rate limit,
+  # timeout, connection, 5xx), while none of its reply has reached the caller;
+  # 0 disables. Every resend publishes ModelRetryEvent.
+  max_retries: 0
+  # The first wait before a resend, in seconds, doubling each time. A failure's
+  # own retry_after beats it.
+  retry_backoff_seconds: 0.5
 
 # --- Tool Dispatch Configuration ---
 # How a turn's batch of tool calls is scheduled. Read-only calls may run
@@ -159,16 +165,17 @@ breaker:
 
 # --- Streaming Configuration ---
 # Stream model calls through the agent loop as typed events
-# (ModelStreamStartEvent / ModelStreamChunkEvent / ModelStreamEndEvent) so a
-# consumer can render tokens as they arrive. Disabled by default - the run's
-# return value is identical either way; streaming only changes how the model
-# call is consumed and observed.
+# (ModelStreamStartEvent / ModelStreamChunkEvent / ModelStreamAnswerEvent /
+# ModelStreamEndEvent) so a consumer can render tokens, or the final-answer
+# text the planner's filter recovers, as they arrive. Disabled by default -
+# the run's return value is identical either way; streaming only changes how
+# the model call is consumed and observed.
 streaming:
   enabled: false
 
 # --- Planner ---
-# How the ReAct planner asks its model for the next action. The switch is read
-# on every planner call; a planner keyword given at construction beats it.
+# How the ReAct planner asks its model for the next action. A planner reads the
+# switch once, when it is built; a planner keyword given at construction beats it.
 # constrained_decoding: a model that declares response_schema and can express
 # the planner's action schema is constrained to that schema (a route that
 # cannot fires ConstrainedDecodingDeclinedEvent and takes the text path). The
@@ -205,13 +212,13 @@ limits:
   memory:
     max_summary_chars: 0         # model-written summary reinjected after compaction
     observation_snip_chars: 0    # head + tail kept when snipping; 0 never snips
-    max_artifact_chars: 0        # re-grounded artifact body
+    max_file_chars: 0            # one file's body a FileContextProvider adds to a request
   mcp:
     max_schema_text_chars: 0     # one schema property description or field name
     max_tool_name_chars: 0       # server-declared tool name
   mal:
-    max_retry_after_seconds: 0   # ceiling on a provider-supplied Retry-After; 0 = adapter timeout bound
-    max_rendered_prompt_chars: 0 # rendered prompt a local adapter captures on ModelRequestEvent (capture_rendered_prompt)
+    max_retry_after_seconds: 0   # longest wait ChatModel gives a failure's retry_after before a resend; 0 = none
+    max_rendered_prompt_chars: 0 # rendered prompt a ChatModel captures on ModelRequestEvent (capture_rendered_prompt)
   documents:
     max_upload_name_chars: 0     # stored upload filename
     max_upload_mb: 0             # one uploaded file's content, in megabytes
@@ -223,8 +230,7 @@ limits:
     max_timeout_seconds: 0       # largest timeout a call may request; when set, a call left with no timeout (none passed and no default) is refused
   compute:
     # Ceilings on a bounded or isolated child process (a security manager's
-    # bounded run, a tool that declares an isolation level, and the code
-    # sandbox_code_execution runs).
+    # bounded run, and a tool that declares an isolation level).
     # A per-call ComputeBounds can tighten these values and never widen them.
     # Each count is at most 2**63 - 1 and each seconds value at most
     # 2**31 - 1; a larger value is refused at load.
@@ -242,10 +248,12 @@ limits:
     # still write many files, each under the bound, until wall_seconds.
     #
     # max_tasks is the systemd TasksMax of a user scope the child runs in,
-    # and it counts THREADS as well as processes: the child's own watchdog
-    # thread and every thread a library starts (a BLAS pool, a thread pool)
-    # count against it, so leave room above the processes you expect. A
-    # fork or thread start past it fails inside the child. It needs
+    # and it counts THREADS as well as processes: the child's own watcher
+    # process and every thread a library starts (a BLAS pool, a thread pool)
+    # count against it, so leave room above the processes you expect. 1 and 2
+    # are refused, since a child starts with three tasks at once: its leader,
+    # its watcher and the fork that starts the watcher. A fork or thread start
+    # past it fails inside the child. It needs
     # systemd-run and a user systemd session with the pids controller, which
     # a login session has (a service account needs lingering enabled);
     # without one a run with max_tasks set is refused with
@@ -259,19 +267,18 @@ limits:
     reply_bytes: 0               # child reply the parent reads; 0 = up to the protocol ceiling of 64 MiB
     request_bytes: 0             # one request sent to the child
     kill_grace_seconds: 0        # SIGTERM to SIGKILL; 0 = SIGKILL at once, the strictest value, not unlimited
-    # Tools that run in the bounded child by name, each with its own bounds
-    # beneath the ceiling above (0 on a field inherits the ceiling). A tool
-    # that declares isolation = IsolationLevel.BOUNDED needs no entry here;
-    # an entry bounds a tool that declares nothing, such as one you do not
-    # own. The bounded child holds no egress allowlist, so a tool that
+    # Per-tool bounds by name, each beneath the ceiling above (0 on a field
+    # inherits the ceiling). A tool that declares isolation =
+    # IsolationLevel.BOUNDED needs no entry here; an entry runs a tool that
+    # declares nothing, such as one you do not own, in the bounded child
+    # under its bounds. The bounded child holds no egress allowlist, so a tool that
     # reaches the network is refused; a manager's capability bag travels
-    # to the child and is enforced there. Do not name run_code_with_tests
-    # (CodeExecutionTool) or run_python (RunPythonTool) here: each already
-    # runs its work in a child of its own through the dispatch's manager.
-    # Named here, it runs inside a bounded child, and a bounded child does
-    # not start another: its own run is refused there with
-    # SandboxUnavailableError naming this setting, reported as the tool's
-    # failure.
+    # to the child and is enforced there. A tool that declares
+    # exec_isolation, such as shell (ShellTool), run_code_with_tests
+    # (CodeExecutionTool) or run_python (RunPythonTool), stays in the agent's
+    # process when named here: its entry bounds each run it starts through
+    # its workspace, and a tool's own wall_seconds or timeout holds where it
+    # is tighter.
     # Example:
     #   tools:
     #     advanced_calculus_tool: {cpu_seconds: 8, wall_seconds: 10}
@@ -287,17 +294,20 @@ limits:
     max_external_calls: 0        # EXTERNAL and EXTERNAL_READ tool calls per run; 0 = unlimited
     day_ledger_path: null        # shared JSON day ledger; null = process-local; a reserve or settle waits up to 30 s for another process's lock
   orchestration:
-    # Leased file work queue and CheckpointWorkRunner. claim_lease_seconds must
-    # be > 0. max_attempts defaults to 0 (unlimited); set a positive value to
-    # bound reclaim / release crash loops. Backoff is used after a restart.
+    # WorkQueue and JobRunner read this section when built. claim_lease_seconds
+    # must be > 0. max_attempts defaults to 0 (unlimited); set a positive value
+    # to bound reclaim / release crash loops. The backoff is the wait a queue
+    # writes on a job back to pending, which JobRunner waits before the retry.
+    # poll_seconds is how long JobRunner.run waits when no job is pending.
     claim_lease_seconds: 300
+    poll_seconds: 1.0
     max_attempts: 0
     base_backoff_seconds: 0.5
     max_backoff_seconds: 30.0
   persistence:
-    # Bytes a persisted JSON file (session, checkpoint, day ledger and its
-    # deferred side files, work-queue job, claim marker, FAISS mapping) may
-    # hold when read back; a longer file is refused. 0 = unlimited.
+    # Bytes a persisted JSON file (session, day ledger and its deferred side
+    # files, FileJobStore job, FAISS mapping) may hold when read
+    # back; a longer file is refused. 0 = unlimited.
     max_document_bytes: 0
 
 # --- Logging ---

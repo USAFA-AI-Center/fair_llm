@@ -1,3 +1,2 @@
-# <NOT_REVIEWED>
 present file first line
 present file second line

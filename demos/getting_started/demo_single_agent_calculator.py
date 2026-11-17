@@ -1,15 +1,16 @@
-# <REVIEWED_APPROVED>
+# demos/getting_started/demo_single_agent_calculator.py
 """
 The smallest complete agent: one model, one calculator tool, a chat loop.
 
 Overview:
     A SimpleAgent is assembled from its parts and answers math questions typed
-    at the prompt, calling the calculator for the arithmetic. Type exit to quit.
+    at the prompt, calling the calculator for the arithmetic. Type quit or exit to
+    terminate.
 
 Teaches:
-    - HuggingFaceAdapter: the language model
-    - ToolRegistry, SafeCalculatorTool, ToolExecutor: the tools and what runs them
-    - ReActPlanner, WorkingMemory: the reasoning step and the conversation memory
+    - ChatModel(HuggingFaceAdapter(...)): the language model
+    - ToolRegistry, SimpleCalculatorTool, ToolExecutor: the tools and what runs them
+    - ReActPlanner: the reasoning step
     - SimpleAgent.arun: one user turn through the reason-act loop
 
 You will see:
@@ -19,27 +20,31 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/getting_started/demo_single_agent_calculator.py
 """
 
 import asyncio
+import os
+import sys
 
 # --- Step 1: Import the necessary framework components ---
 # We import everything needed to build a single agent from the ground up.
 from fairlib import (
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -60,14 +65,14 @@ async def main():
     # An agent is composed of several key parts, which we instantiate here.
 
     # a) The "Brain": The Language Model
-    llm = HuggingFaceAdapter("qwen25-7b")
+    llm = ChatModel(HuggingFaceAdapter(MODEL_NAME, do_sample=False))
 
     # b) The "Toolbelt": The Tool Registry and Tools
     # The registry holds all the tools the agent can use.
     tool_registry = ToolRegistry()
 
-    # We create an instance of our safe calculator and register it.
-    calculator_tool = SafeCalculatorTool()
+    # We create an instance of our simple calculator and register it.
+    calculator_tool = SimpleCalculatorTool()
     tool_registry.register_tool(calculator_tool)
 
     print(
@@ -78,9 +83,9 @@ async def main():
     # This component is responsible for actually running the tool that the agent decides to use.
     executor = ToolExecutor(tool_registry)
 
-    # d) The "Memory": The Agent's Short-Term Memory
-    # We use WorkingMemory to keep track of the current conversation.
-    memory = WorkingMemory()
+    # d) The "Memory": The Agent's Session Log
+    # The agent keeps the current conversation in a session log of its own,
+    # so there is nothing to build here.
 
     # e) The "Mind": The Planner
     # The ReActPlanner is responsible for the agent's reasoning process. It takes
@@ -88,11 +93,9 @@ async def main():
     # The model replies in the default JSON reply format, one action per turn.
     planner = ReActPlanner(llm, tool_registry)
 
-    # modify the default role a bit:
+    # Set the agent's role:
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are an expert mathematical calculator. Your job it is to perform mathematical calculations.\n"
-        "You reason step-by-step to determine the best course of action. If a user's request requires "
-        "multiple steps or tools, you must break it down and execute them sequentially. You must follow the strict formatting rules that follow..."
+        "You are an expert mathematical calculator. Your job is to perform mathematical calculations."
     )
 
     # --- Step 3: Create the Agent ---
@@ -102,7 +105,6 @@ async def main():
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=memory,
         max_steps=10,  # We give it a limit to prevent it from running forever.
     )
     # Observability: the agent publishes a typed event after every tool call.
@@ -110,7 +112,7 @@ async def main():
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)
     print("Agent successfully created. You can now chat with the agent.")
     print(
-        "Try asking it a math problem, like 'What is 45 * 11?' or 'What is the result of 1024 divided by 256?'. Type 'exit' to quit."
+        "Try asking a math problem, like 'What is 45 * 11?' or 'What is the result of 1024 divided by 256?'. Type 'exit' to quit."
     )
 
     # --- Step 4: Run the Interaction Loop ---
@@ -118,6 +120,8 @@ async def main():
     while True:
         try:
             user_input = input("\nYou: ")
+            if not sys.stdin.isatty():
+                print(user_input)
             if user_input.lower() in ["exit", "quit"]:
                 print("Agent: Goodbye!")
                 break

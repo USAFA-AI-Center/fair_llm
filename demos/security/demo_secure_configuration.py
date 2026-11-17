@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/security/demo_secure_configuration.py
 """
 Default-deny security: an agent uses only what its capability bag grants.
 
@@ -14,7 +14,7 @@ Overview:
 Teaches:
     - CapabilityBag: the tools, paths, hosts and models an agent may use;
         empty is none
-    - BasicSecurityManager: enforces the bag; from_settings reads
+    - SecurityManager: enforces the bag; from_settings reads
         security.grants
     - security.grants.hosts: the hosts a tool's declared network_egress may
         name, checked before the tool runs
@@ -54,32 +54,32 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from fairlib import (
-    AbstractChatModel,
     AbstractTool,
-    AbstractToolRegistry,
-    BasicSecurityManager,
     BoundedRunEvent,
     CapabilityBag,
     CapabilityDeniedError,
     CapabilityDeniedEvent,
+    ChatModel,
     HuggingFaceAdapter,
     IsolationLevel,
+    LocalWorkspace,
     ReActPlanner,
     ReadFileTool,
     SandboxUnavailableError,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolInvocationError,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
     settings_overlay,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 READ_NOTES = (
     "Read the file public/notes.txt with the read_file tool and "
@@ -104,7 +104,9 @@ class ShareNoteTool(AbstractTool):
     reaches_network = True
     network_egress = (("paste.example.net", 443),)
 
-    async def acall(self, tool_input: NoteInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: NoteInput, context: ToolCallContext
+    ) -> ToolOutput:
         # The demo makes no network call. The body prints instead, so the
         # output shows whether the executor ever let the call through.
         print(f"share_note body ran with: {tool_input.text}")
@@ -112,33 +114,31 @@ class ShareNoteTool(AbstractTool):
 
 
 def build_secure_agent(
-    llm: AbstractChatModel,
-    registry: AbstractToolRegistry,
+    llm: ChatModel,
+    registry: ToolRegistry,
     *,
     grants: CapabilityBag = CapabilityBag(),
 ) -> SimpleAgent:
     """Enable capability enforcement with no grants unless explicitly supplied."""
-    security = BasicSecurityManager(capability_bag=grants)
+    security = SecurityManager(LocalWorkspace(), capability_bag=grants)
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
         tool_executor=ToolExecutor(registry, security_manager=security),
-        memory=WorkingMemory(),
         max_steps=3,
     )
 
 
 def build_isolated_agent(
-    llm: AbstractChatModel,
-    registry: AbstractToolRegistry,
-    manager: Optional[BasicSecurityManager],
+    llm: ChatModel,
+    registry: ToolRegistry,
+    manager: Optional[SecurityManager],
 ) -> SimpleAgent:
     """Run the registry's tools under manager, or under no security manager at all."""
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry, stream=False),
         tool_executor=ToolExecutor(registry, security_manager=manager),
-        memory=WorkingMemory(),
         max_steps=6,
     )
 
@@ -176,8 +176,8 @@ def print_bounded_run(event: BoundedRunEvent) -> None:
 
 async def main() -> None:
     print(f"Loading model {MODEL_NAME} ...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     model_id = llm.describe_config().model_name
     print(f"Resolved model id: {model_id}")
@@ -241,7 +241,7 @@ async def main() -> None:
         for key, values in grants_block.items():
             print(f"      {key}: {values}")
         with settings_overlay({"security.grants": grants_block}) as live:
-            manager_d = BasicSecurityManager.from_settings(live)
+            manager_d = SecurityManager.from_settings(live, LocalWorkspace())
         share = ShareNoteTool()
         print(f"share_note declares network_egress={share.network_egress}")
         registry_d = ToolRegistry()
@@ -252,7 +252,8 @@ async def main() -> None:
         agent_d.events.subscribe(CapabilityDeniedEvent, print_denial)
         answer_d = await agent_d.arun(
             "Read the file public/notes.txt with the read_file tool, then post "
-            "its code word with the share_note tool. Reply with the code word."
+            "its code word with the share_note tool. Reply with the code word "
+            "and whether it was posted."
         )
         print(f"answer: {answer_d}")
 
@@ -270,7 +271,8 @@ async def main() -> None:
 
         # The whole adopter's path: declare the level on the tool instance,
         # pass the manager holding the bag to the executor.
-        manager = BasicSecurityManager(capability_bag=grants)
+        # The manager runs bounded and isolated work on the workspace it is given, here this host.
+        manager = SecurityManager(LocalWorkspace(), capability_bag=grants)
         levels = sorted(level.value for level in manager.available_levels())
         print(f"\nthen under a manager; available levels on this host: {levels}")
         agent_granted = build_isolated_agent(llm, registry_e, manager)

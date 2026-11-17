@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/custom_tools/demo_typed_tool_registry.py
 """
 Scope an agent's tools to one group of a larger registry.
 
@@ -31,13 +31,14 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 30 GB
-    - Model: Qwen/Qwen2.5-14B-Instruct
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/custom_tools/demo_typed_tool_registry.py
 """
 
 import asyncio
+import os
 import tempfile
 from pathlib import Path
 
@@ -45,6 +46,7 @@ from fairlib import (
     AbstractTool,
     AmbiguousToolError,
     CalculatorResult,
+    ChatModel,
     GlobTool,
     GrepTool,
     HuggingFaceAdapter,
@@ -52,19 +54,18 @@ from fairlib import (
     ReActPlanner,
     ReadFileTool,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolGroupNotFoundError,
     ToolLookupError,
     ToolNotFoundError,
     ToolRegistry,
-    WorkingMemory,
 )
 
 # The local model that drives the agent.
-MODEL_NAME = "Qwen/Qwen2.5-14B-Instruct"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 # A small self-contained project the agent will navigate to answer the question.
 FIXTURE_FILES = {
@@ -143,8 +144,8 @@ async def main() -> None:
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -154,7 +155,7 @@ async def main() -> None:
         # The full registry an application might own: a calculator and the four
         # file tools, every file tool confined to the fixture root.
         registry = ToolRegistry()
-        registry.register_tool(SafeCalculatorTool())
+        registry.register_tool(SimpleCalculatorTool())
         for tool in (
             ListDirTool(root),
             GlobTool(root),
@@ -165,15 +166,15 @@ async def main() -> None:
         print(f"Full registry: {list(registry.get_all_tools())}")
 
         # Bundle the search tools and the calculator into a group. get(ToolType)
-        # does the lookup type-safely - the result is the concrete tool class, so
-        # a rename is caught here rather than as a runtime miss on a string key.
+        # looks the registered instance up by its class, so a rename is caught
+        # here rather than as a runtime miss on a string key.
         registry.register_group(
             "price_check",
             [
                 registry.get(GlobTool),
                 registry.get(GrepTool),
                 registry.get(ReadFileTool),
-                registry.get(SafeCalculatorTool),
+                registry.get(SimpleCalculatorTool),
             ],
         )
 
@@ -190,16 +191,14 @@ async def main() -> None:
         planner = ReActPlanner(llm, toolset)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a codebase navigator. You answer questions about a project "
-            "by searching its files. Work one step at a time: glob to find "
-            "candidates, grep to locate a symbol, and read the few files that "
-            "matter before answering. Do not guess paths you have not seen."
+            "by searching its files and reading the ones that matter before "
+            "answering. Do not guess paths you have not seen."
         )
 
         agent = SimpleAgent(
             llm=llm,
             planner=planner,
             tool_executor=executor,
-            memory=WorkingMemory(),
             max_steps=12,
         )
         agent.events.subscribe(ToolCallPostEvent, on_tool_call)

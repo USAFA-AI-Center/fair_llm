@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/custom_tools/demo_tool_catalog_and_validation.py
 """
 One Pydantic schema writes a tool's catalog entry and validates its input.
 
@@ -7,7 +7,7 @@ Overview:
     list of literals). The demo prints the system prompt with the catalog
     generated from it, sends two malformed calls the executor rejects before the
     tool runs, then lets an agent call the tool. The tool's output schema is a
-    ToolOutput of its own, whose render() writes the observation the model reads.
+    ToolOutput of its own, render() writes the observation the model reads.
 
 Teaches:
     - AbstractTool: input_schema and output_schema declared as Pydantic models
@@ -16,18 +16,16 @@ Teaches:
     - ReActPlanner.render_system_prompt: the prompt the model reads, with catalog
     - ToolInputValidationError: the typed rejection; schema_hint shows the
         expected input
-    - UnverifiedCompletionEvent: the agent claimed success with no tool success
 
 You will see:
     The rendered system prompt, the two rejections with their schema_hint, each
     tool call with its typed value and the observation render() made of it, the
-    agent's answer and the loop transcript; a malformed first call shows the
-    "Expected input for ..." correction there.
+    agent's answer and the loop transcript.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 16 GB
-    - Model: qwen25-7b
+    - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/custom_tools/demo_tool_catalog_and_validation.py
@@ -35,26 +33,27 @@ Run:
 
 import asyncio
 import enum
+import os
 from typing import List, Literal
 
 from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     SideEffect,
     SimpleAgent,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolInputValidationError,
     ToolOutput,
     ToolRegistry,
-    UnverifiedCompletionEvent,
-    WorkingMemory,
 )
 
-MODEL_NAME = "qwen25-7b"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 
 # --- A deliberately non-trivial schema: nested model + enum + list of literals ---
@@ -116,7 +115,10 @@ class ScheduleEventTool(AbstractTool):
     output_schema = ScheduledEvent
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: ScheduleEventInput) -> ToolOutput:
+    # context holds this call's run id, call id and workspace; most tools read none of it.
+    async def acall(
+        self, tool_input: ScheduleEventInput, context: ToolCallContext
+    ) -> ToolOutput:
         return ScheduledEvent(
             title=tool_input.title,
             city=tool_input.location.city,
@@ -128,7 +130,7 @@ class ScheduleEventTool(AbstractTool):
 
 QUESTION = (
     "Schedule a high-priority event titled 'Sprint Review' in Denver, US, "
-    "tagged work and urgent. Use the schedule_event tool, then confirm what you booked."
+    "tagged work and urgent, then confirm what you booked."
 )
 
 
@@ -151,7 +153,8 @@ async def show_validation_rejection(registry: ToolRegistry) -> None:
     )
     print(f"Calling schedule_event with a bad location: {bad_input}")
     try:
-        await executor.aexecute("schedule_event", bad_input)
+        async with executor.run():
+            await executor.aexecute("schedule_event", bad_input)
     except ToolInputValidationError as exc:
         print(f"Rejected before the tool ran -> {type(exc).__name__}: {exc}")
         print("schema_hint carried on the error (what the loop echoes back):")
@@ -167,7 +170,8 @@ async def show_validation_rejection(registry: ToolRegistry) -> None:
     }
     print(f"Calling schedule_event with an undeclared nested key: {extra_input}")
     try:
-        await executor.aexecute("schedule_event", extra_input)
+        async with executor.run():
+            await executor.aexecute("schedule_event", extra_input)
     except ToolInputValidationError as exc:
         print(f"Rejected before the tool ran -> {type(exc).__name__}: {exc}")
         print(exc.schema_hint)
@@ -187,10 +191,10 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
 
 
 def print_history(agent: SimpleAgent) -> None:
-    """Surface the loop transcript, whole, so any in-loop self-correction is visible."""
-    print("\n=== Loop transcript (Feature 3 fires here if the model fumbles first) ===")
-    for message in agent.memory.stored_history():
-        print(f"  [{message.role}]\n{message.content}")
+    """Print the loop transcript, whole."""
+    print("\n=== Loop transcript ===")
+    for message in agent.transcript.messages:
+        print(f"  [{message.role}]\n{message.text}")
 
 
 async def main() -> None:
@@ -200,8 +204,8 @@ async def main() -> None:
     print(
         f"Loading {MODEL_NAME} via the HuggingFaceAdapter (first run downloads weights)..."
     )
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
     planner = ReActPlanner(llm, registry)
 
@@ -213,22 +217,9 @@ async def main() -> None:
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=WorkingMemory(),
         max_steps=8,
     )
 
-    # Robustness signal: if the model declares success after every tool attempt
-    # failed (a weak model that cannot satisfy the schema), the loop emits this
-    # so the caller can flag the answer rather than trust it. A capable model
-    # never trips it.
-    def _on_unverified(event: UnverifiedCompletionEvent) -> None:
-        print(
-            f"\n[!] UnverifiedCompletionEvent: the agent declared completion after "
-            f"{event.tool_attempts} tool attempt(s), 0 succeeded - treat the answer "
-            f"as unverified."
-        )
-
-    agent.events.subscribe(UnverifiedCompletionEvent, _on_unverified)
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)
 
     print("=" * 70)

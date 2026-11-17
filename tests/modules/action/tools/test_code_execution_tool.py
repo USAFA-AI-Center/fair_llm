@@ -1,9 +1,9 @@
-# <NOT_REVIEWED>
+# tests/modules/action/tools/test_code_execution_tool.py
 """CodeExecutionTool grades a submission with pytest in an isolated child.
 
 The tool runs in the agent's process, reads every file of its root there,
-and runs fairlib's driver, code_drivers.run_tests, through the security
-manager's arun_bounded at the isolated level; the files reach the driver as
+and runs fairlib's driver, code_drivers.run_tests, through the call's
+workspace, run_entry_point at the isolated level; the files reach the driver as
 its arguments, the driver runs the named test file on copies of them, and
 the child is never granted the root. The driver's own steps are proven by
 calling it in this process with its confinement check patched. The tests
@@ -12,7 +12,7 @@ child run the real worker, manager and confinement through a ToolExecutor,
 and skip only where the kernel probe says the host cannot confine a child
 (the escape suite's guard fails when a host that plainly can would skip).
 The grade mapping, the refusals and the construction are proven in-process
-with a manager double that returns or raises what a child run would.
+with a driver double that returns or raises what a child run would.
 """
 
 from __future__ import annotations
@@ -25,12 +25,14 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 
 import pytest
 from pydantic import ValidationError
 
+import fairlib.core.config as config_mod
 from fairlib.core.capability_bag import CapabilityBag
+from fairlib.core.config_schemas import ComputeToolLimits
 from fairlib.core.errors import (
     ConfigurationError,
     ResourceBoundExceededError,
@@ -39,8 +41,9 @@ from fairlib.core.errors import (
     SandboxWorkerError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import AbstractSecurityManager
-from fairlib.core.interfaces.tools import SideEffect
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.events import BoundedRunEvent
+from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     Bound,
@@ -53,16 +56,17 @@ from fairlib.core.sandbox import (
     is_bounded_entry_point,
 )
 from fairlib.core.security_context import security_manager_scope
-from fairlib.modules.action.executor import ToolExecutor
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import SideEffect, Taint, ToolCallContext
 from fairlib.modules.action.tools import code_execution_tool as cet
 from fairlib.modules.action.tools.code_execution_tool import (
     CodeExecutionInput,
     CodeExecutionTool,
     CodeTestReport,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
 from fairlib.modules.security import code_drivers
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
 from fairlib.modules.security.code_drivers import (
     RAISED_TEXT_CHARS,
     REPORT_CAP_CHARS,
@@ -70,7 +74,10 @@ from fairlib.modules.security.code_drivers import (
     OutcomeCounter,
     run_tests,
 )
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.conftest import linux_only, supported_host_only
+from tests.tool_context import call_context
 
 TESTS_ADD = "from solution import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
 GOOD_ADD = "def add(a, b):\n    return a + b\n"
@@ -79,6 +86,10 @@ BAD_ADD = "def add(a, b):\n    return a - b\n"
 CODE_FILE = "solution.py"
 TEST_FILE = "test_solution.py"
 WALL = 60
+
+# How long a test waits on a run past its wall before failing, so a
+# wall the run lost fails the test instead of holding the session.
+PAST_THE_WALL = 30
 
 _STATUS = re.compile(r"^Pytest Output \((?P<status>[^)]*)\):", re.MULTILINE)
 
@@ -124,7 +135,6 @@ def _result(
     return BoundedResult(
         value=value,
         raised=raised,
-        stdout="",
         stderr=stderr,
         truncated=frozenset(),
         isolation=isolation,
@@ -154,8 +164,8 @@ def _driver_value(
     }
 
 
-class _FakeManager(AbstractSecurityManager):
-    """A manager double whose bounded run records its call and returns or raises what it is given."""
+class _FakeDriver(ManagedWorkspace):
+    """A driver double whose named run records its call and returns or raises what it is given."""
 
     def __init__(
         self,
@@ -163,30 +173,20 @@ class _FakeManager(AbstractSecurityManager):
         result: Optional[BoundedResult] = None,
         error: Optional[BaseException] = None,
     ) -> None:
+        super().__init__(None, None)
         self.result = result
         self.error = error
         self.calls: list[dict[str, Any]] = []
 
-    def validate_input(self, input_data: Any, schema: Optional[dict] = None) -> bool:
-        return True
-
-    async def arun_bounded(
+    async def run_entry_point(
         self,
-        entry_point: str,
-        arguments: Mapping[str, JsonValue],
+        entry: str,
+        payload: Mapping[str, JsonValue],
         *,
-        bounds: Optional[ComputeBounds] = None,
-        required: IsolationLevel = IsolationLevel.BOUNDED,
-        tool_name: Optional[str] = None,
+        limits: Optional[ComputeBounds] = None,
     ) -> BoundedResult:
         self.calls.append(
-            {
-                "entry_point": entry_point,
-                "arguments": arguments,
-                "bounds": bounds,
-                "required": required,
-                "tool_name": tool_name,
-            }
+            {"entry_point": entry, "arguments": payload, "limits": limits}
         )
         if self.error is not None:
             raise self.error
@@ -195,13 +195,22 @@ class _FakeManager(AbstractSecurityManager):
 
 
 def _acall(
-    manager: Optional[AbstractSecurityManager],
+    driver: Optional[ManagedWorkspace],
     tool: CodeExecutionTool,
     submission: CodeExecutionInput,
+    *,
+    manager: Optional[SecurityManager] = None,
 ) -> CodeTestReport:
+    """Grade through driver, or a driver with no backend, with manager bound."""
+
     async def run() -> CodeTestReport:
+        context = (
+            call_context(tool)
+            if driver is None
+            else ToolCallContext("t", "c", driver, None, Taint.UNKNOWN, (), None)
+        )
         with security_manager_scope(manager):
-            result = await tool.acall(submission)
+            result = await tool.acall(submission, context)
         assert isinstance(result, CodeTestReport)
         return result
 
@@ -209,17 +218,17 @@ def _acall(
 
 
 def _call(
-    manager: Optional[AbstractSecurityManager],
+    driver: Optional[ManagedWorkspace],
     student: str,
     tests: str = TESTS_ADD,
     *,
     wall_seconds: float = WALL,
 ) -> CodeTestReport:
-    """Grade student against tests from a fresh case folder, with manager bound."""
+    """Grade student against tests from a fresh case folder, through driver."""
     with tempfile.TemporaryDirectory() as folder:
         submission = CodeExecutionInput(**_write_case(Path(folder), student, tests))
         return _acall(
-            manager, CodeExecutionTool(folder, wall_seconds=wall_seconds), submission
+            driver, CodeExecutionTool(folder, wall_seconds=wall_seconds), submission
         )
 
 
@@ -239,23 +248,8 @@ def test_the_child_is_never_granted_the_root(case):
     assert CodeExecutionTool(case, wall_seconds=WALL).path_grants == PathGrants()
 
 
-def test_the_root_and_the_wall_rebuild_the_tool(case):
-    tool = CodeExecutionTool(case, wall_seconds=7)
-    assert tool.root == case.resolve()
-    assert tool.bounded_construction() == {
-        "root": str(case.resolve()),
-        "wall_seconds": 7,
-    }
-    rebuilt = CodeExecutionTool(**tool.bounded_construction())
-    assert (rebuilt.root, rebuilt.wall_seconds) == (tool.root, tool.wall_seconds)
-
-
 def test_the_report_is_not_collected_by_pytest():
     assert CodeTestReport.__test__ is False
-
-
-def test_the_module_function_is_gone():
-    assert not hasattr(cet, "sandbox_code_execution")
 
 
 def test_the_tool_and_its_report_are_exported_from_fairlib():
@@ -273,14 +267,7 @@ def test_the_root_is_required():
 
 def test_wall_seconds_is_required(case):
     with pytest.raises(TypeError, match="wall_seconds"):
-        CodeExecutionTool(case)  # type: ignore[call-arg]
-
-
-def test_wall_seconds_is_read_only(case):
-    tool = CodeExecutionTool(case, wall_seconds=7)
-    with pytest.raises(AttributeError):
-        tool.wall_seconds = 1  # type: ignore[misc]
-    assert tool.wall_seconds == 7
+        CodeExecutionTool(case)  # pyright: ignore[reportCallIssue]
 
 
 @pytest.mark.parametrize("wall", [0, 0.0, -1, -0.5, math.nan, math.inf, True, "5"])
@@ -295,25 +282,24 @@ def test_a_zero_wall_names_the_hang_it_prevents(case):
 
 
 def test_the_wall_reaches_the_run_as_bounds():
-    manager = _FakeManager(result=_result(_driver_value()))
-    _call(manager, GOOD_ADD, wall_seconds=7)
-    assert manager.calls[0]["bounds"] == ComputeBounds(wall_seconds=7)
+    driver = _FakeDriver(result=_result(_driver_value()))
+    _call(driver, GOOD_ADD, wall_seconds=7)
+    assert driver.calls[0]["limits"] == ComputeBounds(wall_seconds=7)
 
 
 def test_the_files_reach_the_driver_only_as_its_arguments():
-    manager = _FakeManager(result=_result(_driver_value()))
-    _call(manager, "# student\n", "# tests\n")
-    (call,) = manager.calls
+    driver = _FakeDriver(result=_result(_driver_value()))
+    _call(driver, "# student\n", "# tests\n")
+    (call,) = driver.calls
     assert call["arguments"] == _arguments("# student\n", "# tests\n")
 
 
-def test_the_driver_runs_at_the_isolated_level_named_for_the_tool():
-    manager = _FakeManager(result=_result(_driver_value()))
-    _call(manager, GOOD_ADD)
-    (call,) = manager.calls
+def test_the_tool_declares_the_isolated_level_and_names_its_driver():
+    driver = _FakeDriver(result=_result(_driver_value()))
+    _call(driver, GOOD_ADD)
+    (call,) = driver.calls
+    assert CodeExecutionTool.exec_isolation is IsolationLevel.ISOLATED
     assert call["entry_point"] == cet._TESTS_DRIVER
-    assert call["required"] is IsolationLevel.ISOLATED
-    assert call["tool_name"] == "run_code_with_tests"
 
 
 def test_the_driver_name_is_the_registered_run_tests():
@@ -321,13 +307,6 @@ def test_the_driver_name_is_the_registered_run_tests():
     assert module == code_drivers.__name__
     assert getattr(code_drivers, function) is run_tests
     assert is_bounded_entry_point(run_tests)
-
-
-def test_a_result_below_the_isolated_level_is_refused():
-    weaker = _result(_driver_value(), isolation=IsolationLevel.BOUNDED)
-    with pytest.raises(SandboxUnavailableError) as caught:
-        _call(_FakeManager(result=weaker), GOOD_ADD)
-    assert caught.value.required is IsolationLevel.ISOLATED
 
 
 def test_every_file_of_the_root_is_sent_byte_for_byte(case):
@@ -338,13 +317,13 @@ def test_every_file_of_the_root_is_sent_byte_for_byte(case):
     (case / "helpers.py").write_text("ONE = 1\n", encoding="utf-8")
     (case / "__pycache__").mkdir()
     (case / "__pycache__" / "solution.cpython-312.pyc").write_bytes(b"\x00cache")
-    manager = _FakeManager(result=_result(_driver_value()))
+    driver = _FakeDriver(result=_result(_driver_value()))
     _acall(
-        manager,
+        driver,
         CodeExecutionTool(case, wall_seconds=WALL),
         CodeExecutionInput(test_file=TEST_FILE),
     )
-    files = manager.calls[0]["arguments"]["files"]
+    files = driver.calls[0]["arguments"]["files"]
     assert {name: base64.b64decode(data) for name, data in files.items()} == {
         CODE_FILE: GOOD_ADD.encode(),
         TEST_FILE: TESTS_ADD.encode(),
@@ -358,13 +337,13 @@ def test_a_test_file_in_a_subdirectory_is_named_by_its_relative_path(case):
     (case / "tests").mkdir()
     (case / "src" / "solution.py").write_text(GOOD_ADD, encoding="utf-8")
     (case / "tests" / "test_add.py").write_text(TESTS_ADD, encoding="utf-8")
-    manager = _FakeManager(result=_result(_driver_value()))
+    driver = _FakeDriver(result=_result(_driver_value()))
     _acall(
-        manager,
+        driver,
         CodeExecutionTool(case, wall_seconds=WALL),
         CodeExecutionInput(test_file="./tests/test_add.py"),
     )
-    arguments = manager.calls[0]["arguments"]
+    arguments = driver.calls[0]["arguments"]
     assert arguments["test_file"] == "tests/test_add.py"
     assert set(arguments["files"]) == {"src/solution.py", "tests/test_add.py"}
 
@@ -372,13 +351,13 @@ def test_a_test_file_in_a_subdirectory_is_named_by_its_relative_path(case):
 def test_utf8_text_is_sent_unchanged(case):
     student = "\ufeff# caf\u00e9 \u2713\nNAME = '\u00fc'\n"
     _write_case(case, student)
-    manager = _FakeManager(result=_result(_driver_value()))
+    driver = _FakeDriver(result=_result(_driver_value()))
     _acall(
-        manager,
+        driver,
         CodeExecutionTool(case, wall_seconds=WALL),
         CodeExecutionInput(test_file=TEST_FILE),
     )
-    sent = manager.calls[0]["arguments"]["files"][CODE_FILE]
+    sent = driver.calls[0]["arguments"]["files"][CODE_FILE]
     assert base64.b64decode(sent).decode("utf-8") == student
 
 
@@ -391,14 +370,14 @@ def test_the_code_file_input_is_gone():
 
 def _refused(case: Path, test_file: str = TEST_FILE) -> ToolInvocationError:
     """The typed refusal of a call naming test_file, before any run."""
-    manager = _FakeManager(result=_result(_driver_value()))
+    driver = _FakeDriver(result=_result(_driver_value()))
     with pytest.raises(ToolInvocationError) as caught:
         _acall(
-            manager,
+            driver,
             CodeExecutionTool(case, wall_seconds=WALL),
             CodeExecutionInput(test_file=test_file),
         )
-    assert manager.calls == []
+    assert driver.calls == []
     assert caught.value.tool_name == "run_code_with_tests"
     return caught.value
 
@@ -451,13 +430,13 @@ def test_a_link_out_of_the_root_anywhere_in_it_is_refused(case, tmp_path):
 def test_a_link_inside_the_root_is_sent_as_a_copy(case):
     _write_case(case, GOOD_ADD)
     os.symlink(case / TEST_FILE, case / "test_alias.py")
-    manager = _FakeManager(result=_result(_driver_value()))
+    driver = _FakeDriver(result=_result(_driver_value()))
     _acall(
-        manager,
+        driver,
         CodeExecutionTool(case, wall_seconds=WALL),
         CodeExecutionInput(test_file="test_alias.py"),
     )
-    arguments = manager.calls[0]["arguments"]
+    arguments = driver.calls[0]["arguments"]
     # A link names its target, which runs; the link itself is sent as a copy.
     assert arguments["test_file"] == TEST_FILE
     assert base64.b64decode(arguments["files"]["test_alias.py"]) == TESTS_ADD.encode()
@@ -473,7 +452,8 @@ def test_files_past_the_request_cap_are_refused_before_the_run(case, compute):
     _write_case(case, GOOD_ADD)
     (case / "zbig.bin").write_bytes(b"x" * 2000)
     error = _refused(case)
-    assert "limits.compute.request_bytes" in str(error)
+    assert "at most 1000 bytes together." in str(error)
+    assert "limits." not in str(error)
     assert "'zbig.bin'" in str(error)
 
 
@@ -484,9 +464,10 @@ def test_a_test_file_the_capability_bag_does_not_grant_is_refused(case, tmp_path
     )
     with pytest.raises(ToolInvocationError) as caught:
         _acall(
-            BasicSecurityManager().with_capability_bag(bag),
+            None,
             CodeExecutionTool(case, wall_seconds=WALL),
             CodeExecutionInput(test_file=TEST_FILE),
+            manager=SecurityManager(LocalWorkspace()).with_capability_bag(bag),
         )
     assert caught.value.kind is ToolInvocationError.Kind.CAPABILITY_DENIED
 
@@ -495,7 +476,7 @@ def test_no_manager_is_refused():
     with pytest.raises(SandboxUnavailableError) as caught:
         _call(None, GOOD_ADD)
     assert caught.value.required is IsolationLevel.ISOLATED
-    assert "ToolExecutor(registry" in str(caught.value)
+    assert "SecurityManager(LocalWorkspace())" in str(caught.value)
 
 
 def test_no_manager_through_the_executor_is_a_tool_failure(case):
@@ -504,7 +485,7 @@ def test_no_manager_through_the_executor_is_a_tool_failure(case):
     executor = ToolExecutor(registry)
     with pytest.raises(ToolInvocationError) as caught:
         asyncio.run(
-            executor.aexecute("run_code_with_tests", _write_case(case, GOOD_ADD))
+            dispatch_one(executor, "run_code_with_tests", _write_case(case, GOOD_ADD))
         )
     assert isinstance(caught.value.__cause__, SandboxUnavailableError)
 
@@ -518,10 +499,10 @@ def test_pytest_missing_names_the_install(monkeypatch):
         return real(name, *args, **kwargs)
 
     monkeypatch.setattr(importlib.util, "find_spec", find_spec)
-    manager = _FakeManager(result=_result(_driver_value()))
+    driver = _FakeDriver(result=_result(_driver_value()))
     with pytest.raises(ConfigurationError, match="pip install pytest"):
-        _call(manager, GOOD_ADD)
-    assert manager.calls == []
+        _call(driver, GOOD_ADD)
+    assert driver.calls == []
 
 
 # The grade mapping, in-process.
@@ -529,7 +510,7 @@ def test_pytest_missing_names_the_install(monkeypatch):
 
 def test_a_clean_driver_result_is_the_grade():
     report = _call(
-        _FakeManager(result=_result(_driver_value(0, "1 passed", "warn"))),
+        _FakeDriver(result=_result(_driver_value(0, "1 passed", "warn"))),
         GOOD_ADD,
     )
     assert (report.exit_code, report.passed, report.timed_out) == (0, True, False)
@@ -539,7 +520,7 @@ def test_a_clean_driver_result_is_the_grade():
 
 def test_a_non_zero_exit_is_not_passed():
     report = _call(
-        _FakeManager(result=_result(_driver_value(1, "1 failed", passed=0, failed=1))),
+        _FakeDriver(result=_result(_driver_value(1, "1 failed", passed=0, failed=1))),
         BAD_ADD,
     )
     assert (report.exit_code, report.passed, report.timed_out) == (1, False, False)
@@ -559,7 +540,7 @@ def test_a_non_zero_exit_is_not_passed():
 )
 def test_exit_zero_without_every_collected_test_passing_is_not_passed(counts):
     report = _call(
-        _FakeManager(result=_result(_driver_value(0, "done", **counts))),
+        _FakeDriver(result=_result(_driver_value(0, "done", **counts))),
         GOOD_ADD,
     )
     assert report.exit_code == 0
@@ -570,7 +551,7 @@ def test_exit_zero_without_every_collected_test_passing_is_not_passed(counts):
 
 def test_the_counts_are_carried_and_rendered():
     report = _call(
-        _FakeManager(
+        _FakeDriver(
             result=_result(_driver_value(0, "3 passed", collected=3, passed=3))
         ),
         GOOD_ADD,
@@ -586,11 +567,11 @@ def test_the_counts_are_carried_and_rendered():
 
 
 def test_a_driver_setup_failure_is_a_configuration_error():
-    manager = _FakeManager(
+    driver = _FakeDriver(
         result=_result({"setup_error": "ModuleNotFoundError: No module named 'pytest'"})
     )
     with pytest.raises(ConfigurationError, match="No module named 'pytest'") as info:
-        _call(manager, GOOD_ADD)
+        _call(driver, GOOD_ADD)
     text = str(info.value)
     assert "reported that it could not set the run up" in text
     assert "before any student code ran" not in text
@@ -600,7 +581,9 @@ def _confined(tmp_path: Path, monkeypatch: Any) -> None:
     """Let run_tests run in this process as if confined, restoring what it changes."""
     import sys
 
-    monkeypatch.setattr(code_drivers, "confinement_gap", lambda: None)
+    monkeypatch.setattr(
+        code_drivers, "current_isolation", lambda: IsolationLevel.ISOLATED
+    )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "")
     monkeypatch.setattr(sys, "path", list(sys.path))
@@ -627,7 +610,7 @@ def test_the_driver_reports_a_setup_failure_before_the_code_under_test(
 def test_the_report_holds_its_invariants():
     from pydantic import ValidationError
 
-    base = dict(
+    base: Dict[str, Any] = dict(
         exit_code=0,
         passed=True,
         stdout="",
@@ -679,7 +662,7 @@ def test_the_report_holds_its_invariants():
 )
 def test_an_ill_typed_result_is_never_a_pass(value):
     report = _call(
-        _FakeManager(result=_result(value, stderr="child noise")),
+        _FakeDriver(result=_result(value, stderr="child noise")),
         GOOD_ADD,
     )
     assert report.passed is False
@@ -691,7 +674,7 @@ def test_an_ill_typed_result_is_never_a_pass(value):
 
 def test_a_raise_in_the_child_is_not_passed_and_carries_its_text():
     raised = RaisedInChild("ModuleNotFoundError", "No module named 'pytest'")
-    report = _call(_FakeManager(result=_result(raised=raised)), GOOD_ADD)
+    report = _call(_FakeDriver(result=_result(raised=raised)), GOOD_ADD)
     assert report.passed is False
     assert report.timed_out is False
     assert report.exit_code == -1
@@ -700,12 +683,12 @@ def test_a_raise_in_the_child_is_not_passed_and_carries_its_text():
 
 def test_a_wall_trip_is_timed_out():
     error = ResourceBoundExceededError(
-        "wall", bound=Bound.WALL, limit=3.0, stdout="collected 2 items", stderr="warn"
+        "wall", bound=Bound.WALL, limit=3.0, stdout="", stderr="warn"
     )
-    report = _call(_FakeManager(error=error), "while True: pass\n")
+    report = _call(_FakeDriver(error=error), "while True: pass\n")
     assert (report.exit_code, report.passed, report.timed_out) == (-1, False, True)
     assert "3.0 seconds" in report.stderr
-    assert report.stdout == "collected 2 items"
+    assert report.stdout == ""
     assert report.stderr.startswith("warn\n")
     assert "(timed out)" in report.render()
 
@@ -714,7 +697,7 @@ def test_a_wall_trip_is_timed_out():
 def test_another_bound_propagates(bound):
     error = ResourceBoundExceededError("bound", bound=bound, limit=1.0)
     with pytest.raises(ResourceBoundExceededError) as caught:
-        _call(_FakeManager(error=error), GOOD_ADD)
+        _call(_FakeDriver(error=error), GOOD_ADD)
     assert caught.value is error
 
 
@@ -727,14 +710,14 @@ def test_another_bound_propagates(bound):
 )
 def test_seam_failures_propagate_and_are_never_a_grade(error):
     with pytest.raises(type(error)) as caught:
-        _call(_FakeManager(error=error), GOOD_ADD)
+        _call(_FakeDriver(error=error), GOOD_ADD)
     assert caught.value is error
 
 
 def test_the_parent_caps_each_stream():
     huge = "x" * (REPORT_CAP_CHARS * 2) + "END"
     report = _call(
-        _FakeManager(result=_result(_driver_value(1, huge, huge))),
+        _FakeDriver(result=_result(_driver_value(1, huge, huge))),
         GOOD_ADD,
     )
     for text in (report.stdout, report.stderr):
@@ -762,28 +745,12 @@ def test_the_render_keeps_the_pytest_output_frame():
 # The real isolated child, through the executor.
 
 
-class _RecordingManager(BasicSecurityManager):
-    """The real manager, keeping the last bounded-run result for inspection."""
-
-    last: Optional[BoundedResult] = None
-
-    async def arun_bounded(self, entry_point, arguments, **kwargs):  # type: ignore[override]
-        result = await super().arun_bounded(entry_point, arguments, **kwargs)
-        type(self).last = result
-        return result
-
-
-def _executor(
-    case: Path,
-    *,
-    wall_seconds: float = WALL,
-    manager: Optional[BasicSecurityManager] = None,
-) -> ToolExecutor:
+def _executor(case: Path, *, wall_seconds: float = WALL) -> ToolExecutor:
     bag = CapabilityBag.from_grants(tools=["code_execution"], path_prefixes=[str(case)])
     registry = ToolRegistry()
     registry.register_tool(CodeExecutionTool(case, wall_seconds=wall_seconds))
     return ToolExecutor(
-        registry, (manager or BasicSecurityManager()).with_capability_bag(bag)
+        registry, SecurityManager(LocalWorkspace()).with_capability_bag(bag)
     )
 
 
@@ -792,12 +759,17 @@ def _grade(
     student: str,
     tests: str = TESTS_ADD,
     *,
-    executor: Optional[ToolExecutor] = None,
+    wall_seconds: float = WALL,
 ) -> tuple[str, str]:
     """Write the case files and grade them; the status of the report and its whole text."""
     text = asyncio.run(
-        (executor or _executor(case)).aexecute(
-            "run_code_with_tests", _write_case(case, student, tests)
+        asyncio.wait_for(
+            dispatch_one(
+                _executor(case, wall_seconds=wall_seconds),
+                "run_code_with_tests",
+                _write_case(case, student, tests),
+            ),
+            wall_seconds + PAST_THE_WALL,
         )
     )
     match = _STATUS.search(text)
@@ -859,10 +831,31 @@ class TestInTheIsolatedChild:
         assert "/run/case/" not in text
 
     def test_an_infinite_loop_times_out_at_the_wall(self, case):
-        executor = _executor(case, wall_seconds=3)
-        status, text = _grade(case, "while True:\n    pass\n", executor=executor)
+        status, text = _grade(case, "while True:\n    pass\n", wall_seconds=3)
         assert status == "timed out"
         assert "3.0 seconds" in text
+
+    def test_a_run_stopped_at_the_wall_keeps_none_of_its_output(self, case):
+        student = (
+            "import os, sys\n"
+            "print('printed')\n"
+            "sys.stdout.flush()\n"
+            "print('warned', file=sys.stderr)\n"
+            "sys.stderr.flush()\n"
+            "os.write(1, b'descriptor one\\n')\n"
+            "os.write(2, b'descriptor two\\n')\n"
+            "while True:\n"
+            "    pass\n"
+        )
+        status, text = _grade(case, student, wall_seconds=3)
+        assert status == "timed out"
+        assert "STDOUT:\n\n\nSTDERR:\n" in text
+        assert text.endswith(
+            "The run was stopped at the wall-clock bound of 3.0 seconds; the code "
+            "may contain an infinite loop."
+        )
+        for printed in ("printed", "warned", "descriptor one", "descriptor two"):
+            assert printed not in text
 
     def test_sys_exit_in_the_submission_is_not_passed(self, case):
         status, _ = _grade(case, "import sys\nsys.exit(0)\n")
@@ -938,8 +931,10 @@ class TestInTheIsolatedChild:
         (case / CODE_FILE).write_text(GOOD_ADD, encoding="utf-8")
         (case / "tests" / "test_add.py").write_text(TESTS_ADD, encoding="utf-8")
         text = asyncio.run(
-            _executor(case).aexecute(
-                "run_code_with_tests", {"test_file": "tests/test_add.py"}
+            dispatch_one(
+                _executor(case),
+                "run_code_with_tests",
+                {"test_file": "tests/test_add.py"},
             )
         )
         assert "Pytest Output (exit 0, passed)" in text, text
@@ -965,7 +960,9 @@ class TestInTheIsolatedChild:
         (case / CODE_FILE).write_text(GOOD_ADD, encoding="utf-8")
         (case / "--co.py").write_text(TESTS_ADD, encoding="utf-8")
         text = asyncio.run(
-            _executor(case).aexecute("run_code_with_tests", {"test_file": "--co.py"})
+            dispatch_one(
+                _executor(case), "run_code_with_tests", {"test_file": "--co.py"}
+            )
         )
         assert "Pytest Output (exit 0, passed)" in text, text
 
@@ -977,15 +974,20 @@ class TestInTheIsolatedChild:
         status, text = _grade(case, GOOD_ADD)
         assert status == "exit 0, passed", text
 
-    def test_no_top_level_artifacts_come_back(self, case):
-        _RecordingManager.last = None
-        status, _ = _grade(
-            case, GOOD_ADD, executor=_executor(case, manager=_RecordingManager())
-        )
+    def test_no_top_level_artifacts_come_back(self, case, monkeypatch):
+        graded: list[BoundedResult] = []
+        grade = cet._grade
+
+        def recording(result: BoundedResult) -> CodeTestReport:
+            graded.append(result)
+            return grade(result)
+
+        monkeypatch.setattr(cet, "_grade", recording)
+        status, _ = _grade(case, GOOD_ADD)
         assert status == "exit 0, passed"
-        assert _RecordingManager.last is not None
-        assert _RecordingManager.last.isolation is IsolationLevel.ISOLATED
-        assert dict(_RecordingManager.last.artifacts) == {}
+        (result,) = graded
+        assert result.isolation is IsolationLevel.ISOLATED
+        assert dict(result.artifacts) == {}
 
     def test_the_report_text_is_capped(self, case):
         tests = "def test_long():\n    assert False, 'y' * 300000 + 'TAIL'\n"
@@ -1029,8 +1031,8 @@ class TestInTheIsolatedChild:
         async def both() -> list[str]:
             return list(
                 await asyncio.gather(
-                    executor.aexecute("run_code_with_tests", tagged("FIRST")),
-                    executor.aexecute("run_code_with_tests", tagged("SECOND")),
+                    dispatch_one(executor, "run_code_with_tests", tagged("FIRST")),
+                    dispatch_one(executor, "run_code_with_tests", tagged("SECOND")),
                 )
             )
 
@@ -1124,7 +1126,7 @@ def _drive(tmp_path: Path, monkeypatch: Any, stub: _StubPytest) -> dict[str, Any
     import types
 
     module = types.ModuleType("pytest")
-    module.main = stub.main  # type: ignore[attr-defined]
+    module.main = stub.main  # pyright: ignore[reportAttributeAccessIssue]
     _confined(tmp_path, monkeypatch)
     monkeypatch.setitem(sys.modules, "pytest", module)
     return run_tests(**_arguments(GOOD_ADD, TESTS_ADD))
@@ -1469,8 +1471,8 @@ _MEMORY_BOUND = 512 * 1024 * 1024
 async def _run_driver(
     arguments: Mapping[str, JsonValue], bounds: ComputeBounds
 ) -> BoundedResult:
-    """Run the tool's driver through the real manager as the tool does."""
-    return await BasicSecurityManager().arun_bounded(
+    """Run the tool's driver on a real backend at the isolated level, named for the tool."""
+    return await SecurityManager(LocalWorkspace()).arun_bounded(
         cet._TESTS_DRIVER,
         arguments,
         bounds=bounds,
@@ -1545,18 +1547,19 @@ def test_a_nested_run_inside_a_bounded_child_is_the_tools_failure(case):
     registry = ToolRegistry()
     registry.register_tool(CodeExecutionTool(case, wall_seconds=WALL))
     submission = _write_case(case, GOOD_ADD)
-    executor = ToolExecutor(registry, BasicSecurityManager())
+    executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
 
     def in_child():
         _bind_isolation(IsolationLevel.BOUNDED)
         return asyncio.run(
-            executor.aexecute_batch(
+            dispatch_batch(
+                executor,
                 [
                     Action(
                         tool_name="run_code_with_tests",
                         tool_input=submission,
                     )
-                ]
+                ],
             )
         )
 
@@ -1565,4 +1568,71 @@ def test_a_nested_run_inside_a_bounded_child_is_the_tools_failure(case):
     assert result.error is not None
     cause = result.error.__cause__
     assert isinstance(cause, SandboxUnavailableError)
-    assert "limits.compute.tools" in str(cause)
+    assert "inside a bounded child" in str(cause)
+
+
+# The run goes through the driver the executor builds for the call from its manager.
+
+
+def _driven(case: Path, tests: str, manager: SecurityManager) -> tuple[str, list[Any]]:
+    """One grading through manager: the status of the report and the runs it recorded."""
+    seen: list[BoundedRunEvent] = []
+    bus = AgentEventBus()
+    bus.subscribe(BoundedRunEvent, seen.append)
+    manager.bind_event_bus(bus)
+    registry = ToolRegistry()
+    registry.register_tool(CodeExecutionTool(case, wall_seconds=WALL))
+    text = asyncio.run(
+        asyncio.wait_for(
+            dispatch_one(
+                ToolExecutor(registry, manager),
+                "run_code_with_tests",
+                _write_case(case, GOOD_ADD, tests),
+            ),
+            2 * WALL,
+        )
+    )
+    match = _STATUS.search(text)
+    assert match is not None, text
+    return match.group("status"), seen
+
+
+_SLEEPS = "import time\n\n\ndef test_sleeps():\n    time.sleep(600)\n"
+
+
+@linux_only
+@supported_host_only
+@pytest.mark.usefixtures("work_root")
+class TestTheRunGoesThroughTheCallsDriver:
+    def test_a_grading_is_one_event_named_for_the_tool(self, case):
+        status, seen = _driven(case, TESTS_ADD, SecurityManager(LocalWorkspace()))
+        assert status == "exit 0, passed"
+        (event,) = seen
+        assert event.outcome is BoundedRunEvent.Outcome.COMPLETED
+        assert event.entry_point == cet._TESTS_DRIVER
+        assert event.tool_name == "run_code_with_tests"
+        assert event.required is IsolationLevel.ISOLATED
+        assert event.achieved is IsolationLevel.ISOLATED
+        assert event.bounds.wall_seconds == WALL
+
+    def test_the_managers_ceiling_bounds_the_run(self, case):
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=1)
+        )
+        status, seen = _driven(case, _SLEEPS, manager)
+        assert status == "timed out"
+        (event,) = seen
+        assert event.outcome is BoundedRunEvent.Outcome.BOUND_TRIPPED
+        assert event.bound is Bound.WALL
+        assert event.bounds.wall_seconds == 1
+
+    def test_a_settings_entry_bounds_it_under_a_manager_from_settings(
+        self, case, compute
+    ):
+        compute(tools={"run_code_with_tests": ComputeToolLimits(wall_seconds=1)})
+        manager = SecurityManager.from_settings(config_mod.settings, LocalWorkspace())
+        status, seen = _driven(case, _SLEEPS, manager)
+        assert status == "timed out"
+        (event,) = seen
+        assert event.bound is Bound.WALL
+        assert event.bounds.wall_seconds == 1

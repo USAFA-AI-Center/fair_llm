@@ -5,7 +5,6 @@ title: ""
 labels: enhancement
 assignees: ""
 ---
-<!-- <REVIEWED_APPROVED> -->
 
 ## The problem
 

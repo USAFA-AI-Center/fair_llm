@@ -1,89 +1,77 @@
-# <NOT_REVIEWED>
-# test_simple_agent.py
+# tests/modules/agent/test_simple_agent.py
 import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
 
-from fairlib.core.message import Action, FinalAnswer, Thought, ToolCallBatch
+from fairlib.core.event_bus import AgentEventBus
+from fairlib.core.message import (
+    Action,
+    FinalAnswer,
+    Thought,
+    ToolCallBatch,
+    observation_text,
+)
+from fairlib.core.types import ModelNeeds, StringInput, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
+from fairlib.modules.planning.react_planner import ReActPlanner
+from tests.scripted_tool import ScriptedTool
 
 
-def test_agent_reaches_final_answer_pytest(mock_components):
-    """
-    A test for a successful agent run.
-    """
-    # Arrange
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=mock_components["planner"],
-        tool_executor=mock_components["tool_executor"],
-        memory=mock_components["memory"],
-    )
-
-    # Configure the mock planner's async method to call 'search' tool and return finalanswer of weather. note: this loads two calls to aplan
-    mock_components["planner"].aplan = AsyncMock(
+def test_agent_reaches_final_answer_pytest(agent_components, build_agent):
+    """A run calls the planned tool with its input and returns the final answer."""
+    search = ScriptedTool("search", "sunny")
+    agent = build_agent(agent_components, tools=[search])
+    agent_components["planner"].aplan = AsyncMock(
         side_effect=[
             ToolCallBatch(
-                thought=Thought(
-                    text="The user wants to know the current weather, I must use the search tool to find it"
-                ),
-                actions=(Action(tool_name="search", tool_input="weather"),),
+                thought=Thought(text="I must use the search tool."),
+                actions=(Action(tool_name="search", tool_input={"input": "weather"}),),
             ),
             FinalAnswer(text="It is sunny."),
         ]
     )
-    # Observation message is returned by tool executor
-    # SimpleAgent uses aexecute when available (for MCP tool support)
-    mock_components["tool_executor"].aexecute = AsyncMock(
-        return_value="Observation: sunny"
-    )
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
 
-    # Act
     result = asyncio.run(agent.arun("What's the weather?"))
 
-    # Assert
     assert result == "It is sunny."
-    mock_components["planner"].aplan.assert_awaited()
-    mock_components["tool_executor"].aexecute.assert_awaited_once_with(
-        "search", "weather"
+    assert agent_components["planner"].aplan.await_count == 2
+    assert search.inputs == [StringInput(input="weather")]
+
+
+def test_the_planner_reads_the_view_of_the_log(agent_components, build_agent):
+    """The planner is handed the view folded from the session log.
+
+    A read folds the log, so how the agent reads it is not pinned; what the
+    planner reads is.
+    """
+    agent = build_agent(agent_components)
+
+    agent_components["planner"].aplan = AsyncMock(
+        return_value=FinalAnswer(text="Done.")
     )
 
+    asyncio.run(agent.arun("first"))
+    asyncio.run(agent.arun("second"))
 
-def test_agent_calls_aget_history_not_get_history(mock_components):
-    """SimpleAgent.arun() must call aget_history (async) not get_history (sync)."""
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=mock_components["planner"],
-        tool_executor=mock_components["tool_executor"],
-        memory=mock_components["memory"],
-    )
-
-    mock_components["planner"].aplan = AsyncMock(return_value=FinalAnswer(text="Done."))
-    mock_components["memory"].aget_history = AsyncMock(return_value=[])
-
-    asyncio.run(agent.arun("test"))
-
-    mock_components["memory"].aget_history.assert_awaited_once()
-    mock_components["memory"].get_history.assert_not_called()
+    awaited = agent_components["planner"].aplan.await_args
+    assert awaited is not None
+    history = awaited.args[0]
+    assert [message.text for message in history] == ["first", "turn", "second"]
 
 
 def _real_agent(role_description=None, **overrides):
-    from fairlib.core.interfaces.planner import ReplyFormat
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.memory.base import WorkingMemory
-    from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
+    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
+    from tests.modules.planning.scripted_model import reply_model
 
-    llm = ReplyModel("Thought: t\nAction:\ntool_name: final_answer\ntool_input: done")
+    llm = reply_model("Thought: t\nAction:\ntool_name: final_answer\ntool_input: done")
     registry = ToolRegistry()
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         role_description=role_description,
         **overrides,
     )
@@ -93,15 +81,16 @@ def test_role_description_constructor_parameter_is_the_planners_role():
     # role_description is one source: the planner's role definition, the
     # validator rewrite's system message, and a manager's view of a worker.
     agent = _real_agent(role_description="A Mars rover operator.")
+    assert isinstance(agent.planner, ReActPlanner)
     assert agent.role_description == "A Mars rover operator."
-    assert agent.planner.prompt_builder.role_definition.text == (
-        "A Mars rover operator."
-    )
+    role = agent.planner.prompt_builder.role_definition
+    assert role is not None and role.text == "A Mars rover operator."
     assert "A Mars rover operator." in agent.planner.render_system_prompt()
 
 
 def test_an_assigned_role_description_reaches_the_planner_prompt():
     agent = _real_agent()
+    assert isinstance(agent.planner, ReActPlanner)
     before = agent.planner.render_system_prompt()
     agent.role_description = "A careful librarian."
     assert agent.role_description == "A careful librarian."
@@ -113,32 +102,21 @@ def test_an_assigned_role_description_reaches_the_planner_prompt():
 
 
 def test_a_role_description_beside_a_planner_without_prompt_configuration_is_held_by_the_agent(
-    mock_components,
+    agent_components, build_agent
 ):
     from fairlib.core.errors import PromptConfigurationUnsupportedError
 
-    planner = mock_components["planner"]
+    planner = agent_components["planner"]
     planner.capture_prompt_configuration.side_effect = (
         PromptConfigurationUnsupportedError("none")
     )
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=planner,
-        tool_executor=mock_components["tool_executor"],
-        memory=mock_components["memory"],
-        role_description="A Mars rover operator.",
-    )
+    agent = build_agent(agent_components, role_description="A Mars rover operator.")
     assert agent.role_description == "A Mars rover operator."
     planner.apply_prompt_configuration.assert_not_called()
 
 
-def test_role_description_defaults_when_not_given(mock_components):
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=mock_components["planner"],
-        tool_executor=mock_components["tool_executor"],
-        memory=mock_components["memory"],
-    )
+def test_role_description_defaults_when_not_given(agent_components, build_agent):
+    agent = build_agent(agent_components)
     assert agent.role_description == "A helpful AI assistant."
 
 
@@ -146,8 +124,8 @@ def test_an_executor_over_another_registry_is_refused_at_assignment():
     import pytest
 
     from fairlib.core.errors import ConfigurationError
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
 
     agent = _real_agent()
     kept = agent.tool_executor
@@ -161,10 +139,11 @@ def test_an_executor_bound_to_another_bus_is_refused_at_assignment():
 
     from fairlib.core.errors import ConfigurationError
     from fairlib.core.event_bus import AgentEventBus
-    from fairlib.modules.action.executor import ToolExecutor
+    from fairlib.core.tool_executor import ToolExecutor
 
     agent = _real_agent()
     kept = agent.tool_executor
+    assert agent.planner.tool_registry is not None
     other = ToolExecutor(agent.planner.tool_registry)
     other.bind_event_bus(AgentEventBus())
     with pytest.raises(ConfigurationError, match="different event buses"):
@@ -172,10 +151,30 @@ def test_an_executor_bound_to_another_bus_is_refused_at_assignment():
     assert agent.tool_executor is kept
 
 
-def test_an_assigned_executor_is_bound_to_the_agents_bus():
-    from fairlib.modules.action.executor import ToolExecutor
+def test_an_object_that_only_claims_the_executor_class_is_refused_at_assignment():
+    """The setter reads the real type, not a __class__ the object reports."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.tool_executor import ToolExecutor
+
+    class _Impostor:
+        @property
+        def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
+            return ToolExecutor
 
     agent = _real_agent()
+    kept = agent.tool_executor
+    with pytest.raises(
+        ConfigurationError, match="SimpleAgent takes a ToolExecutor; got _Impostor"
+    ):
+        agent.tool_executor = _Impostor()  # pyright: ignore[reportAttributeAccessIssue]
+    assert agent.tool_executor is kept
+
+
+def test_an_assigned_executor_is_bound_to_the_agents_bus():
+    from fairlib.core.tool_executor import ToolExecutor
+
+    agent = _real_agent()
+    assert agent.planner.tool_registry is not None
     replacement = ToolExecutor(agent.planner.tool_registry)
     assert replacement.event_bus is None
     agent.tool_executor = replacement
@@ -184,32 +183,54 @@ def test_an_assigned_executor_is_bound_to_the_agents_bus():
 
 
 def test_a_planner_whose_prompt_configuration_cannot_be_captured_refuses_the_role(
-    mock_components,
+    agent_components, build_agent
 ):
     from fairlib.core.errors import ConfigurationError
 
-    planner = mock_components["planner"]
+    planner = agent_components["planner"]
     planner.capture_prompt_configuration.side_effect = ConfigurationError(
         "the action schema cannot be built"
     )
     with pytest.raises(ConfigurationError, match="action schema cannot be built"):
-        SimpleAgent(
-            llm=mock_components["llm"],
-            planner=planner,
-            tool_executor=mock_components["tool_executor"],
-            memory=mock_components["memory"],
-            role_description="A Mars rover operator.",
-        )
-    agent = SimpleAgent(
-        llm=mock_components["llm"],
-        planner=planner,
-        tool_executor=mock_components["tool_executor"],
-        memory=mock_components["memory"],
-    )
+        build_agent(agent_components, role_description="A Mars rover operator.")
+    agent = build_agent(agent_components)
     with pytest.raises(ConfigurationError, match="action schema cannot be built"):
         agent.role_description
     with pytest.raises(ConfigurationError, match="action schema cannot be built"):
         agent.role_description = "A Mars rover operator."
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        {"repeated_call_threshold": 1},
+        {"max_parse_attempts": 0},
+        {"max_tool_retries": -1},
+        {"perception": "not callable"},
+        {"lifecycle_hooks": "not hooks"},
+        {"budget": "not a budget"},
+        {"role_description": 5},
+    ],
+)
+def test_a_refused_construction_binds_nothing(agent_components, build_agent, refused):
+    """The executor, planner and log of a refused agent serve the next agent."""
+    from fairlib.core.errors import ConfigurationError
+    from fairlib.core.message import Message
+    from fairlib.core.session_records import Commit
+    from fairlib.core.types import Taint
+
+    refused_bus = AgentEventBus()
+    seen = []
+    refused_bus.subscribe_all(seen.append)
+    with pytest.raises(ConfigurationError):
+        build_agent(agent_components, events=refused_bus, **refused)
+    assert agent_components["tool_executor"].event_bus is None
+    agent_components["planner"].bind_event_bus.assert_not_called()
+    record = Commit("user", Message.user("hi"), taint=Taint.CLEAN)
+    asyncio.run(agent_components["session_log"].append([record]))
+    assert seen == []
+    agent = build_agent(agent_components)
+    assert agent_components["tool_executor"].event_bus is agent.events
 
 
 def test_the_new_error_and_event_are_exported_from_fairlib():
@@ -227,44 +248,36 @@ def test_the_new_error_and_event_are_exported_from_fairlib():
 
 def test_the_agent_binds_its_bus_on_any_abstract_security_manager():
     """The agent hands its bus to the executor's manager through the interface."""
-    from typing import Any, List, Optional
+    from typing import List, Optional
 
-    from fairlib.core.interfaces.event_bus import AbstractEventBus
-    from fairlib.core.interfaces.security import AbstractSecurityManager
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.core.event_bus import AgentEventBus
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
+    from fairlib.modules.security.local_workspace import LocalWorkspace
+    from tests.modules.planning.scripted_model import reply_model
 
-    bound: List[Optional[AbstractEventBus]] = []
+    bound: List[Optional[AgentEventBus]] = []
 
-    class _BusRecording(AbstractSecurityManager):
-        def validate_input(
-            self, input_data: Any, schema: Optional[dict] = None
-        ) -> bool:
-            return True
-
-        def bind_event_bus(self, events: Optional[AbstractEventBus]) -> None:
+    class _BusRecording(SecurityManager):
+        def bind_event_bus(self, events: Optional[AgentEventBus]) -> None:
             bound.append(events)
 
-    llm = ReplyModel("Thought: t\nAction:\ntool_name: final_answer\ntool_input: done")
+    llm = reply_model("Thought: t\nAction:\ntool_name: final_answer\ntool_input: done")
     registry = ToolRegistry()
     agent = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry, _BusRecording()),
-        memory=WorkingMemory(),
+        tool_executor=ToolExecutor(registry, _BusRecording(LocalWorkspace())),
     )
     assert bound == [agent.events]
 
 
 def _gated_agent(llm, *tools, manager=None):
-    from fairlib.core.interfaces.planner import ReplyFormat
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.memory.base import WorkingMemory
-    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
+    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
     registry = ToolRegistry()
     for tool in tools:
@@ -273,7 +286,6 @@ def _gated_agent(llm, *tools, manager=None):
         llm=llm,
         planner=ReActPlanner(llm, registry, reply_format=ReplyFormat.KEY_VALUE),
         tool_executor=ToolExecutor(registry, manager),
-        memory=WorkingMemory(),
         max_steps=3,
     )
 
@@ -290,12 +302,13 @@ def test_a_model_denial_through_the_agent_publishes_exactly_one_event():
     """The agent's own model call refused by the bag is reported once."""
     from fairlib.core.capability_bag import CapabilityBag
     from fairlib.core.errors import CapabilityDeniedError
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-    from tests.modules.planning.scripted_model import GatedScriptModel
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.modules.security.local_workspace import LocalWorkspace
+    from tests.modules.planning.scripted_model import gated_script_model
 
-    llm = GatedScriptModel("never", model_name="denied-model")
-    manager = BasicSecurityManager(
-        capability_bag=CapabilityBag.from_grants(tools=["x"])
+    llm = gated_script_model("never", model_name="denied-model")
+    manager = SecurityManager(
+        LocalWorkspace(), capability_bag=CapabilityBag.from_grants(tools=["x"])
     )
     agent = _gated_agent(llm, manager=manager)
     denials = _denials_of(agent)
@@ -309,18 +322,15 @@ def test_a_model_denial_through_the_agent_publishes_exactly_one_event():
 def test_a_tool_calling_the_agents_bound_model_publishes_one_denial():
     """A tool whose call to the agent's own model is denied is reported once, by the model."""
     from fairlib.core.capability_bag import CapabilityBag
-    from fairlib.core.interfaces.tools import (
-        AbstractTool,
-        SideEffect,
-        StringInput,
-        TextResult,
-    )
+    from fairlib.core.interfaces.tools import AbstractTool
     from fairlib.core.message import Message
     from fairlib.core.security_context import security_manager_scope
-    from fairlib.modules.security.basic_security_manager import BasicSecurityManager
-    from tests.modules.planning.scripted_model import GatedScriptModel
+    from fairlib.core.security_manager import SecurityManager
+    from fairlib.core.types import SideEffect, StringInput, TextResult
+    from fairlib.modules.security.local_workspace import LocalWorkspace
+    from tests.modules.planning.scripted_model import gated_script_model
 
-    llm = GatedScriptModel(
+    llm = gated_script_model(
         'Thought: t\nAction:\ntool_name: ask_model\ntool_input: {"input": "q"}',
         'Thought: t\nAction:\ntool_name: final_answer\ntool_input: {"text": "done"}',
         model_name="agent-model",
@@ -333,11 +343,11 @@ def test_a_tool_calling_the_agents_bound_model_publishes_one_denial():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input):
+        async def acall(self, tool_input, context: ToolCallContext):
             with security_manager_scope(
-                BasicSecurityManager(capability_bag=CapabilityBag())
+                SecurityManager(LocalWorkspace(), capability_bag=CapabilityBag())
             ):
-                await llm.ainvoke([Message(role="user", content="q")])
+                await llm.ainvoke([Message.user("q")])
             return TextResult(result="unreachable")
 
     agent = _gated_agent(llm, _AskModel())
@@ -353,168 +363,126 @@ _FINAL_DONE = (
 
 
 def test_an_agent_built_without_an_executor_answers():
-    """A toolless agent needs a model, a planner and a memory."""
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.memory.base import WorkingMemory
+    """A toolless agent needs a model and a planner."""
+    from fairlib.core.tool_executor import ToolExecutor
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
+    from tests.modules.planning.scripted_model import reply_model
 
-    llm = ReplyModel(_FINAL_DONE)
+    llm = reply_model(_FINAL_DONE)
     planner = ReActPlanner(llm)
-    agent = SimpleAgent(llm, planner, WorkingMemory())
+    agent = SimpleAgent(llm, planner)
     assert isinstance(agent.tool_executor, ToolExecutor)
     assert agent.tool_executor.tool_registry is planner.tool_registry
     assert asyncio.run(agent.arun("hi")) == "done"
 
 
-def test_an_agent_built_without_a_memory_is_refused():
-    """Memory is a required argument; leaving it out is Python's TypeError."""
-    from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
-
-    llm = ReplyModel(_FINAL_DONE)
-    with pytest.raises(TypeError, match="memory"):
-        SimpleAgent(llm=llm, planner=ReActPlanner(llm))
-
-
-def test_an_executor_in_the_memory_position_is_refused_naming_its_type():
-    """An executor where memory goes fails typed, before anything binds."""
-    from fairlib.core.errors import ConfigurationError
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.memory.base import WorkingMemory
-    from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
-
-    llm = ReplyModel(_FINAL_DONE)
-    registry = ToolRegistry()
-    planner = ReActPlanner(llm, registry)
-    executor = ToolExecutor(registry)
-    planner_bus = planner._event_bus
-    with pytest.raises(
-        ConfigurationError, match="memory must be an AbstractMemory; got ToolExecutor"
-    ):
-        SimpleAgent(llm, planner, executor, WorkingMemory())
-    assert planner._event_bus is planner_bus
-    assert executor.event_bus is None
-
-
-def test_a_memory_that_only_claims_to_be_an_abstract_memory_is_refused():
+def test_a_log_that_only_claims_to_be_a_session_log_is_refused():
     """The check reads the real type, not a __class__ the object reports."""
     from fairlib.core.errors import ConfigurationError
-    from fairlib.core.interfaces.memory import AbstractMemory
+    from fairlib.core.session_log import SessionLog
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
+    from tests.modules.planning.scripted_model import reply_model
 
     class _Impostor:
         @property
-        def __class__(self):
-            return AbstractMemory
+        def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
+            return SessionLog
 
-    llm = ReplyModel(_FINAL_DONE)
+    llm = reply_model(_FINAL_DONE)
     with pytest.raises(ConfigurationError, match="got _Impostor"):
-        SimpleAgent(llm, ReActPlanner(llm), _Impostor())
+        SimpleAgent(llm, ReActPlanner(llm), session_log=_Impostor())  # pyright: ignore[reportArgumentType]
 
 
 def test_the_default_executor_is_bound_to_the_agents_bus():
     """The executor built for None gets the binding an explicit one gets."""
     from fairlib.core.event_bus import AgentEventBus
-    from fairlib.modules.memory.base import WorkingMemory
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
+    from tests.modules.planning.scripted_model import reply_model
 
-    llm = ReplyModel(_FINAL_DONE)
+    llm = reply_model(_FINAL_DONE)
     bus = AgentEventBus()
-    agent = SimpleAgent(
-        llm=llm, planner=ReActPlanner(llm), memory=WorkingMemory(), events=bus
-    )
+    agent = SimpleAgent(llm=llm, planner=ReActPlanner(llm), events=bus)
     assert agent.tool_executor.event_bus is bus
 
 
 def test_a_planner_that_offers_no_registry_gets_an_executor_over_an_empty_one():
     """A planner whose tool_registry is None is paired with an empty registry."""
-    from typing import List, Optional, Union
+    from typing import Union
 
     from fairlib.core.interfaces.planner import AbstractPlanner
     from fairlib.core.message import FinalAnswer, Message, ToolCallBatch
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.memory.base import WorkingMemory
-    from tests.modules.planning.scripted_model import ReplyModel
+    from fairlib.core.tool_registry import ToolRegistry
+    from tests.modules.planning.scripted_model import reply_model
 
     class _Toolless(AbstractPlanner):
-        def plan(
-            self, messages: List[Message], user_input: Optional[str] = None, **kwargs
-        ) -> Union[ToolCallBatch, FinalAnswer]:
-            return FinalAnswer(text="done")
+        model_needs = ModelNeeds()
 
         async def aplan(
-            self, messages: List[Message], user_input: Optional[str] = None, **kwargs
+            self, messages, request, *, step, generation_options
         ) -> Union[ToolCallBatch, FinalAnswer]:
             return FinalAnswer(text="done")
 
-        def format_turn_for_memory(
-            self, step: Union[ToolCallBatch, FinalAnswer]
-        ) -> Message:
-            return Message(role="assistant", content=str(step))
+        def render_step(self, step: Union[ToolCallBatch, FinalAnswer]) -> Message:
+            return Message.assistant(str(step))
 
-    agent = SimpleAgent(llm=ReplyModel(""), planner=_Toolless(), memory=WorkingMemory())
+        def render_observation(
+            self, tool_name: str, observation: str, call_id: str | None = None
+        ) -> Message:
+            return Message.user(observation_text(tool_name, observation))
+
+    agent = SimpleAgent(llm=reply_model(""), planner=_Toolless())
     registry = agent.tool_executor.tool_registry
     assert isinstance(registry, ToolRegistry)
     assert registry.get_all_tools() == {}
 
 
-def test_an_explicit_executor_and_memory_are_kept():
+def test_an_explicit_executor_and_session_log_are_kept():
     """Given collaborators are used as given."""
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.core.session_log import SessionLog
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
+    from tests.modules.planning.scripted_model import reply_model
 
-    llm = ReplyModel(_FINAL_DONE)
+    llm = reply_model(_FINAL_DONE)
     registry = ToolRegistry()
     executor = ToolExecutor(registry)
-    memory = WorkingMemory(max_size=4)
+    log = SessionLog()
     agent = SimpleAgent(
-        llm, ReActPlanner(llm, registry), memory, tool_executor=executor
+        llm, ReActPlanner(llm, registry), tool_executor=executor, session_log=log
     )
     assert agent.tool_executor is executor
-    assert agent.memory is memory
+    assert agent.session_log is log
 
 
 def test_a_mismatched_explicit_executor_is_still_refused():
     """The same-registry check holds an explicit executor to the planner's registry."""
     from fairlib.core.errors import ConfigurationError
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
+    from tests.modules.planning.scripted_model import reply_model
 
-    llm = ReplyModel(_FINAL_DONE)
+    llm = reply_model(_FINAL_DONE)
     with pytest.raises(ConfigurationError, match="different objects"):
         SimpleAgent(
             llm,
             ReActPlanner(llm),
-            WorkingMemory(),
             tool_executor=ToolExecutor(ToolRegistry()),
         )
 
 
 def test_assigning_none_to_tool_executor_installs_one_over_the_planners_registry():
     """The setter follows the constructor's rule for None."""
-    from fairlib.modules.action.executor import ToolExecutor
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.core.tool_executor import ToolExecutor
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
+    from tests.modules.planning.scripted_model import reply_model
 
-    llm = ReplyModel(_FINAL_DONE)
+    llm = reply_model(_FINAL_DONE)
     registry = ToolRegistry()
     explicit = ToolExecutor(registry)
-    agent = SimpleAgent(
-        llm, ReActPlanner(llm, registry), WorkingMemory(), tool_executor=explicit
-    )
+    agent = SimpleAgent(llm, ReActPlanner(llm, registry), tool_executor=explicit)
     agent.tool_executor = None
     assert agent.tool_executor is not explicit
     assert agent.tool_executor.tool_registry is registry
@@ -525,16 +493,11 @@ def test_a_tool_that_needs_a_security_manager_is_refused_under_the_default_execu
     """The default executor has no security manager, so an isolated tool is refused."""
     from fairlib.core.errors import SandboxUnavailableError, ToolInvocationError
     from fairlib.core.events import ToolCallPostEvent
-    from fairlib.core.interfaces.tools import (
-        AbstractTool,
-        SideEffect,
-        StringInput,
-        TextResult,
-    )
+    from fairlib.core.interfaces.tools import AbstractTool
     from fairlib.core.sandbox import IsolationLevel
-    from fairlib.modules.memory.base import WorkingMemory
+    from fairlib.core.types import SideEffect, StringInput, TextResult
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import GatedScriptModel
+    from tests.modules.planning.scripted_model import gated_script_model
 
     ran = []
 
@@ -546,18 +509,18 @@ def test_a_tool_that_needs_a_security_manager_is_refused_under_the_default_execu
         side_effect = SideEffect.READ_ONLY
         isolation = IsolationLevel.ISOLATED
 
-        async def acall(self, tool_input):
+        async def acall(self, tool_input, context: ToolCallContext):
             ran.append(tool_input)
             return TextResult(result="ran")
 
-    llm = GatedScriptModel(
+    llm = gated_script_model(
         '{"thought": "t", "action": {"tool_name": "isolated_tool", '
         '"tool_input": {"input": "x"}}}',
         _FINAL_DONE,
     )
     planner = ReActPlanner(llm)
     planner.tool_registry.register_tool(_Isolated())
-    agent = SimpleAgent(llm=llm, planner=planner, memory=WorkingMemory(), max_steps=3)
+    agent = SimpleAgent(llm=llm, planner=planner, max_steps=3)
     posts = []
     agent.events.subscribe(ToolCallPostEvent, posts.append)
     assert asyncio.run(agent.arun("hi")) == "done"

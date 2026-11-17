@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/evaluation/test_cli.py
 """python -m fairlib.evaluation: help, a dry run that builds no model, report."""
 
 from __future__ import annotations
@@ -13,11 +13,11 @@ import pytest
 
 from fairlib.evaluation.__main__ import main
 from tests.evaluation.conftest import (
-    ScriptedChatModel,
     ScriptedProvider,
     _call,
-    _DeclaringScriptedModel,
+    _declaring_scripted_adapter,
     _final,
+    scripted_adapter,
 )
 
 _ROUTES = """
@@ -141,17 +141,19 @@ models:
   fake-route:
     provider: scripted-fake
     model_name: scripted
+    kwargs:
+      capture_rendered_prompt: true
 """
 
 
 @pytest.mark.parametrize("declaring", [False, True], ids=["text-only", "declaring"])
 def test_a_run_logs_each_routes_response_schema_declaration_once(
-    tmp_path: Path, fake_provider: ScriptedProvider, caplog, declaring: bool
+    tmp_path: Path, cli_provider: ScriptedProvider, caplog, declaring: bool
 ) -> None:
     import logging
 
     if declaring:
-        fake_provider.model_class = _DeclaringScriptedModel
+        cli_provider.adapter_class = _declaring_scripted_adapter
     routes = tmp_path / "routes.yml"
     routes.write_text(_SCRIPTED_ROUTES)
     caplog.set_level(logging.INFO, logger="fairlib.evaluation")
@@ -205,20 +207,18 @@ def _lines(path: Path) -> List[dict]:
 
 
 def test_a_run_writes_each_cell_under_its_condition_and_route_planner_label(
-    tmp_path: Path, fake_provider: ScriptedProvider
+    tmp_path: Path, cli_provider: ScriptedProvider
 ) -> None:
     import fairlib.core.config as config_mod
 
     seen: List[bool] = []
 
-    class _SettingsProbe(ScriptedChatModel):
-        async def ainvoke(self, messages, **kwargs):
-            seen.append(config_mod.settings.planner.constrained_decoding)
-            return await super().ainvoke(messages, **kwargs)
+    async def probe(index: int) -> None:
+        seen.append(config_mod.settings.planner.constrained_decoding)
 
-    bare = "Thought: t\nAction:\ntool_name: safe_calculator\ntool_input: 2 + 3"
-    fake_provider.model_class = _SettingsProbe
-    fake_provider.script = [bare, _call("100 - 3 * 17"), _final("49")]
+    bare = "Thought: t\nAction:\ntool_name: simple_calculator\ntool_input: 2 + 3"
+    cli_provider.adapter_class = lambda replies: scripted_adapter(replies, before=probe)
+    cli_provider.script = [bare, _call("100 - 3 * 17"), _final("49")]
     assert _run_c2(tmp_path) == 0
     # The condition's overlay is live for every call and restored after.
     assert seen == [False, False, False]
@@ -242,7 +242,7 @@ def test_a_run_writes_each_cell_under_its_condition_and_route_planner_label(
 
 
 def test_a_run_under_an_active_overlay_exits_2_and_leaves_the_cell_untouched(
-    tmp_path: Path, fake_provider: ScriptedProvider, caplog
+    tmp_path: Path, cli_provider: ScriptedProvider, caplog
 ) -> None:
     from fairlib.core.config import settings_overlay
 
@@ -263,7 +263,7 @@ _LONG_ROUTE = "r" * 120
 
 @pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "run"])
 def test_a_route_planner_label_past_the_name_cap_exits_2_before_any_file(
-    tmp_path: Path, fake_provider: ScriptedProvider, caplog, dry_run: bool
+    tmp_path: Path, cli_provider: ScriptedProvider, caplog, dry_run: bool
 ) -> None:
     routes = tmp_path / "routes.yml"
     routes.write_text(_SCRIPTED_ROUTES.replace("fake-route", _LONG_ROUTE))
@@ -286,4 +286,4 @@ def test_a_route_planner_label_past_the_name_cap_exits_2_before_any_file(
     assert code == 2
     assert "label must be a plain name" in caplog.text
     assert not out.exists() or list(out.iterdir()) == []
-    assert fake_provider.built == []
+    assert cli_provider.built == []

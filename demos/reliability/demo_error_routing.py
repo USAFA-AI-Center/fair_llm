@@ -1,35 +1,41 @@
-# <NOT_REVIEWED>
+# demos/reliability/demo_error_routing.py
 """
 Every failure out of arun is a typed FairlibError, and its kind chooses the action.
 
 Overview:
-    Four agent runs share one except clause. The first agent's OllamaAdapter
-    points at a local port where nothing listens. The second's points at a
-    local server, opened by this demo, that accepts the connection and never
-    answers; the adapter's 2 second timeout ends the wait. The third run hands
-    arun an assistant Message instead of a user request. The fourth asks a real
-    model a question and gets an answer. Each failure is caught as a
-    FairlibError and routed on its type and its kind to the action this
-    application takes.
+    Five agent runs share one except clause. The first agent's model is a
+    ChatModel over an OllamaAdapter that points at a local port where nothing
+    listens. The second points at the same port with max_retries=2, so the
+    model resends twice before the same failure leaves. The third's points at
+    a local server, opened by this demo, that accepts the connection and never
+    answers; the model's 2 second timeout ends the wait. The fourth run hands
+    arun an assistant Message instead of a user request. The fifth asks a real
+    model a question and gets an answer. Each failure is caught as a FairlibError
+    and routed on its type and its kind to the action this application takes.
 
 Teaches:
     - FairlibError: the base class every failure out of arun shares, so one
         except clause catches them all
     - DegradedResponse.kind: CONNECTION when nothing answers, TIMEOUT when the
-        adapter's deadline ends a call that hangs; retryable and
+        model's deadline ends a call that hangs; retryable and
         should_compress follow from the kind
-    - OllamaAdapter(host=..., timeout=...): the server the adapter calls and
-        the wall-clock deadline of every call
+    - ChatModel(OllamaAdapter(host=...), timeout=...): the server the adapter
+        calls and the wall-clock deadline of every call
+    - ChatModel(..., max_retries=...) and ModelRetryEvent: how many times a
+        retryable failure is resent, and what each resend publishes before its
+        wait
     - DegradedResponseEvent: emitted on the agent's bus before the error
         leaves arun
     - InvalidAgentInputError: arun refuses a Message whose role is not user,
         before any model call
 
 You will see:
-    For each failing run the event the agent emitted, the error's type and
-    message, how long the run took (about 2 s for the silent server, not a
-    hang), and the action chosen for it. Then the model's answer to the last
-    run.
+    For each failing run the event the agent emitted, if any (the refused
+    input emits none), the error's type and message, how long the run took
+    (about 2 s for the silent server, not a hang), and the action chosen for
+    it. The run with max_retries first prints each resend's attempt, kind and
+    delay, then ends in the same CONNECTION failure as the first. Then the
+    model's answer to the last run.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -45,23 +51,23 @@ import os
 import socket
 import time
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import AsyncGenerator
 
 from fairlib import (
-    AbstractChatModel,
+    ChatModel,
     DegradedResponse,
     DegradedResponseEvent,
     FairlibError,
     HuggingFaceAdapter,
     InvalidAgentInputError,
     Message,
+    ModelRetryEvent,
     OllamaAdapter,
     ReActPlanner,
     SimpleAgent,
-    WorkingMemory,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 TIMEOUT_SECONDS = 2.0
 
 
@@ -95,12 +101,19 @@ def show_degraded_event(event: DegradedResponseEvent) -> None:
     )
 
 
-def build_agent(llm: AbstractChatModel) -> SimpleAgent:
-    """An agent with no tools over llm, printing its degraded-response events."""
-    agent = SimpleAgent(
-        llm=llm, planner=ReActPlanner(llm), memory=WorkingMemory(), max_steps=3
+def show_retry(event: ModelRetryEvent) -> None:
+    """Print the event the model publishes before it resends a failed call."""
+    print(
+        f"  [event] ModelRetryEvent attempt {event.retry_attempt} of "
+        f"{event.max_retries} kind={event.kind} delay={event.delay_seconds} s"
     )
+
+
+def build_agent(llm: ChatModel) -> SimpleAgent:
+    """An agent with no tools over llm, printing its degraded and retry events."""
+    agent = SimpleAgent(llm=llm, planner=ReActPlanner(llm), max_steps=3)
     agent.events.subscribe(DegradedResponseEvent, show_degraded_event)
+    agent.events.subscribe(ModelRetryEvent, show_retry)
     return agent
 
 
@@ -112,7 +125,7 @@ def free_port() -> int:
 
 
 @asynccontextmanager
-async def silent_server() -> AsyncIterator[int]:
+async def silent_server() -> AsyncGenerator[int, None]:
     """A local TCP server that accepts every connection and never answers.
 
     It yields its port. On exit it closes the connections it held and stops.
@@ -136,29 +149,33 @@ async def silent_server() -> AsyncIterator[int]:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    model = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 128, "do_sample": False}
+    model = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 128}
     )
 
     async with silent_server() as silent_port:
-        nothing_listens = OllamaAdapter(
-            host=f"http://127.0.0.1:{free_port()}", timeout=TIMEOUT_SECONDS
+        dead_host = f"http://127.0.0.1:{free_port()}"
+        nothing_listens = ChatModel(
+            OllamaAdapter(host=dead_host), timeout=TIMEOUT_SECONDS
         )
-        never_answers = OllamaAdapter(
-            host=f"http://127.0.0.1:{silent_port}", timeout=TIMEOUT_SECONDS
+        resends_first = ChatModel(OllamaAdapter(host=dead_host), max_retries=2)
+        never_answers = ChatModel(
+            OllamaAdapter(host=f"http://127.0.0.1:{silent_port}"),
+            timeout=TIMEOUT_SECONDS,
         )
         runs = [
             ("Nothing listens at the adapter's host", nothing_listens, "Say hello."),
+            ("The same host, resending twice first", resends_first, "Say hello."),
             ("The server accepts and never answers", never_answers, "Say hello."),
             (
                 "The request is an assistant message, not a user's",
                 model,
-                Message(role="assistant", content="Say hello."),
+                Message.assistant("Say hello."),
             ),
             (
                 "A real model answers",
                 model,
-                "In one sentence, why does a program raise typed errors?",
+                "In one sentence, why does a library raise a typed error for each kind of failure instead of one generic error?",
             ),
         ]
 

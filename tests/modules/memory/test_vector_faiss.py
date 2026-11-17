@@ -1,8 +1,10 @@
-# <NOT_REVIEWED>
 # tests/modules/memory/test_vector_faiss.py
+import asyncio
+import inspect
 import os
 import pickle
 import sys
+import threading
 import types
 
 import numpy as np
@@ -10,15 +12,15 @@ import pytest
 
 import fairlib.modules.memory.vector_faiss as vf_mod
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.interfaces.embedder import AbstractEmbedder
+from fairlib.core.types import Document
 
 
-class _Doc:
-    def __init__(self, page_content, metadata=None):
-        self.page_content = page_content
-        self.metadata = metadata or {}
+class _Doc(Document):
+    """The document type the store builds while the test patches it in."""
 
 
-class _DummyEmbedder:
+class _DummyEmbedder(AbstractEmbedder):
     def __init__(self, dim=3):
         self.dim = dim
 
@@ -30,10 +32,10 @@ class _DummyEmbedder:
         v[2] = 1.0
         return v.tolist()
 
-    def embed_documents(self, texts):
+    async def aembed_documents(self, texts):
         return [self._vec_for_text(t) for t in texts]
 
-    def embed_query(self, text):
+    async def aembed_query(self, text):
         return self._vec_for_text(text)
 
 
@@ -172,16 +174,16 @@ def test_add_and_search_cpu_basic(tmp_path, monkeypatch):
         embedder=emb, index_dir=str(tmp_path), use_gpu=False, normalize=True
     )
 
-    docs = [
+    docs: list[Document] = [
         _Doc("alpha", {"id": 1}),
         _Doc("beta", {"id": 2}),
         _Doc("aardvark", {"id": 3}),
     ]
-    store.add_documents(docs)
+    asyncio.run(store.aadd_documents(docs))
 
     assert store.ntotal == 3
 
-    hits = store.similarity_search("aard", k=2)
+    hits = asyncio.run(store.asimilarity_search("aard", k=2))
     # Expect "aardvark" near top because 'a' count is high + length
     assert len(hits) == 2
     assert isinstance(hits[0], _Doc)
@@ -196,7 +198,7 @@ async def test_async_search(tmp_path, monkeypatch):
 
     emb = _DummyEmbedder()
     store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
-    store.add_documents([_Doc("alpha"), _Doc("beta")])
+    await store.aadd_documents([_Doc("alpha"), _Doc("beta")])
 
     hits = await store.asimilarity_search("alp", k=1)
     assert len(hits) == 1
@@ -210,12 +212,14 @@ def test_search_edge_cases(tmp_path, monkeypatch):
 
     store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
     # No index yet
-    assert store.similarity_search("", k=3) == []
-    assert store.similarity_search("q", k=3) == []  # index is None / ntotal==0
+    assert asyncio.run(store.asimilarity_search("", k=3)) == []
+    assert (
+        asyncio.run(store.asimilarity_search("q", k=3)) == []
+    )  # index is None / ntotal==0
 
     # After adding, empty query still returns []
-    store.add_documents([_Doc("x")])
-    assert store.similarity_search("", k=3) == []
+    asyncio.run(store.aadd_documents([_Doc("x")]))
+    assert asyncio.run(store.asimilarity_search("", k=3)) == []
 
 
 def test_dimension_mismatch_raises(tmp_path, monkeypatch):
@@ -225,9 +229,9 @@ def test_dimension_mismatch_raises(tmp_path, monkeypatch):
 
     emb3 = _DummyEmbedder(dim=3)
     store = vf_mod.FaissVectorStore(embedder=emb3, index_dir=str(tmp_path))
-    store.add_documents([_Doc("aaa")])
+    asyncio.run(store.aadd_documents([_Doc("aaa")]))
 
-    # New embedder with different dim used indirectly via store._encode_documents
+    # A later add through an embedder of another dimension.
     class _Embedder4(_DummyEmbedder):
         def __init__(self):
             super().__init__(dim=4)
@@ -235,7 +239,7 @@ def test_dimension_mismatch_raises(tmp_path, monkeypatch):
     store.embedder = _Embedder4()
 
     with pytest.raises(ConfigurationError):
-        store.add_documents([_Doc("bbbb")])
+        asyncio.run(store.aadd_documents([_Doc("bbbb")]))
 
 
 def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
@@ -245,8 +249,8 @@ def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
 
     emb = _DummyEmbedder()
     store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
-    docs = [_Doc("alpha", {"i": 1}), _Doc("beta", {"i": 2})]
-    store.add_documents(docs)
+    docs: list[Document] = [_Doc("alpha", {"i": 1}), _Doc("beta", {"i": 2})]
+    asyncio.run(store.aadd_documents(docs))
 
     # The index and its JSON mapping exist; no pickle is written.
     idx_path = os.path.join(str(tmp_path), "index.faiss")
@@ -256,12 +260,12 @@ def test_persist_and_load_roundtrip(tmp_path, monkeypatch):
 
     # New instance, same dir, load
     store2 = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path))
-    ok = store2.load()
+    ok = asyncio.run(store2.load())
     assert ok is True
     assert store2.ntotal == 2
 
     # Search returns Documents with correct contents
-    hits = store2.similarity_search("alp", k=2)
+    hits = asyncio.run(store2.asimilarity_search("alp", k=2))
     assert any(h.page_content == "alpha" for h in hits)
     assert any(h.metadata.get("i") == 2 for h in hits)
 
@@ -274,13 +278,13 @@ def test_gpu_path_when_available(tmp_path, monkeypatch):
     emb = _DummyEmbedder()
     store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path), use_gpu=True)
 
-    store.add_documents([_Doc("gamma"), _Doc("delta")])
+    asyncio.run(store.aadd_documents([_Doc("gamma"), _Doc("delta")]))
     # After add, GPU mirror should be attempted and marked
     assert store.use_gpu is True
     # In our fake, we always "succeed"
     assert store.faiss_on_gpu is True
 
-    hits = store.similarity_search("gam", k=1)
+    hits = asyncio.run(store.asimilarity_search("gam", k=1))
     assert len(hits) == 1
 
 
@@ -292,23 +296,23 @@ def test_gpu_not_available_disables_gpu(tmp_path, monkeypatch):
     emb = _DummyEmbedder()
     store = vf_mod.FaissVectorStore(embedder=emb, index_dir=str(tmp_path), use_gpu=True)
 
-    store.add_documents([_Doc("x"), _Doc("y")])
+    asyncio.run(store.aadd_documents([_Doc("x"), _Doc("y")]))
     assert store.faiss_on_gpu is False
     # Search should still work via CPU
-    assert store.similarity_search("x", k=1)
+    assert asyncio.run(store.asimilarity_search("x", k=1))
 
 
 def test_an_enum_in_document_metadata_persists_as_its_value(tmp_path, monkeypatch):
     import json
 
-    from fairlib.core.interfaces.tools import SideEffect
+    from fairlib.core.types import SideEffect
 
     _install_fake_faiss(monkeypatch)
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
 
     store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
-    store.add_documents([_Doc("alpha", {"effect": SideEffect.READ_ONLY})])
+    asyncio.run(store.aadd_documents([_Doc("alpha", {"effect": SideEffect.READ_ONLY})]))
 
     with open(store._mapping_json_path, encoding="utf-8") as f:
         payload = json.load(f)
@@ -320,7 +324,7 @@ def _stored_store(tmp_path, monkeypatch, docs):
     _install_no_torch(monkeypatch)
     _patch_document(monkeypatch)
     store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
-    store.add_documents(docs)
+    asyncio.run(store.aadd_documents(docs))
     return store
 
 
@@ -328,7 +332,7 @@ def test_persist_writes_the_json_mapping_only(tmp_path, monkeypatch):
     store = _stored_store(tmp_path, monkeypatch, [_Doc("alpha", {"i": 1})])
     (tmp_path / "mapping.pkl").write_bytes(b"stale")
 
-    store.persist()
+    asyncio.run(store.persist())
 
     assert sorted(p.name for p in tmp_path.iterdir()) == [
         "index.faiss",
@@ -339,7 +343,7 @@ def test_persist_writes_the_json_mapping_only(tmp_path, monkeypatch):
     reloaded = vf_mod.FaissVectorStore(
         embedder=_DummyEmbedder(), index_dir=str(tmp_path)
     )
-    assert reloaded.load() is True
+    assert asyncio.run(reloaded.load()) is True
     assert [d.page_content for d in reloaded._documents] == ["alpha"]
 
 
@@ -352,31 +356,27 @@ def test_a_pickle_only_index_directory_is_refused_naming_the_reingest(
 
     store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
     with pytest.raises(ConfigurationError, match="mapping.pkl") as caught:
-        store.load()
+        asyncio.run(store.load())
 
     assert "re-ingest" in str(caught.value)
     assert store._documents == []
 
 
-def test_a_mapping_holding_nan_loads_and_its_next_persist_refuses(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("bad", [float("nan"), [1], {"a": 1}, None], ids=repr)
+def test_a_mapping_holding_a_non_scalar_is_refused_naming_the_file(
+    tmp_path, monkeypatch, bad
 ):
     import json
-    import math
 
     _stored_store(tmp_path, monkeypatch, [_Doc("alpha", {"score": 1.0})])
     mapping = tmp_path / "mapping.json"
     payload = json.loads(mapping.read_text())
-    payload["metadatas"][0]["score"] = float("nan")
+    payload["metadatas"][0]["score"] = bad
     mapping.write_text(json.dumps(payload))
 
     store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
-    assert store.load() is True
-    assert math.isnan(store._documents[0].metadata["score"])
-
-    with pytest.raises(ConfigurationError, match=r"metadatas\[0\]\.score"):
-        store.persist()
-    assert "NaN" in mapping.read_text()
+    with pytest.raises(ConfigurationError, match="mapping.json.*score"):
+        asyncio.run(store.load())
 
 
 def test_a_new_mapping_takes_the_mode_of_the_index_beside_it(tmp_path, monkeypatch):
@@ -411,7 +411,7 @@ def test_a_mapping_of_another_shape_is_refused_naming_the_file(
 
     store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
     with pytest.raises(ConfigurationError, match="mapping.json"):
-        store.load()
+        asyncio.run(store.load())
 
 
 def test_a_mapping_write_that_fails_mid_write_leaves_the_previous_mapping(
@@ -427,7 +427,127 @@ def test_a_mapping_write_that_fails_mid_write_leaves_the_previous_mapping(
     monkeypatch.setattr(vf_mod.faiss, "write_index", lambda index, path: None)
 
     with torn_writes(), pytest.raises(OSError):
-        store.persist()
+        asyncio.run(store.persist())
 
     assert (tmp_path / "mapping.json").read_bytes() == before
     assert not [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+def _on_disk_call_recorder(store, target, attribute, monkeypatch):
+    """Record, when target.attribute runs, whether it is off the loop and under the lock."""
+    original = getattr(target, attribute)
+    seen = []
+
+    def recording(*args, **kwargs):
+        seen.append((threading.current_thread(), store._lock.locked()))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(target, attribute, recording)
+    return seen
+
+
+def test_load_reads_the_disk_off_the_loop_under_the_lock(tmp_path, monkeypatch):
+    stored = _stored_store(tmp_path, monkeypatch, [_Doc("alpha", {"i": 1})])
+    seen = _on_disk_call_recorder(stored, vf_mod.faiss, "read_index", monkeypatch)
+
+    async def scenario():
+        answer = stored.load()
+        assert inspect.isawaitable(answer)
+        assert await answer is True
+        return threading.current_thread()
+
+    loop_thread = asyncio.run(scenario())
+    assert [(thread is not loop_thread, locked) for thread, locked in seen] == [
+        (True, True)
+    ]
+
+
+def test_persist_writes_the_disk_off_the_loop_under_the_lock(tmp_path, monkeypatch):
+    stored = _stored_store(tmp_path, monkeypatch, [_Doc("alpha", {"i": 1})])
+    seen = _on_disk_call_recorder(stored, vf_mod.faiss, "write_index", monkeypatch)
+
+    async def scenario():
+        answer = stored.persist()
+        assert inspect.isawaitable(answer)
+        await answer
+        return threading.current_thread()
+
+    loop_thread = asyncio.run(scenario())
+    assert [(thread is not loop_thread, locked) for thread, locked in seen] == [
+        (True, True)
+    ]
+
+
+def test_a_search_during_a_load_waits_for_the_load(tmp_path, monkeypatch):
+    """A search that reaches the index mid-load sees the loaded store, whole."""
+    stored = _stored_store(
+        tmp_path, monkeypatch, [_Doc("alpha", {"i": 1}), _Doc("beta", {"i": 2})]
+    )
+    loading = threading.Event()
+    finish = threading.Event()
+    read_index = vf_mod.faiss.read_index
+
+    def held_read(path):
+        loading.set()
+        assert finish.wait(5)
+        return read_index(path)
+
+    monkeypatch.setattr(vf_mod.faiss, "read_index", held_read)
+
+    async def scenario():
+        load = asyncio.ensure_future(stored.load())
+        await asyncio.to_thread(loading.wait, 5)
+        search = asyncio.ensure_future(stored.asimilarity_search("alp", k=2))
+        await asyncio.sleep(0.05)
+        assert not search.done()
+        finish.set()
+        assert await load is True
+        return await search
+
+    hits = asyncio.run(scenario())
+    assert sorted(hit.page_content for hit in hits) == ["alpha", "beta"]
+
+
+def test_a_query_of_another_length_is_refused_typed(tmp_path, monkeypatch):
+    stored = _stored_store(tmp_path, monkeypatch, [_Doc("alpha", {"i": 1})])
+
+    async def short_query(text):
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(stored.embedder, "aembed_query", short_query)
+
+    with pytest.raises(ConfigurationError, match="length 2"):
+        asyncio.run(stored.asimilarity_search("alp", k=1))
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [[1.0, 0.0, 0.0], [1.0]],
+        [[1.0, 0.0, 0.0]],
+        [],
+        [[]],
+        ["a", "b"],
+        [1.0, 2.0],
+        [["a"], ["b"]],
+        [[[1.0]], [[2.0]]],
+    ],
+    ids=repr,
+)
+def test_an_embedder_answer_that_is_no_rectangle_is_refused_typed(
+    tmp_path, monkeypatch, answer
+):
+    _install_fake_faiss(monkeypatch)
+    _install_no_torch(monkeypatch)
+    _patch_document(monkeypatch)
+    store = vf_mod.FaissVectorStore(embedder=_DummyEmbedder(), index_dir=str(tmp_path))
+
+    async def what_it_answers(texts):
+        return answer
+
+    monkeypatch.setattr(store.embedder, "aembed_documents", what_it_answers)
+
+    with pytest.raises(ConfigurationError, match="The embedder answered"):
+        asyncio.run(store.aadd_documents([_Doc("alpha"), _Doc("beta")]))
+    assert store.ntotal == 0
+    assert list(tmp_path.iterdir()) == []

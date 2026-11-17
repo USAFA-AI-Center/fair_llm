@@ -1,98 +1,99 @@
-# <NOT_REVIEWED>
-"""Pluggable chunking strategies for RAG ingestion."""
+# fairlib/utils/chunking.py
+"""The shipped chunkers for RAG ingestion, and how a strategy resolves to a chunker."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable
 
 from fairlib.core.errors import ConfigurationError
+from fairlib.core.limits import type_name
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.chunking import ChunkingStrategy
+    from fairlib.core.interfaces.chunking import Chunker
 
 
 def _clean_chunks(chunks: Iterable[str]) -> list[str]:
     return [chunk.strip() for chunk in chunks if chunk and chunk.strip()]
 
 
-@dataclass(frozen=True)
-class FixedSizeChunker:
-    """Chunk by fixed character width with optional overlap."""
-
-    overlap: int = 0
-
-    def split_text(self, text: str, *, max_chars: int) -> list[str]:
-        if max_chars <= 0:
-            raise ConfigurationError("max_chars must be > 0.")
-        if self.overlap < 0:
-            raise ConfigurationError("overlap must be >= 0.")
-        if self.overlap >= max_chars:
-            raise ConfigurationError("overlap must be smaller than max_chars.")
-        clean = text.strip()
-        if not clean:
-            return []
-        step = max_chars - self.overlap
-        return _clean_chunks(
-            clean[i : i + max_chars] for i in range(0, len(clean), step)
-        )
+def _checked_width(max_chars: int) -> None:
+    if max_chars <= 0:
+        raise ConfigurationError("max_chars must be > 0.")
 
 
-@dataclass(frozen=True)
-class _SentenceChunker:
+def _fixed_width(text: str, max_chars: int) -> list[str]:
+    clean = text.strip()
+    return _clean_chunks(
+        clean[i : i + max_chars] for i in range(0, len(clean), max_chars)
+    )
+
+
+async def fixed_size_chunks(text: str, max_chars: int) -> list[str]:
+    """The "fixed" strategy: chunks of a fixed character width."""
+    _checked_width(max_chars)
+    return _fixed_width(text, max_chars)
+
+
+async def _sentence_chunks(text: str, max_chars: int) -> list[str]:
     """The "sentence" strategy: sentence boundaries within a maximum size."""
-
-    def split_text(self, text: str, *, max_chars: int) -> list[str]:
-        if max_chars <= 0:
-            raise ConfigurationError("max_chars must be > 0.")
-        sentences = _split_sentences(text)
-        return _pack_units(sentences, max_chars=max_chars)
+    _checked_width(max_chars)
+    return _pack_units(_split_sentences(text), max_chars=max_chars)
 
 
-@dataclass(frozen=True)
-class _SemanticChunker:
-    """The "semantic" strategy: paragraphs first, then sentences, keeping topics together."""
-
-    def split_text(self, text: str, *, max_chars: int) -> list[str]:
-        if max_chars <= 0:
-            raise ConfigurationError("max_chars must be > 0.")
-        units: list[str] = []
-        for para in re.split(r"\n\s*\n+", text.strip()):
-            para = para.strip()
-            if not para:
-                continue
-            if len(para) <= max_chars:
-                units.append(para)
-            else:
-                units.extend(_split_sentences(para))
-        return _pack_units(units, max_chars=max_chars)
+# A line that starts a markdown list item, and a paragraph that is one heading line.
+_LIST_ITEM = re.compile(r"\n(?=[ \t]*(?:[*+-]|\d+[.)]) )")
+_HEADING = re.compile(r"#{1,6} [^\n]*")
 
 
-def resolve_chunking_strategy(
-    strategy: str | ChunkingStrategy | None,
-) -> ChunkingStrategy:
-    """Resolve a strategy name or object into a chunker instance.
+async def _semantic_chunks(text: str, max_chars: int) -> list[str]:
+    """The "semantic" strategy: paragraphs, list items, then sentences, keeping topics together.
+
+    A paragraph that is one markdown heading line starts a chunk, and each list
+    item line is a unit, so a list lands in its heading's chunk when it fits. A
+    unit longer than max_chars is cut at sentence ends.
+    """
+    _checked_width(max_chars)
+    chunks: list[str] = []
+    units: list[str] = []
+    for para in re.split(r"\n\s*\n+", text.strip()):
+        para = para.strip()
+        if _HEADING.fullmatch(para):
+            chunks.extend(_pack_units(units, max_chars=max_chars))
+            units = []
+        for unit in _LIST_ITEM.split(para):
+            units.extend([unit] if len(unit) <= max_chars else _split_sentences(unit))
+    return chunks + _pack_units(units, max_chars=max_chars)
+
+
+def resolve_chunking_strategy(strategy: str | Chunker | None) -> Chunker:
+    """Resolve a strategy name or a Chunker into the chunker to await.
 
     The names are "semantic" (the default), "sentence" and "fixed".
-    """
 
-    if strategy is None:
-        return _SemanticChunker()
-    if not isinstance(strategy, str) and hasattr(strategy, "split_text"):
-        return strategy
-    if strategy == "semantic":
-        return _SemanticChunker()
+    Raises:
+        ConfigurationError: For an unknown name, or anything else that cannot be
+            called.
+    """
+    if strategy is None or strategy == "semantic":
+        return _semantic_chunks
     if strategy == "sentence":
-        return _SentenceChunker()
+        return _sentence_chunks
     if strategy == "fixed":
-        return FixedSizeChunker()
-    raise ConfigurationError(f"Unknown chunking strategy: {strategy!r}.")
+        return fixed_size_chunks
+    if type(strategy) is str:
+        raise ConfigurationError(f"Unknown chunking strategy: {strategy!r}.")
+    if callable(strategy):
+        return strategy
+    raise ConfigurationError(
+        f"A chunking strategy is a name or an async callable; got a "
+        f"{type_name(strategy)}."
+    )
 
 
 def _split_sentences(text: str) -> list[str]:
     # Keep punctuation with the sentence. This is intentionally lightweight and
-    # dependency-free; callers can pass a custom ChunkingStrategy for NLP-heavy
+    # dependency-free; callers can pass a Chunker of their own for NLP-heavy
     # segmentation.
     parts = re.split(r"(?<=[.!?])\s+", text.strip())
     return _clean_chunks(parts)
@@ -106,7 +107,7 @@ def _pack_units(units: Iterable[str], *, max_chars: int) -> list[str]:
             if current:
                 chunks.append(current)
                 current = ""
-            chunks.extend(FixedSizeChunker().split_text(unit, max_chars=max_chars))
+            chunks.extend(_fixed_width(unit, max_chars))
             continue
         candidate = unit if not current else f"{current} {unit}"
         if len(candidate) <= max_chars:
@@ -121,6 +122,6 @@ def _pack_units(units: Iterable[str], *, max_chars: int) -> list[str]:
 
 
 __all__ = [
-    "FixedSizeChunker",
+    "fixed_size_chunks",
     "resolve_chunking_strategy",
 ]

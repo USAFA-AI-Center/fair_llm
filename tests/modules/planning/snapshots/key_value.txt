@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 === system ===
 # --- Available Tools ---
 - pair_tool: Joins two strings (a structured, two-field tool).
@@ -8,7 +7,7 @@
         tool_name: pair_tool
         tool_input: {"a": "[a]", "b": "[b]"}
 - echo_tool: Echoes the input string.
-    input (string, required): no description
+    input (string, required)
     Example call:
         tool_name: echo_tool
         tool_input: {"input": "[input]"}

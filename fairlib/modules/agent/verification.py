@@ -1,21 +1,12 @@
-# <REVIEWED_APPROVED>
 # fairlib/modules/agent/verification.py
 """Post-action verification of one tool observation."""
 
-from typing import Tuple
+from typing import Tuple, cast
 
-from fairlib.core.errors import (
-    ActionVerificationError,
-    ConfigurationError,
-    FairlibError,
-)
+from fairlib.core.errors import ActionVerificationError, FairlibError
+from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ActionVerificationEvent, defensive_copy
-from fairlib.core.interfaces.action_verifier import (
-    ActionVerifier,
-    VerificationContext,
-    VerificationResult,
-)
-from fairlib.core.interfaces.event_bus import AbstractEventBus
+from fairlib.core.interfaces.action_verifier import ActionVerifier
 from fairlib.core.limits import (
     exact_isinstance,
     exception_text,
@@ -23,6 +14,7 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.tool_observations import rejected_tool_observation
+from fairlib.core.types import ToolOutput, VerificationContext, VerificationResult
 from fairlib.modules.agent.screening import (
     ToolCallScreeningOutcome,
     bound_feedback,
@@ -34,7 +26,7 @@ __all__ = ["verify_observation"]
 
 async def verify_observation(
     *,
-    events: AbstractEventBus,
+    events: AgentEventBus,
     action_verifier: ActionVerifier,
     step: int,
     outcome: ToolCallScreeningOutcome,
@@ -44,40 +36,24 @@ async def verify_observation(
     A failed outcome is passed through untouched: there is no output to
     verify. The verifier reads a copy of the outcome's output. A rejection
     returns rejected_tool_observation over the observation and the bounded
-    feedback. ActionVerificationEvent is emitted either way; a verifier that
-    raises emits the event before the error propagates.
+    feedback. ActionVerificationEvent is emitted for each decision the
+    verifier returns; a verifier that raises or returns no decision emits
+    none, and the error propagates.
     """
     observation = outcome.observation
     if not outcome.succeeded:
         return observation, False
-    output = copied_output(outcome.output)
-    if output is None:
-        raise ConfigurationError(
-            f"The succeeded outcome of tool '{outcome.tool_name}' on step "
-            f"{step} carries no ToolOutput to verify."
-        )
-
     context = VerificationContext(
         step=step,
         tool_name=outcome.tool_name,
         tool_input=defensive_copy(outcome.tool_input),
         observation=observation,
-        output=output,
+        # A succeeded outcome carries its output: ToolCallResult checks the
+        # pairing at construction.
+        output=cast(ToolOutput, copied_output(outcome.output)),
         call_id=outcome.call_id,
     )
-    try:
-        result = await _safe_action_verify(action_verifier, context, step=step)
-    except Exception as exc:
-        events.emit(
-            ActionVerificationEvent(
-                step=step,
-                tool_name=outcome.tool_name,
-                passed=False,
-                feedback=bound_feedback(exception_text(exc)),
-                call_id=outcome.call_id,
-            )
-        )
-        raise
+    result = await _safe_action_verify(action_verifier, context, step=step)
     feedback = bound_feedback(result.feedback)
     events.emit(
         ActionVerificationEvent(

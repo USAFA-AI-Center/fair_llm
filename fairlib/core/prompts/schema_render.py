@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# fairlib/core/prompts/schema_render.py
 """Render a tool's input schema into model-readable text.
 
 The prompt catalog and the executor's validation-error observation both use
@@ -14,16 +14,16 @@ rendered here from SideEffect.parallel_safe.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Callable, Optional
 
 from fairlib.core.errors import ConfigurationError, FairlibError
-from fairlib.core.interfaces.tools import SideEffect
 from fairlib.core.json_utils import (
     MAX_QUOTED_KEY_CHARS,
 )
 from fairlib.core.limits import (
     bounded,
+    checked,
     exact_isinstance,
     exact_str,
     exception_text,
@@ -38,6 +38,7 @@ from fairlib.core.tool_input_schema import (
     is_json_text,
     resolve_ref,
 )
+from fairlib.core.types import SideEffect
 
 __all__ = [
     "render_schema_fields",
@@ -118,55 +119,57 @@ def _choices(node: Mapping[str, Any]) -> Optional[list[object]]:
 
 
 def _type_label(
-    schema: _Schema, raw: object, depth: int = 0, on_path: frozenset[str] = frozenset()
-) -> str:
-    """A short, model-readable name for a property's type.
+    schema: _Schema, raw: object, on_path: frozenset[str] = frozenset()
+) -> tuple[str, list[tuple[Optional[str], dict[str, Any], frozenset[str]]]]:
+    """A short, model-readable name for a property's type, and the objects whose fields it lists below it.
 
     A union reads as its members other than null joined by "or", a fixed set
     of values (a Literal or an Enum) lists them, an array of one item type
-    reads as "array of <item>", and an object with named properties expands
-    one level into "object {key (type), ...}"; deeper it reads as its
-    title. A map reads as "object", a JSON string field as "string", and a
-    schema that allows any value as "any". A definition met again inside
-    itself (a recursive type) reads as its title, or its name.
+    reads as "array of <item>", and an object with named properties reads
+    as its title, or "object". A map reads as "object", a JSON string field
+    as "string", and a schema that allows any value as "any". A definition
+    met again inside itself (a recursive type) reads as its title, or its
+    name, and lists no fields, so a recursive type lists its fields once.
+
+    The objects listed are its own, its union members', or its array item's,
+    each with the heading its fields sit under: the member's name for a
+    union of more than one member, None otherwise.
     """
     node, name = schema.resolve(raw)
     if name is not None:
         if name in on_path:
             title = node.get("title")
-            return title if isinstance(title, str) and title else name
+            return (title if isinstance(title, str) and title else name), []
         on_path = on_path | {name}
     members = schema.members(node)
     if members is not None:
-        if members:
-            return " or ".join(
-                _type_label(schema, member, depth, on_path) for member in members
-            )
-        return "null"
+        walked = [_type_label(schema, member, on_path) for member in members]
+        if len(walked) == 1:
+            return walked[0]
+        label = " or ".join(label for label, _ in walked) if walked else "null"
+        return label, [
+            (heading, found, path)
+            for heading, nested in walked
+            for _, found, path in nested
+        ]
     choices = _choices(node)
     if choices is not None:
-        return "one of " + ", ".join(_format_default(value) for value in choices)
-    kind = _json_type(node)
+        return "one of " + ", ".join(_format_default(value) for value in choices), []
     if is_json_text(node):
-        return "string"
+        return "string", []
+    kind = _json_type(node)
     if kind == "array":
         items = node.get("items")
         if "prefixItems" not in node and isinstance(items, dict) and items:
-            return f"array of {_type_label(schema, items, depth, on_path)}"
-        return "array"
+            label, nested = _type_label(schema, items, on_path)
+            return f"array of {label}", nested
+        return "array", []
     properties = node.get("properties")
     if isinstance(properties, dict):
-        if depth > 0:
-            title = node.get("title")
-            return title if isinstance(title, str) and title else "object"
-        inner = ", ".join(
-            f"{key} ({_type_label(schema, value, depth + 1, on_path)})"
-            for key, value in properties.items()
-        )
-        return f"object {{{inner}}}" if inner else "object"
-    if kind is not None:
-        return kind
-    return "any"
+        title = node.get("title")
+        label = title if isinstance(title, str) and title else "object"
+        return label, [(None, node, on_path)] if properties else []
+    return kind or "any", []
 
 
 def _format_default(value: object) -> str:
@@ -180,10 +183,9 @@ def _format_default(value: object) -> str:
     return str(value)
 
 
-def _field_qualifier(schema: _Schema, key: str, raw: Mapping[str, Any]) -> str:
+def _field_qualifier(label: str, required: bool, raw: Mapping[str, Any]) -> str:
     """The type-and-requiredness clause for one property: required, a concrete default, or optional."""
-    label = _type_label(schema, raw)
-    if key in schema.required:
+    if required:
         return f"{label}, required"
     if raw.get("default") is None:
         return f"{label}, optional"
@@ -193,12 +195,17 @@ def _field_qualifier(schema: _Schema, key: str, raw: Mapping[str, Any]) -> str:
 def render_schema_fields(schema: object) -> str:
     """Render one indented "key (type, requiredness): description" line per input property.
 
-    Each line names the property by its wire key, in declaration order. A
-    schema with no properties renders one directive line instead: the
-    closed line (send the empty object) when its input JSON Schema states
-    additionalProperties false, the unlisted line when it is an
-    UnlistedKeysInput, and the open line (the tool did not define fields)
-    for any other schema that allows other keys.
+    Each line names the property by its wire key, in declaration order; the
+    description follows only when the field has one. A property holding an
+    object with named properties (directly, as a union member, or as its
+    array item) is followed by that object's lines, one indent deeper, in the
+    same form; under a union of more than one member, each object member's
+    lines follow a line naming the member. A schema with no
+    properties renders one directive line instead: the closed line (send
+    the empty object) when its input JSON Schema states additionalProperties
+    false, the unlisted line when it is an UnlistedKeysInput, and the open
+    line (the tool did not define fields) for any other schema that allows
+    other keys.
 
     Raises:
         ConfigurationError: when the schema has no input JSON Schema
@@ -211,16 +218,42 @@ def render_schema_fields(schema: object) -> str:
         if exact_isinstance(schema, type) and issubclass(schema, UnlistedKeysInput):
             return NO_FIELDS_UNLISTED_LINE
         return NO_FIELDS_OPEN_LINE
+    return "\n".join(
+        _field_lines(read, read.properties, read.required, _HINT_INDENT, frozenset())
+    )
+
+
+def _field_lines(
+    schema: _Schema,
+    properties: Mapping[str, Any],
+    required: Collection[object],
+    indent: str,
+    on_path: frozenset[str],
+) -> list[str]:
+    """One line per property, each followed by the lines of its nested object's fields, one indent deeper."""
     lines = []
-    for key, value in read.properties.items():
+    for key, value in properties.items():
         raw = value if isinstance(value, dict) else {}
         described = raw.get("description")
-        description = described if isinstance(described, str) and described else None
+        tail = f": {described}" if isinstance(described, str) and described else ""
+        label, nested = _type_label(schema, raw, on_path)
         lines.append(
-            f"{_HINT_INDENT}{key} ({_field_qualifier(read, key, raw)}): "
-            f"{description or 'no description'}"
+            f"{indent}{key} ({_field_qualifier(label, key in required, raw)}){tail}"
         )
-    return "\n".join(lines)
+        for heading, node, path in nested:
+            inner = node.get("required")
+            deeper = indent + "  "
+            if heading is not None:
+                lines.append(f"{deeper}{heading}:")
+                deeper += "  "
+            lines += _field_lines(
+                schema,
+                node["properties"],
+                inner if isinstance(inner, list) else (),
+                deeper,
+                path,
+            )
+    return lines
 
 
 def _numeric_example(node: Mapping[str, Any], integer: bool) -> object:
@@ -389,13 +422,14 @@ def render_schema_hint(
     keys shows no example: {} would teach it to send nothing.
 
     With no example_call the example is the tool_input object alone,
-    labelled "Example input:", the form the executor's refusal shows; the
-    label "Example call:" names a whole call. example_call, given with
-    tool_name, writes the example in a planner's own call syntax: it is
-    called with the tool name and the tool_input text and returns the
-    example's text, which is checked to be an exact str that contains the
-    tool_input text; each of its lines is indented under the entry. It is never called for a schema
-    that shows no example.
+    labelled "Example input:", the form the executor's refusal shows.
+    example_call, given with tool_name, writes the example in a planner's
+    own call syntax: it is called with the tool name and the tool_input text
+    and returns the call's text only, which is checked to be an exact str
+    that contains the tool_input text. The hint labels it "Example call:", a
+    whole call: a call of one line follows the label on its line, and each
+    line of a longer call is indented under it. It is never called for a
+    schema that shows no example.
 
     Raises:
         ConfigurationError: as render_schema_fields; when only one of
@@ -415,8 +449,13 @@ def render_schema_hint(
         return fields
     if name is None or example_call is None:
         return f"{fields}\n{_HINT_INDENT}Example input: {input_text}"
-    shown = _rendered_example(name, example_call, input_text)
-    return "\n".join([fields] + [f"{_HINT_INDENT}{line}" for line in shown.split("\n")])
+    shown = _rendered_example(name, example_call, input_text).split("\n")
+    if len(shown) == 1:
+        return f"{fields}\n{_HINT_INDENT}Example call: {shown[0]}"
+    under = _HINT_INDENT + "    "
+    return "\n".join(
+        [fields, f"{_HINT_INDENT}Example call:"] + [under + line for line in shown]
+    )
 
 
 def _quoted_tool(name: str) -> str:
@@ -490,19 +529,19 @@ def render_side_effect_hint(side_effect: SideEffect, parallel_read_only: bool) -
 
     A call may run at the same time as adjacent calls only when its side
     effect is parallel_safe and the setting tool_dispatch.parallel_read_only
-    is on, the rule AbstractToolExecutor states; every other call runs alone.
+    is on, the rule ToolExecutor states; every other call runs by itself,
+    after the calls before it in the turn, still in that turn.
 
     Raises:
         ConfigurationError: When side_effect is not a SideEffect member.
     """
-    if not exact_isinstance(side_effect, SideEffect):
-        raise ConfigurationError(
-            f"A catalog effect line needs a SideEffect member, not {type_name(side_effect)}."
-        )
+    checked(side_effect, SideEffect, "render_side_effect_hint")
     if side_effect.parallel_safe and parallel_read_only:
         schedule = "may run at the same time as adjacent calls."
     else:
-        schedule = "runs alone."
+        schedule = (
+            "runs by itself, after the calls before it in the turn, still in that turn."
+        )
     return f"{_HINT_INDENT}Effect: {side_effect.value}; {schedule}"
 
 
@@ -510,8 +549,10 @@ def render_scheduling_rule(parallel_read_only: bool) -> str:
     """The one sentence a batching planner's catalog opens with: which calls of a turn run together.
 
     The side effects it names are exactly the parallel_safe members, so the
-    sentence follows the enum; with tool_dispatch.parallel_read_only off
-    every call runs alone.
+    sentence follows the enum, and every other call runs by itself, after
+    the calls before it, still in that turn; with
+    tool_dispatch.parallel_read_only off every call runs one at a time, in
+    the order listed.
     """
     if not parallel_read_only:
         return "Calls run one at a time, in the order you list them."
@@ -522,7 +563,7 @@ def render_scheduling_rule(parallel_read_only: bool) -> str:
     return (
         "Calls run in the order you list them; adjacent calls to tools whose "
         f"effect is {together} run at the same time, and every other call runs "
-        "alone."
+        "by itself, after the calls before it, still in that turn."
     )
 
 

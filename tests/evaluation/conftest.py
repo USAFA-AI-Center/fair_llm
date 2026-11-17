@@ -1,24 +1,29 @@
-# <NOT_REVIEWED>
+# tests/evaluation/conftest.py
 """Scripted chat models the evaluation tests share: no provider, no network."""
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
-import dataclasses
+import functools
 import json
 import signal
-from typing import Any, AsyncIterator, Iterator, List, Type
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Generator,
+    List,
+    Optional,
+)
 
 import pytest
 
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
 from fairlib.core.message import DoneReason, Message, Usage
+from fairlib.core.model_events import ModelFinished, ModelRequest, RenderedPrompt
+from fairlib.core.types import ModelDescription
+from tests.fake_adapter import FakeAdapter, fake_capabilities
 
 
 def _final(text: str) -> str:
@@ -30,13 +35,13 @@ def _final(text: str) -> str:
 
 def _call(expression: str) -> str:
     return (
-        "Thought: compute it\nAction:\ntool_name: safe_calculator\n"
+        "Thought: compute it\nAction:\ntool_name: simple_calculator\n"
         f'tool_input: {{"expression": "{expression}"}}'
     )
 
 
 @contextlib.contextmanager
-def _deadline(seconds: int) -> Iterator[None]:
+def _deadline(seconds: int) -> Generator[None, None, None]:
     """Raise TimeoutError in the block once seconds pass, so a blocked open fails."""
 
     def expired(signum: int, frame: object) -> None:
@@ -51,91 +56,64 @@ def _deadline(seconds: int) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
-class ScriptedChatModel(AbstractChatModel):
-    """Replies from a script, publishing the request and accounting events."""
+def scripted_adapter(
+    replies: List[object],
+    *,
+    before: Optional[Callable[[int], Awaitable[None]]] = None,
+    done_reason: DoneReason = DoneReason.STOP,
+) -> FakeAdapter:
+    """An adapter that replies from a script, its last reply repeating.
 
-    capture_rendered_prompt = True
+    Under capture it renders the prompt as PROMPT and the call's index. An exception
+    in the script is raised. before, given the call's index, runs ahead of the reply.
+    """
 
-    def __init__(self, replies: List[object]) -> None:
-        self.replies = list(replies)
-        self.calls = 0
+    async def reply(request: ModelRequest) -> Any:
+        index = len(adapter.requests) - 1
+        if before is not None:
+            await before(index)
+        step = replies[min(index, len(replies) - 1)]
+        if isinstance(step, BaseException):
+            raise step
+        usage = Usage(prompt_tokens=10, completion_tokens=3, done_reason=done_reason)
+        finish = ModelFinished(Message.assistant(str(step), usage=usage))
+        if request.capture:
+            return (RenderedPrompt(f"PROMPT {index}"), finish)
+        return (finish,)
 
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        with self._invocation(messages) as call:
-            self._emit_request(
-                messages,
-                tuple(m.role for m in messages),
-                rendered=f"PROMPT {self.calls}",
-            )
-            reply = self.replies[min(self.calls, len(self.replies) - 1)]
-            self.calls += 1
-            if isinstance(reply, BaseException):
-                raise reply
-            return call.completed(
-                Message(
-                    role="assistant",
-                    content=str(reply),
-                    usage=Usage(
-                        prompt_tokens=10,
-                        completion_tokens=3,
-                        done_reason=DoneReason.STOP,
-                    ),
-                )
-            )
-
-    def invoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        return asyncio.run(self.ainvoke(messages, **kwargs))
-
-    def stream(self, messages: List[Message], **kwargs: Any) -> Iterator[Message]:
-        yield self.invoke(messages, **kwargs)
-
-    async def astream(
-        self, messages: List[Message], **kwargs: Any
-    ) -> AsyncIterator[Message]:
-        yield await self.ainvoke(messages, **kwargs)
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="scripted",
-            model_name="scripted",
-            provider="fake",
-            adapter_kwargs={},
-        )
+    adapter = FakeAdapter(
+        reply,
+        capabilities=fake_capabilities(streaming=False),
+        description=ModelDescription("scripted", "scripted", "fake", {}),
+    )
+    return adapter
 
 
-class _DeclaringScriptedModel(ScriptedChatModel):
+def scripted_chat_model(replies: List[object], **script: Any) -> ChatModel:
+    """A ChatModel over scripted_adapter, publishing what it was asked to render."""
+    return ChatModel(scripted_adapter(replies, **script), capture_rendered_prompt=True)
+
+
+def _declaring_scripted_adapter(
+    replies: List[object], *, refusal: Optional[str] = None
+) -> FakeAdapter:
     """A scripted route that declares response_schema and carries any schema."""
-
-    async def ainvoke(self, messages: List[Message], **kwargs: Any) -> Message:
-        schema = kwargs.get("response_schema")
-        with self._invocation(messages) as call:
-            self._emit_request(
-                messages, tuple(m.role for m in messages), response_schema=schema
-            )
-            reply = self.replies[min(self.calls, len(self.replies) - 1)]
-            self.calls += 1
-            return call.completed(Message(role="assistant", content=str(reply)))
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return dataclasses.replace(
-            super().get_model_capabilities(),
+    return FakeAdapter(
+        [str(reply) for reply in replies],
+        capabilities=fake_capabilities(
+            streaming=False,
             generation_options=frozenset(GENERATION_OPTION_NAMES) | {"response_schema"},
-        )
+        ),
+        description=ModelDescription("scripted", "scripted", "fake", {}),
+        refusal=refusal,
+    )
 
-    def response_schema_refusal(self, schema: Any) -> Any:
-        return None
+
+def _declaring_scripted_model(
+    replies: List[object], *, refusal: Optional[str] = None
+) -> ChatModel:
+    """A ChatModel over _declaring_scripted_adapter."""
+    return ChatModel(_declaring_scripted_adapter(replies, refusal=refusal))
 
 
 class ScriptedProvider:
@@ -143,22 +121,40 @@ class ScriptedProvider:
 
     def __init__(self) -> None:
         self.script: List[object] = [_final("49")]
-        self.model_class: Type[ScriptedChatModel] = ScriptedChatModel
-        self.built: List[ScriptedChatModel] = []
+        self.adapter_class: Callable[[List[object]], FakeAdapter] = scripted_adapter
+        self.built: List[FakeAdapter] = []
 
-    def __call__(
-        self, model_name: str, options: Any = None, timeout: Any = None
-    ) -> ScriptedChatModel:
-        model = self.model_class(list(self.script))
-        self.built.append(model)
-        return model
+    def __call__(self, model_name: str) -> FakeAdapter:
+        adapter = self.adapter_class(list(self.script))
+        self.built.append(adapter)
+        return adapter
 
 
 @pytest.fixture
-def fake_provider(monkeypatch: pytest.MonkeyPatch) -> ScriptedProvider:
-    """Registers the provider "scripted-fake" with ModelManager for one test."""
-    from fairlib.modules.mal import model_manager
+def fake_provider() -> ScriptedProvider:
+    """The provider "scripted-fake", to hand to GridRoutes as providers."""
+    return ScriptedProvider()
 
-    provider = ScriptedProvider()
-    monkeypatch.setitem(model_manager._PROVIDERS, "scripted-fake", provider)
-    return provider
+
+def give_the_command_line(
+    monkeypatch: pytest.MonkeyPatch, name: str, factory: Callable[..., Any]
+) -> None:
+    """Hands a provider to the GridRoutes the command line builds.
+
+    A command line cannot name a class, so a test of one puts it there.
+    """
+    from fairlib.evaluation import __main__ as cli
+    from fairlib.evaluation.composition import GridRoutes
+
+    monkeypatch.setattr(
+        cli, "GridRoutes", functools.partial(GridRoutes, providers={name: factory})
+    )
+
+
+@pytest.fixture
+def cli_provider(
+    monkeypatch: pytest.MonkeyPatch, fake_provider: ScriptedProvider
+) -> ScriptedProvider:
+    """The scripted provider, in the GridRoutes the command line builds."""
+    give_the_command_line(monkeypatch, "scripted-fake", fake_provider)
+    return fake_provider

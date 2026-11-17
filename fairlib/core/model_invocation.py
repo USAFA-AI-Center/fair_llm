@@ -1,37 +1,35 @@
-# <NOT_REVIEWED>
-"""Per-call accounting for one-shot model calls.
+# fairlib/core/model_invocation.py
+"""Per-call accounting for model calls.
 
-ModelInvocation is the base-class seam every adapter wraps around its
-transport call for invoke and ainvoke: it times the call, digests the
-request, and emits exactly one ModelInvocationEvent on exit when an event
-bus is bound. With no bus bound it costs nothing beyond a clock read and
-resolves nothing, so an adapter used outside an agent never pays for
-observability it did not ask for. A bound CostBudget reserves against the
-exact transported messages on enter and settles via consume_reservation on
-exit (failure releases, unless it carries a billed reply's usage, which
-settles); the bus event is telemetry after settle.
+ModelInvocation is what ChatModel wraps around one call, an ainvoke or a
+stream: it times the call, digests the request, and emits exactly one
+ModelInvocationEvent on exit when given an emit target, which a call on a model
+with a bound bus is.
+With no target it costs nothing beyond a clock read and resolves nothing, so a
+model used outside an agent never pays for observability it did not ask for. The
+run's CostBudget reserves against the exact transported messages on enter and
+settles via consume_reservation on exit. A failure or a cancellation releases,
+unless the failure carries a billed reply's usage, which settles. Once a chunk has
+reached a stream's caller the stream settles however it ends: the usage its failure
+carries, else the last usage its chunks carried, else its reservation, since the
+provider has billed what it sent. The bus event is telemetry after settle.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import threading
 import time
-from contextlib import contextmanager
-from contextvars import ContextVar
-from enum import Enum
 from typing import (
     TYPE_CHECKING,
     Callable,
-    Iterator,
     List,
     Optional,
     Sequence,
     Tuple,
 )
 
-from fairlib.core.budget import CostBudget, budget_step_off_loop, require_cost_budget
+from fairlib.core.budget import CostBudget, require_cost_budget
 from fairlib.core.errors import ConfigurationError, DegradedResponse, FairlibError
 from fairlib.core.events import (
     FairlibEvent,
@@ -43,28 +41,25 @@ from fairlib.core.limits import (
     exact_str,
     exception_text,
     exception_type_name,
-    optional_float,
     type_name,
 )
 from fairlib.core.log import get_logger
 from fairlib.core.message import Message, Usage
+from fairlib.core.types import ModelDescription
 
 if TYPE_CHECKING:
-    from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
+    from fairlib.core.chat_model import ChatModel
 
 __all__ = [
     "DIGEST_UNAVAILABLE",
-    "HoldOwner",
     "ModelIdentity",
     "ModelInvocation",
-    "StreamBudgetHold",
     "failure_usage",
     "reply_usage",
     "request_digest",
-    "reserved_usd",
     "resolve_model_identity",
     "response_schema_digest",
-    "stream_budget_scope",
+    "stream_charge",
 ]
 
 logger = get_logger(__name__)
@@ -72,18 +67,18 @@ logger = get_logger(__name__)
 _DIGEST_BYTES = 16
 
 DIGEST_UNAVAILABLE = "unavailable"
-"""The request_digest of a request that cannot be serialized."""
+"""The request_digest of a request that cannot be serialized or was never built."""
 
 
 def request_digest(messages: Sequence[Message]) -> str:
     """Return a stable hex digest of the request messages, never their text.
 
-    Two requests with the same roles, content, images, and metadata share a
-    digest, so a subscriber can correlate repeated calls; the digest cannot
-    be reversed into the request. The digest is accounting, so it never
-    fails the call it describes: a request that cannot be serialized (a
-    metadata value that cannot be rendered, or one that refers to itself)
-    digests to DIGEST_UNAVAILABLE.
+    Two requests with the same roles, content blocks, metadata, importance,
+    usage, and provenance share a digest, so a subscriber can correlate
+    repeated calls; the digest cannot be reversed into the request. The
+    digest is accounting, so it never fails the call it describes: a request
+    that cannot be serialized (a metadata value that cannot be rendered, or
+    one that refers to itself) digests to DIGEST_UNAVAILABLE.
     """
     try:
         payload = json.dumps(
@@ -126,7 +121,7 @@ ModelIdentity = Tuple[str, str]
 """(model_name, provider), resolved once from describe_config when a bus is bound."""
 
 
-def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelIdentity:
+def resolve_model_identity(describe: Callable[[], ModelDescription]) -> ModelIdentity:
     """Resolve (model_name, provider) from an adapter's describe_config.
 
     The one place the model identity is resolved: the accounting identity
@@ -136,18 +131,23 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
 
     Raises:
         ConfigurationError: When describe_config raises something that is
-            not a fairlib error or returns a description whose fields are
-            not non-empty strings; an adapter that cannot describe itself
+            not a fairlib error or returns anything but a ModelDescription
+            whose fields are non-empty strings; an adapter that cannot describe itself
             has a defect of its own, surfaced where the bus is bound or the
             event is built rather than in the middle of a model call.
     """
     try:
         described = describe()
+        if not exact_isinstance(described, ModelDescription):
+            raise ConfigurationError(
+                "describe_config() must return a ModelDescription; got "
+                f"{type_name(described)}."
+            )
         # The field reads are inside the boundary too: a description whose
         # attribute access raises is the same defect as one that cannot
         # be produced.
-        model_name = getattr(described, "model_name", None)
-        provider = getattr(described, "provider", None)
+        model_name = described.model_name
+        provider = described.provider
     except FairlibError:
         raise
     except Exception as exc:  # noqa: BLE001 - adapter code is untrusted
@@ -170,57 +170,27 @@ def resolve_model_identity(describe: Callable[[], "ModelDescription"]) -> ModelI
     return name_text, provider_text
 
 
-def reserved_usd(answer: object) -> float:
-    """Return the USD a budget's reserve_before_model says it reserved.
-
-    A CostBudget subclass may override that method, so its answer is read by
-    its identity and its real type alone, never through its own truth test or
-    its own conversion (optional_float converts through the base type and
-    hands back an exact float): None and a real zero reserve nothing, a negative amount counts as zero, and
-    anything that is not a finite real number is a ConfigurationError, because
-    a reservation read as zero would let the call spend against a budget that
-    never held room for it. Room a budget took before giving an answer that
-    is refused stays with that budget: no amount was stated, so there is none
-    to hand back.
-    """
-    if answer is None:
-        return 0.0
-    amount = optional_float(answer)
-    if amount is None:
-        raise ConfigurationError(
-            "reserve_before_model must return a finite number of USD; got "
-            f"{type_name(answer)}."
-        )
-    return max(0.0, amount)
-
-
 def reply_usage(reply: object) -> Optional[Usage]:
     """Read the usage record off an adapter reply or stream chunk, once, totally.
 
     The one reader of usage on adapter data: the accounting event, the
     stream consumer and the planner's stored turn all come through here.
-    The reply is adapter data: a subclass whose attribute access raises or
-    answers differently on a second read cannot fail the call or put a
-    non-Usage on the event, the stream result or the stored turn.
     """
-    try:
-        if not exact_isinstance(reply, Message):
-            return None
-        usage = reply.usage
-    except Exception:  # noqa: BLE001 - the reply is adapter data
+    if not exact_isinstance(reply, Message):
         return None
+    usage = reply.usage
     return usage if exact_isinstance(usage, Usage) else None
 
 
 def failure_usage(exc: object) -> Optional[Usage]:
-    """Read the usage of a billed reply off a call's failure, once, totally.
+    """Read what a call's failure is charged, once, totally.
 
-    A DegradedResponse whose usage is set stands for a reply the provider
-    billed and the adapter refused (a strict-mode refusal, a reply with no
-    text); the one-shot and stream accounting seams charge it as they
-    charge a completed reply. Any other failure, and a usage that is not a
-    Usage, is None: that call is released uncharged. The read never fails
-    the error path it sits on.
+    A DegradedResponse whose usage is set stands for what the provider billed:
+    a reply the adapter refused (a strict-mode refusal, a reply with no text), or
+    the running total of a call that then failed, or, with no token count, a stream
+    charged its reservation. ModelInvocation charges it as it charges a completed
+    reply. Any other failure, and a usage that is not a Usage, is None: it states no
+    charge. The read never fails the error path it sits on.
     """
     if exact_isinstance(exc, DegradedResponse):
         try:
@@ -231,141 +201,55 @@ def failure_usage(exc: object) -> Optional[Usage]:
     return None
 
 
-class HoldOwner(Enum):
-    """Who owns a StreamBudgetHold's reservation at a point in its life.
+def stream_charge(usage: Optional[Usage], *, budgeted: bool) -> Optional[Usage]:
+    """What a stream that ended after a first chunk is charged.
 
-    A hold is a single-owner token: exactly one party owns the reservation,
-    and every transfer moves the owner. STREAM is the stream consumer that
-    reserved, the only state a claim is offered from; INVOCATION is a
-    ModelInvocation inside the stream that adopted it; RETIRED is a hold
-    whose amount the stream took back, which nothing may adopt.
+    The last usage the stream delivered; with none, a usage with no token
+    count when a budget is in force, which stands for the reserve floor (a
+    charge of 0 where the budget's hold was 0), or None when none is.
     """
+    if usage is None and budgeted:
+        return Usage()
+    return usage
 
-    STREAM = "stream"
-    INVOCATION = "invocation"
-    RETIRED = "retired"
 
+def _carry_usage(failure: object, usage: Optional[Usage]) -> None:
+    """Write usage onto a DegradedResponse that states no charge of its own.
 
-class StreamBudgetHold:
-    """The reservation a stream consumer holds for one request, owned by one party.
-
-    consume_model_stream reserves before it drives an adapter's astream. An
-    adapter that builds its stream on its own one-shot call opens a
-    ModelInvocation for the same request inside that stream; the invocation
-    claims the hold, adopts the stream's reservation as its own and settles
-    it, and the stream consumer then neither consumes nor settles, so the
-    budget is charged once per provider call however an adapter composes
-    astream with invoke. The reservation moves without being released, so a
-    concurrent caller on the same budget never sees its room free up. A
-    claim needs the same budget object and the same request digest; a
-    ModelInvocation for any other request accounts for itself and leaves
-    the streamed call to the stream.
-
-    The owner is the whole state: take and claim each move it under one
-    lock, so a cancelled stream and a claimant still running in a worker
-    thread never both own the amount, and a hold the stream has taken back
-    offers nothing to a call opened later in the same scope. The amount is
-    what the owner holds, never who owns it; a hold whose reservation
-    priced at zero is still the stream's to hand over.
+    The write failure_usage reads. Like that read it never fails the error path it
+    sits on: a plugin's subclass that refuses it is still the failure that reaches
+    the caller, and what the call is charged does not depend on the write.
     """
-
-    def __init__(
-        self, budget: Optional["CostBudget"], amount: float, digest: str
-    ) -> None:
-        self._budget = budget
-        self._amount = amount
-        self._digest = digest
-        self._owner = HoldOwner.STREAM
-        self._lock = threading.Lock()
-
-    @property
-    def owner(self) -> HoldOwner:
-        """Who owns the reservation now."""
-        with self._lock:
-            return self._owner
-
-    @property
-    def claimed(self) -> bool:
-        """True once a ModelInvocation inside the stream owns the call's accounting."""
-        with self._lock:
-            return self._owner is HoldOwner.INVOCATION
-
-    def take(self) -> float:
-        """Return the amount the stream still holds and retire the hold.
-
-        The caller releases or consumes what it is given. Retiring is part
-        of the same move: the stream has taken its reservation back, so a
-        ModelInvocation opened afterwards in the scope has nothing to adopt
-        and reserves and is gated for its own call. A hold already adopted
-        or retired yields zero and keeps its owner.
-        """
-        with self._lock:
-            if self._owner is not HoldOwner.STREAM:
-                return 0.0
-            self._owner = HoldOwner.RETIRED
-            amount, self._amount = self._amount, 0.0
-            return amount
-
-    def claim(self, budget: "CostBudget", digest: str) -> Optional[float]:
-        """Claim the request for an invocation on budget and return the amount it adopts.
-
-        A claim that succeeds returns the amount adopted, which is zero when
-        the stream's reservation for the request priced at zero; the
-        claimant owns the stream's gate decision and does not reserve
-        again. None means the hold is not this invocation's to adopt - it
-        belongs to another budget or another request, the request digest is
-        unavailable, or the stream already handed it to someone else or
-        took it back - and that invocation reserves for its own call.
-        """
-        with self._lock:
-            if (
-                self._owner is not HoldOwner.STREAM
-                or budget is not self._budget
-                or digest == DIGEST_UNAVAILABLE
-                or digest != self._digest
-            ):
-                return None
-            self._owner = HoldOwner.INVOCATION
-            amount, self._amount = self._amount, 0.0
-            return amount
-
-
-_STREAM_BUDGET_HOLD: ContextVar[Optional[StreamBudgetHold]] = ContextVar(
-    "fairlib_stream_budget_hold", default=None
-)
-
-
-@contextmanager
-def stream_budget_scope(hold: StreamBudgetHold) -> Iterator[None]:
-    """Publish hold to every ModelInvocation opened while the with-block runs.
-
-    The binding is a context variable, so it reaches a one-shot call the
-    adapter runs in a worker thread through asyncio.to_thread.
-    """
-    token = _STREAM_BUDGET_HOLD.set(hold)
-    try:
-        yield
-    finally:
-        _STREAM_BUDGET_HOLD.reset(token)
+    if exact_isinstance(failure, DegradedResponse) and failure_usage(failure) is None:
+        try:
+            failure.usage = usage
+        except Exception as exc:  # noqa: BLE001 - the failure may be a plugin's subclass
+            logger.warning(
+                "%s refused the usage it is charged: %s",
+                type_name(failure),
+                exception_text(exc),
+            )
 
 
 class ModelInvocation:
-    """Context manager timing one model call and emitting its accounting event.
+    """Async context manager timing one model call and emitting its accounting event.
 
-    A sync adapter body opens it as a with-block and an async one as an
-    async with-block, whose budget steps run off the event loop (see
-    budget_step_off_loop). The adapter passes the returned reply through
-    completed() so the reply's usage record rides on the event. An
-    exception leaving the block is recorded as a FAILED outcome with its
-    type name and re-raised.
+    The caller passes the reply through completed() so its usage record rides on
+    the event, and a stream passes each chunk through delivering(). An exception
+    leaving the block is recorded as a FAILED outcome with its type name and
+    re-raised; a stream a chunk reached records what it was charged.
 
     Accounting never fails or masks the call it describes, by
     construction: every read of caller or adapter data (the request
     messages, the reply) happens at entry or in completed(), through a
     total helper that yields a sentinel or None on any failure, and
-    __exit__ and __aexit__ read only values already materialized as base
-    types, then publish the event in a finally with one guarded emit. With
-    no emit target the block costs one clock read.
+    __aexit__ reads only values already materialized as base
+    types, then publishes the event in a finally with one guarded emit. With
+    no emit target the block costs one clock read. measured is the request's
+    digest and message count when the caller already took them, and the block
+    then does not walk the messages for either.
+    started is the clock reading the call began at, when it began before the block
+    opened, so the event's duration covers the time before it.
 
     Construction refuses a non-None budget outside the CostBudget hierarchy
     with ConfigurationError, before any reservation or provider call.
@@ -378,7 +262,9 @@ class ModelInvocation:
         identity: Optional[ModelIdentity],
         messages: List[Message],
         budget: Optional["CostBudget"] = None,
-        llm: Optional["AbstractChatModel"] = None,
+        llm: Optional["ChatModel"] = None,
+        measured: Optional[Tuple[str, int]] = None,
+        started: Optional[float] = None,
     ) -> None:
         budget = require_cost_budget(budget)
         if emit is not None and identity is None:
@@ -386,92 +272,83 @@ class ModelInvocation:
             # the block by hand with an emit target and no resolved identity.
             raise ConfigurationError(
                 "an emit target is set but the model identity was never "
-                "resolved; bind the model to a bus with bind_event_bus, which "
-                "resolves it."
+                "resolved, so its events would name no model."
             )
         self._emit = emit
         self._identity = identity
         self._messages = messages
+        self._measured = measured
         self._budget = budget
         self._llm = llm
         self._reserved_usd = 0.0
+        self._started = started
         self._start = 0.0
         self._digest = DIGEST_UNAVAILABLE
         self._message_count = 0
         self._usage: Optional[Usage] = None
-
-    def __enter__(self) -> "ModelInvocation":
-        self._begin()
-        self._reserve_budget()
-        return self
+        self._delivering = False
 
     def _begin(self) -> None:
-        self._start = time.monotonic()
+        self._start = time.monotonic() if self._started is None else self._started
         if self._emit is not None:
-            self._digest, self._message_count = _materialize_request(self._messages)
+            self._digest, self._message_count = (
+                self._measured
+                if self._measured is not None
+                else _materialize_request(self._messages)
+            )
 
     def completed(self, reply: Message) -> Message:
         """Record the reply the adapter is about to return; returns it unchanged."""
         self._usage = reply_usage(reply)
         return reply
 
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        error = exc if isinstance(exc, BaseException) else None
-        billed = failure_usage(error) if error is not None else None
-        try:
-            self._account(error is not None, billed)
-        finally:
-            self._publish(error, billed)
+    def delivering(self, chunk: Message) -> None:
+        """Record the chunk a stream is about to yield, and any usage it carries.
+
+        From here the stream charges rather than releases, however it ends.
+        """
+        self._delivering = True
+        usage = reply_usage(chunk)
+        if usage is not None:
+            self._usage = usage
 
     async def __aenter__(self) -> "ModelInvocation":
-        """Open the block in an async adapter body; the budget steps run off the loop.
-
-        The reservation (and the day-ledger read, write and fsync it makes)
-        runs on the ledger's own thread through budget_step_off_loop, so the
-        event loop never waits on the ledger. A cancellation that lands while
-        it runs hands the reservation back before it propagates.
-        """
+        """Open the block and reserve; a cancelled reserve hands its hold back."""
         self._begin()
-        budget = self._budget
-        if budget is not None and self._llm is not None:
-            await budget_step_off_loop(
-                budget,
-                self._reserve_budget,
-                undo=lambda _: self._safe_release_budget(),
-            )
+        await self._reserve_budget()
         return self
 
     async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
         error = exc if isinstance(exc, BaseException) else None
+        if self._delivering and self._budget is not None:
+            _carry_usage(error, stream_charge(self._usage, budgeted=True))
         billed = failure_usage(error) if error is not None else None
-        failed = error is not None
-        budget = self._budget
         try:
-            if budget is not None:
-                await budget_step_off_loop(
-                    budget, lambda: self._account(failed, billed)
-                )
-            else:
-                self._account(failed, billed)
+            await self._account(error is not None and not self._delivering, billed)
         finally:
             self._publish(error, billed)
 
-    def _account(self, failed: bool, billed: Optional[Usage]) -> None:
+    async def _account(self, failed: bool, billed: Optional[Usage]) -> None:
         # Keep the reserve until settle on success so concurrent callers still
         # see the hold. Failure releases without charging, except a failure
         # carrying the usage of a reply the provider billed (failure_usage),
-        # which settles that usage as a completed reply would. Settle here
-        # (not in a bus subscriber) so BudgetExceededError reaches the caller.
-        # Ledger I/O failures at settle/release must not discard a paid reply
-        # or mask the original provider exception.
+        # which settles that usage as a completed reply would. A stream that
+        # delivered a chunk is not failed here, however it ended: it settles the
+        # usage known so far, or with none the reserve. Settle here, not in a bus
+        # subscriber, so the charge is made before the caller holds the outcome.
+        budget = self._budget
+        reserved = self._reserved_usd
+        self._reserved_usd = 0.0
+        if budget is None:
+            return
         if failed and billed is None:
-            self._safe_release_budget()
-        else:
-            if billed is not None:
-                self._usage = billed
-            reserved_for_event = self._reserved_usd
-            self._reserved_usd = 0.0
-            self._safe_settle_budget(reserved_for_event)
+            if reserved > 0.0:
+                await budget.release_reservation(reserved)
+            return
+        if billed is not None:
+            self._usage = billed
+        if reserved > 0.0 or self._usage is not None:
+            await budget.consume_reservation(reserved, self._usage)
 
     def _publish(self, error: Optional[BaseException], billed: Optional[Usage]) -> None:
         if self._emit is None or self._identity is None:
@@ -482,8 +359,14 @@ class ModelInvocation:
             if error is not None:
                 outcome = ModelInvocationOutcome.FAILED
                 error_type: Optional[str] = exception_type_name(error)
-                # The billed reply's usage, settled above, or None.
+                # The billed reply's usage, settled above, or None. A stream a
+                # chunk reached was charged however it ended, so it states that
+                # charge, with a usage of no token count for its reservation.
                 usage: Optional[Usage] = billed
+                if usage is None and self._delivering:
+                    usage = stream_charge(
+                        self._usage, budgeted=self._budget is not None
+                    )
             else:
                 outcome = ModelInvocationOutcome.COMPLETED
                 error_type = None
@@ -511,63 +394,12 @@ class ModelInvocation:
                 exception_text(exc_emit),
             )
 
-    def _settle_budget(self, reserved_usd: float) -> None:
-        budget = self._budget
-        if budget is None:
-            return
-        if reserved_usd <= 0.0 and self._usage is None:
-            return
-        # BudgetExceededError from pre-call reserve must reach the caller;
-        # post-spend hard-stop is deferred so paid replies are not discarded.
-        budget.consume_reservation(reserved_usd, self._usage)
-
-    def _safe_settle_budget(self, reserved_usd: float) -> None:
-        budget = self._budget
-        if budget is None:
-            return
-        with budget.ledger_fail_soft("settle"):
-            self._settle_budget(reserved_usd)
-
-    def _reserve_budget(self) -> None:
+    async def _reserve_budget(self) -> None:
         budget = self._budget
         llm = self._llm
         if budget is None or llm is None:
             return
-        # Inside a stream built on this one-shot call, the stream's
-        # reservation for the same request becomes this call's, with no
-        # release that would free the room for a concurrent caller.
-        hold = _STREAM_BUDGET_HOLD.get()
-        if hold is not None:
-            digest = (
-                self._digest
-                if self._emit is not None
-                else _materialize_request(self._messages)[0]
-            )
-            adopted = hold.claim(budget, digest)
-            if adopted is not None:
-                # A claim that succeeded adopts the stream's gate decision
-                # too, so a zero-priced reservation is adopted rather than
-                # gated a second time.
-                self._reserved_usd = adopted
-                return
-        reserved = budget.reserve_before_model(llm, self._messages)
-        self._reserved_usd = reserved_usd(reserved)
-
-    def _release_budget(self) -> None:
-        budget = self._budget
-        amount = self._reserved_usd
-        self._reserved_usd = 0.0
-        if budget is None or amount <= 0.0:
-            return
-        budget.release_reservation(amount)
-
-    def _safe_release_budget(self) -> None:
-        budget = self._budget
-        if budget is None:
-            self._reserved_usd = 0.0
-            return
-        with budget.ledger_fail_soft("release"):
-            self._release_budget()
+        self._reserved_usd = await budget.reserve_before_model(llm, self._messages)
 
 
 def _materialize_request(messages: List[Message]) -> Tuple[str, int]:

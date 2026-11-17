@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/scripts/test_lb_load_rig.py
 """The live load rig's process tenancy: it signals only processes it started.
 
 The rig keeps the PIDs of what it started in a state directory only its

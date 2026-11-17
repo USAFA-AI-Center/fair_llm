@@ -1,32 +1,26 @@
-# <NOT_REVIEWED>
+# fairlib/core/interfaces/embedder.py
+"""The embedder contract."""
+
 import abc
-import asyncio
 from typing import List
 
 
 class AbstractEmbedder(abc.ABC):
-    """
-    An abstract interface for text embedding models.
+    """Converts text into dense vectors for semantic search and RAG.
 
-    An embedder converts text into dense numerical vectors for semantic search
-    and RAG. It distinguishes embedding a batch of documents (for ingestion
-    into a vector store) from embedding a single query string (for a search).
+    Both members are async, and an implementation hands blocking work (a local
+    model, a socket) off the event loop. Every vector an embedder returns has
+    one length and holds finite floats, and a query shares the space of the
+    documents. A failure raises a FairlibError, as does a text past an input limit
+    the embedder has. fairlib.conformance.EmbedderCase proves all of it.
     """
 
     @abc.abstractmethod
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        """Embeds a list of documents into a list of vectors."""
-        ...
-
     async def aembed_documents(self, texts: List[str]) -> List[List[float]]:
-        """Asynchronously embeds a list of documents."""
-        return await asyncio.to_thread(self.embed_documents, texts)
-
-    @abc.abstractmethod
-    def embed_query(self, text: str) -> List[float]:
-        """Embeds a single query string into a vector."""
+        """Return one vector per text, in order; no texts answer an empty list."""
         ...
 
+    @abc.abstractmethod
     async def aembed_query(self, text: str) -> List[float]:
-        """Asynchronously embeds a single query."""
-        return await asyncio.to_thread(self.embed_query, text)
+        """Return the vector of one query."""
+        ...

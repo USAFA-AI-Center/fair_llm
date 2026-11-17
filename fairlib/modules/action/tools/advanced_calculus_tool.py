@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# fairlib/modules/action/tools/advanced_calculus_tool.py
 import ast
 import asyncio
 import math
@@ -8,10 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect, ToolOutput
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import bounded, exception_text, exception_type_name
 from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.sandbox import IsolationLevel
+from fairlib.core.types import SideEffect, Taint, ToolCallContext, ToolOutput
 
 try:
     import sympy
@@ -194,8 +195,12 @@ class AdvancedCalculusTool(AbstractTool):
     # Symbolic computation only; no I/O, no mutation.
     side_effect = SideEffect.READ_ONLY
     isolation = IsolationLevel.BOUNDED
+    # Its results hold only the model's expression and the value computed.
+    output_taint = Taint.CLEAN
 
-    async def acall(self, tool_input: CalculusInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: CalculusInput, context: ToolCallContext
+    ) -> ToolOutput:
         """Compute the derivative or integral on a worker thread, so the event loop stays free.
 
         Raises:

@@ -1,9 +1,10 @@
-# <NOT_REVIEWED>
+# fairlib/core/_tool_call_data.py
 """Tool-call data read as plain JSON data, by one walk.
 
-Message reads every tool call it is built with through plain_tool_call_data,
-and the control-token neutralizer reads each call through it again with its
-own leaf, so a stored turn holds only what a request can carry.
+ToolCallBlock reads every tool call it is built with through
+plain_tool_call_data, and the control-token neutralizer reads each call through
+it again with its own leaf, so a stored turn holds only what a request can
+carry.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ def plain_tool_call_data(value: Any, field: str, leaf: Callable[[str], str]) -> 
     any other object) can carry text that no template or scan reads safely,
     so it is refused rather than passed through, and so are NaN and the
     infinities, which no JSON request carries, and nesting deeper than
-    _TOOL_CALL_DEPTH containers. Message reads every tool call it is
+    _TOOL_CALL_DEPTH containers. ToolCallBlock reads every tool call it is
     built with through this walk, so a stored turn holds only what a
     request can carry, and the control-token neutralizer reads each call
     through it again with its own leaf. A MemoryError, and a BaseException

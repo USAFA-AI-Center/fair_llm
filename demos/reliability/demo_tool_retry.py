@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/reliability/demo_tool_retry.py
 """
 A flaky tool is retried by the agent, not by your code.
 
@@ -43,21 +43,22 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolCallRetryEvent,
     ToolExecutor,
     ToolInvocationError,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 BUSY_CALLS = 2
 
 
@@ -77,7 +78,9 @@ class OrderStatusTool(AbstractTool):
     def __init__(self) -> None:
         self.calls = 0
 
-    async def acall(self, tool_input: OrderStatusInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: OrderStatusInput, context: ToolCallContext
+    ) -> ToolOutput:
         self.calls += 1
         if self.calls <= BUSY_CALLS:
             raise ToolInvocationError(
@@ -112,8 +115,8 @@ def show_retry(event: ToolCallRetryEvent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     registry = ToolRegistry()
     registry.register_tool(OrderStatusTool())
@@ -121,7 +124,6 @@ async def main() -> None:
         llm=llm,
         planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=4,
         max_tool_retries=2,
     )

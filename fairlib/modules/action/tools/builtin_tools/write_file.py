@@ -1,5 +1,4 @@
-# <NOT_REVIEWED>
-# action/tools/builtin_tools/write_file.py
+# fairlib/modules/action/tools/builtin_tools/write_file.py
 
 """
 The write tool: create a new text file, confined to the root.
@@ -17,7 +16,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.types import Taint, ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedWriteTool,
     checked_relative_path,
@@ -59,8 +58,12 @@ class WriteFileTool(RootedWriteTool):
     )
     input_schema = WriteFileInput
     output_schema = WriteResult
+    # Its results show only the model's path and the text the model wrote.
+    output_taint = Taint.CLEAN
 
-    async def acall(self, tool_input: WriteFileInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: WriteFileInput, context: ToolCallContext
+    ) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if target.is_dir():
             raise ToolInvocationError(

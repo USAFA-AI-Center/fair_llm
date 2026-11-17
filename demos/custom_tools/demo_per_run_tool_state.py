@@ -1,36 +1,39 @@
-# <NOT_REVIEWED>
+# demos/custom_tools/demo_per_run_tool_state.py
 """
-Keep a tool's state for one agent run and start it again at the next with on_run_start.
+Keep a tool's state per agent run, keyed by the run's id.
 
 Overview:
-    An expense tool of your own keeps the expenses of the current run and
-    answers each call with the run's running total. SimpleAgent calls the
-    tool's on_run_start once at the start of every run, before the run's
-    first model call, with a ToolRunContext that carries the run's id. The
-    tool clears its list there, so a new run's total starts from zero. The
-    demo runs the agent twice: the first run records two expenses, the
-    second records one. After each run it prints the run id the tool was
-    given and the expenses the tool holds, which stay readable until the
-    next run starts.
+    An expense tool of your own keeps one list of expenses per run and answers
+    each call with its own run's running total. The executor awaits the tool's
+    on_run_start once per run id, before the run's first model call, with a
+    ToolRunContext that carries the run's id, and the tool opens the run's list
+    there. Each call then gets a ToolCallContext carrying the same id, and acall
+    records under it, so no run touches another's list and a new run's total
+    starts from zero. The demo runs the agent twice: the first run records two
+    expenses, the second records one. After each run it prints what the tool
+    holds under each run id. The tool keeps every run's list for as long as it
+    lives.
 
 Teaches:
-    - AbstractTool.on_run_start: the hook where a tool starts its per-run
-        state again; synchronous, returns None, does no I/O
+    - AbstractTool.on_run_start: the hook where a tool opens its per-run state;
+        async, returns None
     - ToolRunContext.run_id: an id unique to the run, the same for every tool
         of that run
+    - ToolCallContext.run_id: the same id on each call of that run, the key a
+        tool's acall reads its state by
     - SideEffect.MUTATING: the declaration of a tool that changes state it
         holds
-    - SimpleAgent(stateless=True): unrelated runs start from empty memory as
-        well, so neither the tool nor the model carries the last run's
-        expenses
+    - agent.session_log.reset(): the demo resets the agent's log before each
+        unrelated run, so neither the tool nor the model carries the last
+        run's expenses
     - ToolCallPostEvent.observation: the text each call put in front of the
         model
 
 You will see:
-    Each tool call with the observation the model read, then the run id the
-    tool was given, the expenses it holds and the agent's answer. The second
-    run's id differs from the first and its total counts only its own
-    expense.
+    Each tool call with the observation the model read, then the expenses the
+    tool holds under each run id and the agent's answer. The second run's id
+    differs from the first, the first run's expenses stay under their own id,
+    and the second run's total counts only its own expense.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -43,24 +46,25 @@ Run:
 
 import asyncio
 import os
-from typing import List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
+    ChatModel,
     HuggingFaceAdapter,
     ReActPlanner,
     SideEffect,
     SimpleAgent,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolOutput,
     ToolRegistry,
     ToolRunContext,
-    WorkingMemory,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 QUESTIONS = (
     "Record my lunch for $12.50 and a book for $30, one expense per call, "
@@ -86,7 +90,7 @@ class ExpenseRecorded(ToolOutput):
 
 
 class ExpenseLogTool(AbstractTool):
-    """Records expenses and keeps the running total of the current run."""
+    """Records expenses and keeps each run's list under that run's id."""
 
     name = "record_expense"
     description = (
@@ -98,21 +102,22 @@ class ExpenseLogTool(AbstractTool):
     side_effect = SideEffect.MUTATING
 
     def __init__(self) -> None:
-        self.run_id: Optional[str] = None
-        self.expenses: List[Tuple[str, float]] = []
+        self.expenses_by_run: Dict[str, List[Tuple[str, float]]] = {}
 
-    def on_run_start(self, context: ToolRunContext) -> None:
-        """Start a new expense list for the run that is starting."""
-        self.run_id = context.run_id
-        self.expenses = []
+    async def on_run_start(self, context: ToolRunContext) -> None:
+        """Open the expense list of the run that is starting."""
+        self.expenses_by_run.setdefault(context.run_id, [])
 
-    async def acall(self, tool_input: ExpenseInput) -> ToolOutput:
-        self.expenses.append((tool_input.item, tool_input.amount))
+    async def acall(
+        self, tool_input: ExpenseInput, context: ToolCallContext
+    ) -> ToolOutput:
+        expenses = self.expenses_by_run[context.run_id]
+        expenses.append((tool_input.item, tool_input.amount))
         total = 0.0
-        for _, amount in self.expenses:
+        for _, amount in expenses:
             total += amount
         return ExpenseRecorded(
-            entry=len(self.expenses),
+            entry=len(expenses),
             item=tool_input.item,
             amount=tool_input.amount,
             run_total=total,
@@ -125,26 +130,22 @@ def on_tool_call(event: ToolCallPostEvent) -> None:
     print(f"    -> {event.observation}")
 
 
-def build_agent(llm: HuggingFaceAdapter, tool: ExpenseLogTool) -> SimpleAgent:
+def build_agent(llm: ChatModel, tool: ExpenseLogTool) -> SimpleAgent:
     """Build an agent whose only tool is the expense log."""
     registry = ToolRegistry()
     registry.register_tool(tool)
     planner = ReActPlanner(llm, registry)
-    # stateless=True clears memory at the start of each run, so the second
-    # run does not read the first run's turns.
     return SimpleAgent(
         llm,
         planner,
-        WorkingMemory(),
         max_steps=6,
-        stateless=True,
     )
 
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
     tool = ExpenseLogTool()
     agent = build_agent(llm, tool)
@@ -153,14 +154,16 @@ async def main() -> None:
     for number, question in enumerate(QUESTIONS, start=1):
         print(f"\n=== Run {number} ===")
         print(f"Question: {question}")
+        # The runs are unrelated: a reset starts each one from an empty
+        # session log, so the second run does not read the first run's turns.
+        await agent.session_log.reset()
         answer = await agent.arun(question)
 
-        # What the run left in the tool stays readable until the next run
-        # calls on_run_start.
-        print(f"The run id on_run_start gave the tool: {tool.run_id}")
-        print("The expenses the tool holds:")
-        for item, amount in tool.expenses:
-            print(f"  {item}: {amount}")
+        print("The expenses the tool holds, by run id:")
+        for run_id, expenses in tool.expenses_by_run.items():
+            print(f"  {run_id}:")
+            for item, amount in expenses:
+                print(f"    {item}: {amount}")
         print(f"Answer: {answer}")
 
 

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/planning/test_kv_stream_filter.py
 """Contract tests for KVFinalAnswerStreamFilter.
 
 The filter must produce exactly the final-answer text regardless of
@@ -9,6 +9,8 @@ is the taught {"text": "..."} object, the only body the parser reads.
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.modules.planning.streaming import KVFinalAnswerStreamFilter
 
 FINAL_TURN = (
@@ -265,11 +267,11 @@ def test_unicode_whitespace_parity_is_chunking_independent():
     assert whole == charwise == "hi"
 
 
-def test_used_filter_is_inert():
+def test_a_closed_answer_takes_later_feeds_as_nothing_until_finish():
     stream_filter = KVFinalAnswerStreamFilter()
-    stream_filter.feed(FINAL_TURN)
-    stream_filter.finish()
+    assert stream_filter.feed(FINAL_TURN) == ANSWER
     assert stream_filter.feed("tool_input: again\n") == ""
+    assert stream_filter.finish() == ""
 
 
 PROSE_PREFIXED_FINAL = (
@@ -292,12 +294,13 @@ _STRICT_HEAD = "Thought: done\nAction:\ntool_name: final_answer\ntool_input: "
 
 
 def _strict_parse(text: str):
-    from fairlib.core.interfaces.planner import ReplyFormat
-    from fairlib.modules.action.tools.registry import ToolRegistry
-    from fairlib.modules.planning.react_planner import ReActPlanner
+    from fairlib.core.tool_registry import ToolRegistry
+    from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
     planner = ReActPlanner(
-        llm=None, tool_registry=ToolRegistry(), reply_format=ReplyFormat.KEY_VALUE
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=ToolRegistry(),
+        reply_format=ReplyFormat.KEY_VALUE,
     )
     return planner._parse_response(text)
 
@@ -318,9 +321,12 @@ def test_a_body_the_parse_refuses_streams_nothing(body):
 
 
 def test_a_text_object_body_streams_the_text_the_parse_returns():
+    from fairlib.core.message import FinalAnswer
+
     text = _STRICT_HEAD + '{"text": "The answer\\n is \\"42\\"."}'
     expected = 'The answer\n is "42".'
-    assert _strict_parse(text).text == expected
+    step = _strict_parse(text)
+    assert isinstance(step, FinalAnswer) and step.text == expected
     assert run_filter([text]) == expected
     assert run_filter(list(text)) == expected
 

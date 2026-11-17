@@ -1,5 +1,4 @@
-# <NOT_REVIEWED>
-# action/tools/builtin_tools/edit_file.py
+# fairlib/modules/action/tools/builtin_tools/edit_file.py
 
 """
 The edit tool: replace one substring in an existing text file.
@@ -45,7 +44,7 @@ from typing import Annotated, Dict, List, NamedTuple, Optional, Tuple
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedWriteTool,
     checked_relative_path,
@@ -895,7 +894,9 @@ class EditFileTool(RootedWriteTool):
     input_schema = EditFileInput
     output_schema = EditResult
 
-    async def acall(self, tool_input: EditFileInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: EditFileInput, context: ToolCallContext
+    ) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if not target.exists() or not target.is_file():
             raise self._missing("File", tool_input.path)

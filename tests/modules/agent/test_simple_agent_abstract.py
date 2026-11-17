@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/agent/test_simple_agent_abstract.py
 """SimpleAgent must work with ANY AbstractPlanner subclass.
 
 These tests enforce the abstract-design invariant on SimpleAgent: no
@@ -9,91 +9,60 @@ format.
 """
 
 import inspect
-from typing import List, Tuple, Union
+from typing import List, Union
 
 import pytest
 
-from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import (
-    AbstractChatModel,
-    ModelCapabilities,
-    ModelDescription,
-)
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import ConfigurationError
 from fairlib.core.interfaces.planner import AbstractPlanner
 from fairlib.core.message import (
-    CORRECTION_MARKER_KEY,
-    OBSERVATION_MARKER_KEY,
     Action,
     FinalAnswer,
     Message,
+    Provenance,
+    TextBlock,
     Thought,
     ToolCallBatch,
+    ToolCallBlock,
+    current_request_index,
+    observation_text,
 )
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.session_records import Commit
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import ModelNeeds, ToolCallContext
 from fairlib.modules.agent.simple_agent import SimpleAgent
-from fairlib.modules.memory.base import WorkingMemory
-
-
-class _DummyLLM(AbstractChatModel):
-    """Never actually called by the tests below - planners return pre-canned steps."""
-
-    def invoke(self, messages, **kwargs):
-        return Message(role="assistant", content="")
-
-    async def ainvoke(self, messages, **kwargs):
-        return Message(role="assistant", content="")
-
-    def stream(self, messages, **kwargs):
-        yield Message(role="assistant", content="")
-
-    async def astream(self, messages, **kwargs):
-        yield Message(role="assistant", content="")
-
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=False,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
-
-    def describe_config(self) -> ModelDescription:
-        return ModelDescription(
-            adapter="_DummyLLM",
-            model_name="dummy",
-            provider="mal",
-            adapter_kwargs={},
-        )
+from tests.fake_adapter import FakeAdapter, Reply, fake_capabilities
 
 
 class _FakePlanner(AbstractPlanner):
     """Returns a caller-provided sequence of plan steps and records what the
-    agent hands back to format_turn_for_memory."""
+    agent hands back to render_step."""
 
-    def __init__(self, steps: List[Union[Tuple[Thought, Action], FinalAnswer]]):
+    model_needs = ModelNeeds()
+
+    def __init__(self, steps: List[Union[ToolCallBatch, FinalAnswer]]):
         self._steps = list(steps)
         self.format_calls = []
 
-    def plan(self, history, user_input=None, **kwargs):
+    async def aplan(self, messages, request, *, step, generation_options):
         return self._steps.pop(0)
 
-    async def aplan(self, history, user_input=None, **kwargs):
-        return self._steps.pop(0)
-
-    def format_turn_for_memory(self, step) -> Message:
+    def render_step(self, step) -> Message:
         self.format_calls.append(step)
         if isinstance(step, FinalAnswer):
-            return Message(role="assistant", content=f"[fake-final]{step.text}")
+            return Message.assistant(f"[fake-final]{step.text}")
         thought, action = step.thought, step.actions[0]
-        return Message(
-            role="assistant",
-            content=f"[fake-step]{thought.text}|{action.tool_name}|{action.tool_input}",
+        return Message.assistant(
+            f"[fake-step]{thought.text}|{action.tool_name}|{action.tool_input}"
         )
+
+    def render_observation(
+        self, tool_name: str, observation: str, call_id: str | None = None
+    ) -> Message:
+        return Message.user(observation_text(tool_name, observation))
 
 
 class TestSimpleAgentHasNoConcreteCoupling:
@@ -109,8 +78,8 @@ class TestSimpleAgentHasNoConcreteCoupling:
         src = inspect.getsource(simple_agent)
         assert "isinstance(self.planner" not in src
 
-    def test_source_has_no_inline_memory_formatting(self):
-        """The planner owns the JSON/KV memory shape. Accessing
+    def test_source_has_no_inline_step_rendering(self):
+        """The planner owns the JSON/KV rendering of a step. Accessing
         action.tool_name for logging or executor dispatch is fine - what is
         forbidden is the agent serializing a plan step into JSON or a KV
         template itself.
@@ -125,6 +94,15 @@ class TestSimpleAgentHasNoConcreteCoupling:
         assert "import json" not in src
 
 
+def _stored_steps(agent: SimpleAgent) -> list:
+    """The steps agent's log holds, in order."""
+    return [
+        record.content
+        for record in agent.session_log.records
+        if isinstance(record, Commit) and record.kind == "step"
+    ]
+
+
 class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
     def test_planner_defaults_to_no_tool_registry(self):
         assert _FakePlanner([]).tool_registry is None
@@ -136,33 +114,26 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
     async def test_final_answer_is_serialized_via_planner(self):
         planner = _FakePlanner([FinalAnswer(text="hello")])
         agent = SimpleAgent(
-            llm=_DummyLLM(),
+            llm=ChatModel(ScriptedAdapter([])),
             planner=planner,
             tool_executor=ToolExecutor(ToolRegistry()),
-            memory=WorkingMemory(),
         )
         result = await agent.arun("hi")
         assert result == "hello"
-        # Exactly one format_turn_for_memory call, with the FinalAnswer.
-        assert len(planner.format_calls) == 1
-        assert isinstance(planner.format_calls[0], FinalAnswer)
-        # Memory contains the planner-owned format verbatim.
-        history = await agent.memory.aget_history()
+        # The log stores the FinalAnswer and the view renders it in the
+        # planner's own format.
+        assert _stored_steps(agent) == [FinalAnswer(text="hello")]
+        history = list(agent.transcript.messages)
         assistant_msgs = [m for m in history if m.role == "assistant"]
-        assert assistant_msgs[0].content == "[fake-final]hello"
+        assert assistant_msgs[0].text == "[fake-final]hello"
 
     @pytest.mark.asyncio
     async def test_tool_step_is_serialized_via_planner(self):
         # First step: call a tool. Second step: final answer.
         registry = ToolRegistry()
 
-        from fairlib.core.interfaces.tools import (
-            AbstractTool,
-            SideEffect,
-            StringInput,
-            TextResult,
-            ToolOutput,
-        )
+        from fairlib.core.interfaces.tools import AbstractTool
+        from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 
         class _EchoTool(AbstractTool):
             name = "echo"
@@ -171,7 +142,9 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
             output_schema = TextResult
             side_effect = SideEffect.READ_ONLY
 
-            async def acall(self, tool_input: StringInput) -> ToolOutput:
+            async def acall(
+                self, tool_input: StringInput, context: ToolCallContext
+            ) -> ToolOutput:
                 return TextResult(result=f"echoed:{tool_input.input}")
 
         registry.register_tool(_EchoTool())
@@ -186,20 +159,21 @@ class TestSimpleAgentWorksWithArbitraryAbstractPlanner:
             ]
         )
         agent = SimpleAgent(
-            llm=_DummyLLM(),
+            llm=ChatModel(ScriptedAdapter([])),
             planner=planner,
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
         )
         result = await agent.arun("hi")
         assert result == "done"
-        assert len(planner.format_calls) == 2
-        # Memory layout: user, assistant (step1 via planner), system (observation),
-        # assistant (final via planner).
-        history = await agent.memory.aget_history()
+        (batch, answer) = _stored_steps(agent)
+        assert isinstance(batch, ToolCallBatch) and batch.thought.text == "think"
+        assert answer == FinalAnswer(text="done")
+        # The view: the user turn, the step as the planner renders it, the
+        # observation, and the answer as the planner renders it.
+        history = list(agent.transcript.messages)
         assistant_msgs = [m for m in history if m.role == "assistant"]
-        assert assistant_msgs[0].content == "[fake-step]think|echo|payload"
-        assert assistant_msgs[1].content == "[fake-final]done"
+        assert assistant_msgs[0].text == "[fake-step]think|echo|payload"
+        assert assistant_msgs[1].text == "[fake-final]done"
 
 
 class _RecordingTool:
@@ -209,11 +183,8 @@ class _RecordingTool:
     def build():
         from pydantic import BaseModel
 
-        from fairlib.core.interfaces.tools import (
-            AbstractTool,
-            SideEffect,
-            TextResult,
-        )
+        from fairlib.core.interfaces.tools import AbstractTool
+        from fairlib.core.types import SideEffect, TextResult
 
         class _In(BaseModel):
             content: str
@@ -226,9 +197,11 @@ class _RecordingTool:
             side_effect = SideEffect.MUTATING
 
             def __init__(self) -> None:
-                self.received: List[BaseModel] = []
+                self.received: List[_In] = []
 
-            async def acall(self, tool_input: _In) -> TextResult:
+            async def acall(
+                self, tool_input: _In, context: ToolCallContext
+            ) -> TextResult:
                 self.received.append(tool_input)
                 return TextResult(result="written")
 
@@ -261,10 +234,9 @@ class TestALengthCutBatchIsNeverDispatched:
         from fairlib.core.event_bus import AgentEventBus
 
         return SimpleAgent(
-            llm=_DummyLLM(),
+            llm=ChatModel(ScriptedAdapter([])),
             planner=_FakePlanner(steps),
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
             events=bus if bus is not None else AgentEventBus(),
         )
 
@@ -291,21 +263,16 @@ class TestALengthCutBatchIsNeverDispatched:
         assert errors[0].truncated is True
         assert errors[0].will_retry is True
         assert "retu" in (errors[0].raw_output or "")
-        history = await agent.memory.aget_history()
-        corrections = [
-            m for m in history if m.metadata.get(CORRECTION_MARKER_KEY) is True
-        ]
+        history = list(agent.transcript.messages)
+        corrections = [m for m in history if m.provenance is Provenance.CORRECTION]
         assert [m.role for m in corrections] == ["user"]
-        assert "cut off by the output budget" in corrections[0].content
-        # The truncation correction is a marked user turn, never the turn's
+        assert "cut off by the output budget" in corrections[0].text
+        # The truncation correction is a stamped user turn, never the turn's
         # request: the request stays the conversation's own message.
-        from fairlib.core.interfaces.memory import AbstractMemory
 
-        index = AbstractMemory.current_request_index(
-            history[: history.index(corrections[0]) + 1]
-        )
+        index = current_request_index(history[: history.index(corrections[0]) + 1])
         assert index is not None
-        assert history[index].content == "Write a.py."
+        assert history[index].text == "Write a.py."
 
     @pytest.mark.asyncio
     async def test_a_length_cut_batch_on_every_attempt_raises_with_its_usage(self):
@@ -377,10 +344,9 @@ class TestALengthCutFinalAnswerIsNotComplete:
     @staticmethod
     def _agent(steps, bus):
         return SimpleAgent(
-            llm=_DummyLLM(),
+            llm=ChatModel(ScriptedAdapter([])),
             planner=_FakePlanner(steps),
             tool_executor=ToolExecutor(ToolRegistry()),
-            memory=WorkingMemory(),
             events=bus,
         )
 
@@ -462,8 +428,8 @@ class TestALengthCutFinalAnswerIsNotComplete:
             96,
         )
         assert error.raw_output == "The answer is fo"
-        history = await agent.memory.aget_history()
-        assert [m.content for m in history if m.role == "assistant"] == [
+        history = list(agent.transcript.messages)
+        assert [m.text for m in history if m.role == "assistant"] == [
             "[fake-final]The answer is forty"
         ]
 
@@ -487,24 +453,16 @@ class TestALengthCutFinalAnswerIsNotComplete:
         assert caught.value.raw_output == cut.text
         assert seen["truncated"] == []
 
-    class _RewriteLLM(_DummyLLM):
-        """Answers each validator rewrite with the next scripted reply, recording max_tokens."""
-
-        def __init__(self, replies):
-            self.replies = list(replies)
-            self.budgets = []
-
-        async def ainvoke(self, messages, **kwargs):
-            self.budgets.append(kwargs.get("max_tokens"))
-            return self.replies.pop(0)
+    @staticmethod
+    def _budgets(adapter):
+        return [request.options.get("max_tokens") for request in adapter.requests]
 
     @staticmethod
     def _reply(text, done_reason):
         from fairlib.core.message import Usage
 
-        return Message(
-            role="assistant",
-            content=text,
+        return Message.assistant(
+            text,
             usage=Usage(prompt_tokens=5, completion_tokens=8, done_reason=done_reason),
         )
 
@@ -515,7 +473,6 @@ class TestALengthCutFinalAnswerIsNotComplete:
             llm=llm,
             planner=_FakePlanner([self._answer(DoneReason.STOP, text="draft")]),
             tool_executor=ToolExecutor(ToolRegistry()),
-            memory=WorkingMemory(),
             events=bus,
         )
 
@@ -533,7 +490,12 @@ class TestALengthCutFinalAnswerIsNotComplete:
 
         bus, seen = self._bus()
         cut = self._reply("A rewri", DoneReason.LENGTH)
-        agent = self._rewrite_agent(self._RewriteLLM([cut]), bus)
+        agent = self._rewrite_agent(
+            ChatModel(
+                ScriptedAdapter([cut], capabilities=fake_capabilities(streaming=False))
+            ),
+            bus,
+        )
 
         answer = await agent.arun(
             "How many?", validator=self._second_wins, max_retries=1
@@ -552,12 +514,14 @@ class TestALengthCutFinalAnswerIsNotComplete:
         from fairlib.core.message import DoneReason
 
         bus, seen = self._bus()
-        llm = self._RewriteLLM(
+        adapter = FakeAdapter(
             [
                 self._reply("A rewri", DoneReason.LENGTH),
                 self._reply("A rewrite.", DoneReason.STOP),
-            ]
+            ],
+            capabilities=fake_capabilities(streaming=False),
         )
+        llm = ChatModel(adapter)
         agent = self._rewrite_agent(llm, bus)
 
         with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
@@ -569,7 +533,7 @@ class TestALengthCutFinalAnswerIsNotComplete:
             )
 
         assert answer == "A rewrite."
-        assert llm.budgets == [32, 96]
+        assert self._budgets(adapter) == [32, 96]
         assert seen["truncated"] == []
 
     @pytest.mark.asyncio
@@ -580,7 +544,14 @@ class TestALengthCutFinalAnswerIsNotComplete:
 
         bus, seen = self._bus()
         cut = self._reply("A rewri", DoneReason.LENGTH)
-        agent = self._rewrite_agent(self._RewriteLLM([cut] * 5), bus)
+        agent = self._rewrite_agent(
+            ChatModel(
+                ScriptedAdapter(
+                    [cut] * 5, capabilities=fake_capabilities(streaming=False)
+                )
+            ),
+            bus,
+        )
 
         with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
             with pytest.raises(
@@ -605,12 +576,14 @@ class TestALengthCutFinalAnswerIsNotComplete:
         from fairlib.core.message import DoneReason
 
         bus, seen = self._bus()
-        llm = self._RewriteLLM(
+        adapter = FakeAdapter(
             [
                 self._reply("A rewri", DoneReason.LENGTH),
                 self._reply("A rewrite.", DoneReason.STOP),
-            ]
+            ],
+            capabilities=fake_capabilities(streaming=False),
         )
+        llm = ChatModel(adapter)
         agent = self._rewrite_agent(llm, bus)
 
         with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
@@ -619,7 +592,7 @@ class TestALengthCutFinalAnswerIsNotComplete:
             )
 
         assert answer == "A rewrite."
-        assert llm.budgets == [None, None]
+        assert self._budgets(adapter) == [None, None]
         assert [
             (e.attempt, e.will_retry, e.truncated, e.retry_max_tokens, e.step)
             for e in seen["errors"]
@@ -636,7 +609,9 @@ class TestALengthCutFinalAnswerIsNotComplete:
 
         bus, seen = self._bus()
         cut = self._reply("A rewri", DoneReason.LENGTH)
-        llm = self._RewriteLLM([cut] * 5)
+        replies: List[Reply] = [cut] * 5
+        adapter = FakeAdapter(replies, capabilities=fake_capabilities(streaming=False))
+        llm = ChatModel(adapter)
         agent = self._rewrite_agent(llm, bus)
 
         with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
@@ -648,7 +623,7 @@ class TestALengthCutFinalAnswerIsNotComplete:
                     generation_options={"max_tokens": 32},
                 )
 
-        assert llm.budgets == [32, 96]
+        assert self._budgets(adapter) == [32, 96]
         assert [
             (e.attempt, e.will_retry, e.truncated, e.retry_max_tokens, e.step)
             for e in seen["errors"]
@@ -681,22 +656,27 @@ class TestALengthCutFinalAnswerIsNotComplete:
                 }
             )
 
-        class _Streaming(_DummyLLM):
-            def __init__(self):
-                self.replies = [
-                    (reply("The answer is fo"), DoneReason.LENGTH),
-                    (reply("The answer is forty"), DoneReason.STOP),
-                ]
-
-            async def astream(self, messages, **kwargs):
-                text, done = self.replies.pop(0)
-                for start in range(0, len(text), 16):
-                    yield Message(role="assistant", content=text[start : start + 16])
-                yield Message(
-                    role="assistant",
-                    content="",
-                    usage=Usage(prompt_tokens=1, completion_tokens=8, done_reason=done),
-                )
+        streamed = ScriptedAdapter(
+            [
+                Message.assistant(
+                    reply("The answer is fo"),
+                    usage=Usage(
+                        prompt_tokens=1,
+                        completion_tokens=8,
+                        done_reason=DoneReason.LENGTH,
+                    ),
+                ),
+                Message.assistant(
+                    reply("The answer is forty"),
+                    usage=Usage(
+                        prompt_tokens=1,
+                        completion_tokens=8,
+                        done_reason=DoneReason.STOP,
+                    ),
+                ),
+            ],
+            capabilities=fake_capabilities(),
+        )
 
         bus = AgentEventBus()
         order = []
@@ -709,7 +689,7 @@ class TestALengthCutFinalAnswerIsNotComplete:
             PlannerParseErrorEvent,
             lambda e: order.append(("error", e.truncated, e.will_retry)),
         )
-        llm = _Streaming()
+        llm = ChatModel(streamed)
         registry = ToolRegistry()
         agent = SimpleAgent(
             llm=llm,
@@ -717,7 +697,6 @@ class TestALengthCutFinalAnswerIsNotComplete:
                 llm, registry, stream=True, constrained_decoding=False
             ),
             tool_executor=ToolExecutor(registry),
-            memory=WorkingMemory(),
             events=bus,
         )
         with settings_overlay({"limits.agent.length_retry_max_tokens_step": 64}):
@@ -744,13 +723,8 @@ class TestALengthCutFinalAnswerIsNotComplete:
 
 
 def _echo_registry():
-    from fairlib.core.interfaces.tools import (
-        AbstractTool,
-        SideEffect,
-        StringInput,
-        TextResult,
-        ToolOutput,
-    )
+    from fairlib.core.interfaces.tools import AbstractTool
+    from fairlib.core.types import SideEffect, StringInput, TextResult, ToolOutput
 
     class _EchoTool(AbstractTool):
         name = "echo"
@@ -759,7 +733,9 @@ def _echo_registry():
         output_schema = TextResult
         side_effect = SideEffect.READ_ONLY
 
-        async def acall(self, tool_input: StringInput) -> ToolOutput:
+        async def acall(
+            self, tool_input: StringInput, context: ToolCallContext
+        ) -> ToolOutput:
             return TextResult(result=f"echoed:{tool_input.input}")
 
     registry = ToolRegistry()
@@ -767,79 +743,59 @@ def _echo_registry():
     return registry
 
 
-def _one_call_then_done(call_id=None):
+def _one_call_then_done(provider_call_id=None):
     return [
         ToolCallBatch(
             thought=Thought(text="think"),
-            actions=(Action(tool_name="echo", tool_input="x", call_id=call_id),),
+            actions=(
+                Action(
+                    tool_name="echo",
+                    tool_input="x",
+                    provider_call_id=provider_call_id,
+                ),
+            ),
         ),
         FinalAnswer(text="done"),
     ]
 
 
-class TestCorrectionsAreMarkedUserTurns:
+class TestCorrectionsAreStampedUserTurns:
     @pytest.mark.asyncio
-    async def test_a_parse_failure_correction_is_a_marked_user_turn(self):
+    async def test_a_parse_failure_correction_is_a_stamped_user_turn(self):
         from fairlib.core.errors import PlannerParseError
 
         class _FailsOnce(_FakePlanner):
-            async def aplan(self, history, user_input=None, **kwargs):
+            async def aplan(self, messages, request, *, step, generation_options):
                 if not self.format_calls and not getattr(self, "failed", False):
                     self.failed = True
                     raise PlannerParseError("no Action block", raw_output="garbage")
                 return self._steps.pop(0)
 
         agent = SimpleAgent(
-            llm=_DummyLLM(),
+            llm=ChatModel(ScriptedAdapter([])),
             planner=_FailsOnce([FinalAnswer(text="done")]),
             tool_executor=ToolExecutor(ToolRegistry()),
-            memory=WorkingMemory(),
         )
         assert await agent.arun("What is 2 + 3?") == "done"
-        history = await agent.memory.aget_history()
+        history = list(agent.transcript.messages)
         assert [m.role for m in history] == ["user", "user", "assistant"]
         request, correction, _ = history
-        assert request.content == "What is 2 + 3?"
-        assert dict(correction.metadata) == {CORRECTION_MARKER_KEY: True}
-        assert "could not be used" in correction.content
+        assert request.text == "What is 2 + 3?"
+        assert correction.provenance is Provenance.CORRECTION
+        assert correction.text == (
+            "Your previous response could not be used:\nno Action block"
+        )
 
     def test_a_correction_is_never_the_turn_request(self):
-        from fairlib.core.interfaces.memory import AbstractMemory
 
         history = [
-            Message(role="user", content="What is 2 + 3?"),
-            Message(
-                role="user",
-                content="Your previous response could not be used.",
-                metadata={CORRECTION_MARKER_KEY: True},
+            Message.user("What is 2 + 3?"),
+            Message.user(
+                "Your previous response could not be used:\nReply with the JSON object.",
+                provenance=Provenance.CORRECTION,
             ),
         ]
-        assert AbstractMemory.current_request_index(history) == 0
-
-
-class TestFrameworkMarkersOnUserInput:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "key",
-        [
-            "fairlib.observation",
-            "fairlib.correction",
-            "fairlib.summary",
-            "fairlib.re_grounded",
-        ],
-    )
-    async def test_a_user_message_carrying_a_marker_is_refused(self, key):
-        from fairlib.core.errors import InvalidAgentInputError
-
-        agent = SimpleAgent(
-            llm=_DummyLLM(),
-            planner=_FakePlanner([FinalAnswer(text="done")]),
-            tool_executor=ToolExecutor(ToolRegistry()),
-            memory=WorkingMemory(),
-        )
-        with pytest.raises(InvalidAgentInputError, match=key):
-            await agent.arun(Message(role="user", content="hi", metadata={key: True}))
-        assert await agent.memory.aget_history() == []
+        assert current_request_index(history) == 0
 
 
 class _ObservationShapePlanner(_FakePlanner):
@@ -847,148 +803,118 @@ class _ObservationShapePlanner(_FakePlanner):
         super().__init__(steps)
         self._shape = shape
 
-    def format_observation_for_memory(self, tool_name, observation, call_id=None):
+    def render_observation(self, tool_name, observation, call_id=None):
         return self._shape(observation, call_id)
-
-
-class _ToolResultsLLM(_DummyLLM):
-    def get_model_capabilities(self) -> ModelCapabilities:
-        return ModelCapabilities(
-            streaming=False,
-            tool_calling=False,
-            vision=False,
-            max_context_window=None,
-            generation_options=frozenset(GENERATION_OPTION_NAMES),
-            tool_results=True,
-            max_stop_sequences=None,
-            guaranteed_concurrent_calls=None,
-        )
 
 
 class TestTheObservationIsCheckedAtCommit:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("shape", "llm_class", "match"),
+        ("shape", "tool_results", "match"),
         [
             (
-                lambda text, call_id: Message(
-                    role="system",
-                    content=text,
-                    metadata={OBSERVATION_MARKER_KEY: True},
-                ),
-                _DummyLLM,
+                lambda text, call_id: Message.system(text),
+                False,
                 "role 'system'",
             ),
             (
-                lambda text, call_id: Message(role="user", content=text),
-                _DummyLLM,
-                "without OBSERVATION_MARKER_KEY",
-            ),
-            (
-                lambda text, call_id: Message(
-                    role="tool",
-                    content=text,
-                    tool_call_id="c1",
-                    metadata={OBSERVATION_MARKER_KEY: True},
-                ),
-                _DummyLLM,
+                lambda text, call_id: Message.tool_result("c1", text),
+                False,
                 "does not declare tool_results",
             ),
             (
-                lambda text, call_id: Message(
-                    role="tool",
-                    content=text,
-                    tool_call_id="c1",
-                    metadata={OBSERVATION_MARKER_KEY: True},
-                ),
-                _ToolResultsLLM,
+                lambda text, call_id: Message.tool_result("c1", text),
+                True,
                 "breaks the tool-turn rule",
             ),
         ],
-        ids=["role-system", "unmarked", "tool-on-false-model", "tool-unpaired"],
+        ids=["role-system", "tool-on-false-model", "tool-unpaired"],
     )
     async def test_a_wrong_observation_is_refused_naming_the_planner(
-        self, shape, llm_class, match
+        self, shape, tool_results, match
     ):
         from fairlib.core.errors import ConfigurationError
 
         agent = SimpleAgent(
-            llm=llm_class(),
+            llm=ChatModel(
+                ScriptedAdapter(
+                    [], capabilities=fake_capabilities(tool_results=tool_results)
+                )
+            ),
             planner=_ObservationShapePlanner(_one_call_then_done("c1"), shape),
             tool_executor=ToolExecutor(_echo_registry()),
-            memory=WorkingMemory(),
         )
         with pytest.raises(ConfigurationError, match=match) as caught:
             await agent.arun("hi")
         assert "_ObservationShapePlanner" in str(caught.value)
-        history = await agent.memory.aget_history()
-        assert not any(m.metadata.get(OBSERVATION_MARKER_KEY) for m in history)
+        history = list(agent.transcript.messages)
+        assert not any(m.provenance is Provenance.OBSERVATION for m in history)
 
     @pytest.mark.asyncio
     async def test_a_paired_tool_observation_is_accepted_on_a_declaring_model(self):
         class _NativePlanner(_ObservationShapePlanner):
-            def format_turn_for_memory(self, step):
+            def render_step(self, step):
                 if isinstance(step, FinalAnswer):
-                    return super().format_turn_for_memory(step)
+                    return super().render_step(step)
                 return Message(
                     role="assistant",
-                    content=step.thought.text,
-                    tool_calls=[
-                        {
-                            "id": action.call_id,
-                            "type": "function",
-                            "function": {
-                                "name": action.tool_name,
-                                "arguments": {"input": action.tool_input},
-                            },
-                        }
-                        for action in step.actions
-                    ],
+                    content=(
+                        TextBlock(step.thought.text),
+                        *(
+                            ToolCallBlock(
+                                action.provider_call_id,
+                                action.tool_name,
+                                {"input": action.tool_input},
+                            )
+                            for action in step.actions
+                        ),
+                    ),
                 )
 
         agent = SimpleAgent(
-            llm=_ToolResultsLLM(),
+            llm=ChatModel(
+                ScriptedAdapter([], capabilities=fake_capabilities(tool_results=True))
+            ),
             planner=_NativePlanner(
                 _one_call_then_done("c1"),
-                lambda text, call_id: Message(
-                    role="tool",
-                    content=text,
-                    tool_call_id=call_id,
-                    metadata={OBSERVATION_MARKER_KEY: True},
-                ),
+                lambda text, call_id: Message.tool_result(call_id, text),
             ),
             tool_executor=ToolExecutor(_echo_registry()),
-            memory=WorkingMemory(),
         )
         assert await agent.arun("hi") == "done"
-        history = await agent.memory.aget_history()
+        history = list(agent.transcript.messages)
         assert [m.role for m in history] == ["user", "assistant", "tool", "assistant"]
 
 
-def test_a_tool_observation_check_names_a_model_whose_type_name_raises():
+def test_a_role_tool_observation_names_a_model_that_does_not_declare_them():
     from types import SimpleNamespace
 
     from fairlib.core.errors import ConfigurationError
 
-    class _NamelessMeta(type):
-        @property
-        def __name__(cls):
-            raise RuntimeError("hostile name")
-
-    class _NamelessModel(metaclass=_NamelessMeta):
-        def get_model_capabilities(self):
-            return _DummyLLM().get_model_capabilities()
-
-    fake = SimpleNamespace(planner=object(), llm=_NamelessModel())
-    observation = Message(
-        role="tool",
-        content="x",
-        tool_call_id="c1",
-        metadata={OBSERVATION_MARKER_KEY: True},
+    fake = SimpleNamespace(
+        planner=object(),
+        llm=ChatModel(FakeAdapter(capabilities=fake_capabilities(tool_results=False))),
     )
-    step = Message(role="assistant", content="")
+    observation = Message.tool_result("c1", "x")
+    step = Message.assistant("")
     with pytest.raises(ConfigurationError, match="does not declare tool_results"):
-        SimpleAgent._checked_observation(fake, step, observation)
+        SimpleAgent._checked_observation(fake, step, observation)  # pyright: ignore[reportArgumentType]
+
+
+def test_a_role_tool_observation_names_a_model_that_has_not_yet_stated():
+    """The refusal says the model has not stated, not that it declared it does not."""
+    from types import SimpleNamespace
+
+    from fairlib.core.errors import ConfigurationError
+
+    fake = SimpleNamespace(
+        planner=object(),
+        llm=ChatModel(FakeAdapter(capabilities=fake_capabilities(tool_results=None))),
+    )
+    observation = Message.tool_result("c1", "x")
+    with pytest.raises(ConfigurationError, match="has not yet stated") as caught:
+        SimpleAgent._checked_observation(fake, Message.assistant(""), observation)  # pyright: ignore[reportArgumentType]
+    assert "does not declare" not in str(caught.value)
 
 
 class _CountingPlanner(_FakePlanner):
@@ -1013,8 +939,8 @@ class _CountingPlanner(_FakePlanner):
     def tool_registry(self):
         return self._registry
 
-    def bind_event_bus(self, bus):
-        self.bound_bus = bus
+    def bind_event_bus(self, events):
+        self.bound_bus = events
 
 
 def _echo_batch(size):
@@ -1030,12 +956,11 @@ def _echo_batch(size):
 
 def _counted_agent(planner, registry=None, bus=None, llm=None):
     return SimpleAgent(
-        llm=llm if llm is not None else _DummyLLM(),
+        llm=llm if llm is not None else ChatModel(ScriptedAdapter([])),
         planner=planner,
         tool_executor=ToolExecutor(
             registry if registry is not None else ToolRegistry()
         ),
-        memory=WorkingMemory(),
         events=bus,
     )
 
@@ -1047,8 +972,56 @@ def _ceiling_limit(value):
 
 
 async def _observations(agent):
-    history = await agent.memory.aget_history()
-    return [m for m in history if m.metadata.get(OBSERVATION_MARKER_KEY)]
+    history = list(agent.transcript.messages)
+    return [m for m in history if m.provenance is Provenance.OBSERVATION]
+
+
+class _StepShapePlanner(_FakePlanner):
+    """Renders the kind of step named by kind as shape gives it."""
+
+    def __init__(self, steps, kind, shape):
+        super().__init__(steps)
+        self._kind = kind
+        self._shape = shape
+
+    def render_step(self, step):
+        if isinstance(step, self._kind):
+            return self._shape(step)
+        return super().render_step(step)
+
+
+def _refuses(step):
+    raise ConfigurationError("this planner cannot render it")
+
+
+class TestTheStepIsRenderedBeforeItIsStored:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", [ToolCallBatch, FinalAnswer])
+    @pytest.mark.parametrize(
+        ("shape", "match"),
+        [
+            (
+                lambda step: "a str",
+                "render_step returned str; it must return a Message",
+            ),
+            (_refuses, "this planner cannot render it"),
+        ],
+    )
+    async def test_a_step_the_planner_cannot_render_is_never_stored(
+        self, kind, shape, match
+    ):
+        agent = SimpleAgent(
+            llm=ChatModel(ScriptedAdapter([])),
+            planner=_StepShapePlanner(_one_call_then_done("c1"), kind, shape),
+            tool_executor=ToolExecutor(_echo_registry()),
+        )
+        with pytest.raises(ConfigurationError, match=match):
+            await agent.arun("hi")
+        stored = [type(step) for step in _stored_steps(agent)]
+        assert kind not in stored
+        # The view still renders, so the next run is not refused by the log.
+        agent.planner = _FakePlanner([FinalAnswer(text="again")])
+        assert await agent.arun("again") == "again"
 
 
 class TestThePerTurnCeilingIsThePlannersCount:
@@ -1126,7 +1099,7 @@ class TestThePerTurnCeilingIsThePlannersCount:
 def _refused_assignment(case):
     """The planner each refused-assignment case assigns, under the limit it runs with."""
     if case == "a different llm":
-        return _CountingPlanner(llm=_DummyLLM()), None
+        return _CountingPlanner(llm=ChatModel(ScriptedAdapter([]))), None
     if case == "a foreign registry":
         return _CountingPlanner(registry=ToolRegistry()), None
     if case == "a bad count":
@@ -1144,7 +1117,7 @@ class TestAssigningAPlannerRunsTheConstructionChecks:
 
         from fairlib.core.errors import ConfigurationError
 
-        llm = _DummyLLM()
+        llm = ChatModel(ScriptedAdapter([]))
         registry = ToolRegistry()
         refused, limit = _refused_assignment(case)
         current = _CountingPlanner(count=2, llm=llm, registry=registry)
@@ -1251,7 +1224,7 @@ async def test_a_react_planner_assigned_later_emits_on_the_agents_bus():
 
     from fairlib.core.events import ConstrainedDecodingDeclinedEvent
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import SchemaReplyModel
+    from tests.modules.planning.scripted_model import schema_reply_model
 
     answer = json.dumps(
         {
@@ -1259,7 +1232,7 @@ async def test_a_react_planner_assigned_later_emits_on_the_agents_bus():
             "action": {"tool_name": "final_answer", "tool_input": {"text": "done"}},
         }
     )
-    llm = SchemaReplyModel(answer, refusal="the schema is not carried")
+    llm = schema_reply_model(answer, refusal="the schema is not carried")
     registry = ToolRegistry()
     agent = _counted_agent(
         _CountingPlanner(llm=llm, registry=registry), registry, llm=llm
@@ -1289,11 +1262,10 @@ class TestARefusedConstructionBindsNoPlanner:
             extra = {"budget": "not a budget"}
         with pytest.raises(ConfigurationError):
             SimpleAgent(
-                llm=_DummyLLM(),
+                llm=ChatModel(ScriptedAdapter([])),
                 planner=planner,
                 tool_executor=executor,
-                memory=WorkingMemory(),
-                **extra,
+                **extra,  # pyright: ignore[reportArgumentType]
             )
         assert planner.bound_bus is None
 
@@ -1326,6 +1298,163 @@ class TestTheOversizedTurnRefusal:
     def test_no_count_bounds_nothing(self):
         from fairlib.modules.agent.turn_normalize import normalize_step
 
-        thought, actions = normalize_step(_echo_batch(30), max_actions_per_turn=None)
-        assert thought.text == "call"
-        assert len(actions) == 30
+        batch, call_ids, refusals = normalize_step(
+            _echo_batch(30), max_actions_per_turn=None
+        )
+        assert batch.thought.text == "call"
+        assert len(batch.actions) == len(call_ids) == 30
+        assert refusals == {}
+
+
+class _BadRepr:
+    def __repr__(self) -> str:
+        raise RuntimeError("repr failed")
+
+
+class _Uncopyable:
+    def __deepcopy__(self, memo):
+        raise RuntimeError("cannot copy")
+
+
+class TestCallIdsAreMintedAtNormalization:
+    def test_every_action_gets_a_fresh_uuid_and_keeps_its_provider_id(self):
+        import re
+
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        batch = ToolCallBatch(
+            thought=Thought(text="t"),
+            actions=(
+                Action("echo", "x", provider_call_id="call_0"),
+                Action("echo", "y", provider_call_id="call_0"),
+                Action("echo", "z"),
+            ),
+        )
+        minted, call_ids, _ = normalize_step(batch, max_actions_per_turn=None)
+        actions = minted.actions
+        assert [action.call_id for action in actions] == list(call_ids)
+        assert all(re.fullmatch("[0-9a-f]{32}", call_id) for call_id in call_ids)
+        assert len(set(call_ids)) == 3
+        assert [a.provider_call_id for a in actions] == ["call_0", "call_0", None]
+        assert [a.tool_input for a in actions] == ["x", "y", "z"]
+
+    def test_a_call_id_the_planner_set_is_replaced(self):
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        batch = ToolCallBatch(
+            thought=Thought(text="t"), actions=(Action("echo", "x", call_id="mine"),)
+        )
+        minted, _, _ = normalize_step(batch, max_actions_per_turn=None)
+        actions = minted.actions
+        assert actions[0].call_id != "mine"
+        assert actions[0].provider_call_id is None
+
+    def test_a_second_normalization_mints_new_ids(self):
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        _, first, _ = normalize_step(_echo_batch(2), max_actions_per_turn=None)
+        _, second, _ = normalize_step(_echo_batch(2), max_actions_per_turn=None)
+        assert not set(first) & set(second)
+
+    @pytest.mark.parametrize(
+        "tool_input",
+        [
+            object(),
+            {"when": object()},
+            _BadRepr(),
+            _Uncopyable(),
+            {1j: "x"},
+            {"x": float("nan")},
+        ],
+        ids=["object", "nested", "bad repr", "uncopyable", "complex key", "nan"],
+    )
+    def test_an_input_that_is_not_json_is_refused_typed_for_that_call(self, tool_input):
+        from fairlib.core.errors import ToolInputValidationError
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        batch = ToolCallBatch(
+            thought=Thought(text="t"),
+            actions=(Action("echo", "ok"), Action("calc", tool_input)),
+        )
+        minted, _, refusals = normalize_step(batch, max_actions_per_turn=None)
+        assert len(minted.actions) == 2
+        assert list(refusals) == [1]
+        refusal = refusals[1]
+        assert type(refusal) is ToolInputValidationError
+        assert refusal.tool_name == "calc"
+        assert "not JSON" in refusal.failure_text()
+
+    def test_json_inputs_of_every_shape_are_taken(self):
+        from fairlib.modules.agent.turn_normalize import normalize_step
+
+        inputs = ["text", {"a": [1, 2.5, None, True]}, [1, "x"], 3, None]
+        batch = ToolCallBatch(
+            thought=Thought(text="t"),
+            actions=tuple(Action("echo", given) for given in inputs),
+        )
+        minted, _, refusals = normalize_step(batch, max_actions_per_turn=None)
+        assert refusals == {}
+        assert [a.tool_input for a in minted.actions] == inputs
+
+
+class _ToolCallBlockPlanner(_FakePlanner):
+    """Stores each step as ToolCallBlocks, as a native planner does."""
+
+    def render_step(self, step) -> Message:
+        self.format_calls.append(step)
+        if isinstance(step, FinalAnswer):
+            return Message.assistant(step.text)
+        return Message(
+            role="assistant",
+            content=tuple(
+                ToolCallBlock(a.provider_call_id, a.tool_name, a.tool_input)
+                for a in step.actions
+            ),
+        )
+
+    def render_observation(self, tool_name, observation, call_id=None):
+        return Message.tool_result(call_id, observation)
+
+
+class TestARefusedInputOnANativePlannerDoesNotAbortTheRun:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "tool_input, type_label",
+        [({1, 2}, "set"), (_BadRepr(), "_BadRepr"), (float("nan"), "float")],
+        ids=["set", "bad repr", "nan"],
+    )
+    async def test_the_stored_step_holds_a_stand_in_and_the_model_reads_the_refusal(
+        self, tool_input, type_label
+    ):
+        planner = _ToolCallBlockPlanner(
+            [
+                ToolCallBatch(
+                    thought=Thought(text="t"),
+                    actions=(
+                        Action("echo", {"input": "x"}, provider_call_id="p1"),
+                        Action("echo", tool_input, provider_call_id="p2"),
+                    ),
+                ),
+                FinalAnswer(text="done"),
+            ]
+        )
+        agent = SimpleAgent(
+            llm=ChatModel(
+                ScriptedAdapter([], capabilities=fake_capabilities(tool_results=True))
+            ),
+            planner=planner,
+            tool_executor=ToolExecutor(_echo_registry()),
+        )
+        assert await agent.arun("hi") == "done"
+        history = list(agent.transcript.messages)
+        roles = [m.role for m in history]
+        assert roles == ["user", "assistant", "tool", "tool", "assistant"]
+        blocks = [b for b in history[1].content if isinstance(b, ToolCallBlock)]
+        assert len(blocks) == len(history[1].content)
+        assert [dict(b.arguments) for b in blocks] == [
+            {"input": "x"},
+            {"refused_input": type_label},
+        ]
+        assert [b.id for b in blocks] == ["p1", "p2"]
+        assert "not JSON" in history[3].text
+        assert planner.format_calls[0].actions[0].tool_input == {"input": "x"}

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/reliability/demo_loop_guard.py
 """
 A call the model repeats with the same input and the same result trips the loop guard.
 
@@ -27,7 +27,7 @@ Overview:
 
     The demo uses a small model on purpose. The guard is the safety net for a
     model that re-checks a value that does not change, and a small model
-    shows that habit: qwen25-7b reads the status once and answers.
+    shows that habit.
 
 Teaches:
     - SimpleAgent(repeated_call_threshold=2): the times one call is made in
@@ -36,7 +36,8 @@ Teaches:
     - LoopGuardTrippedEvent: one per repeated call that reaches the
         threshold, with count, threshold and step
     - the note: a user turn after the observations, naming the repeated
-        call, with CORRECTION_MARKER_KEY in its metadata, kept in memory
+        call, with Provenance.CORRECTION as its provenance, kept in the
+        session log
     - agent.loop_guard.stop_on_trip, set with settings_overlay: the agent
         reads it once, when it is built, and on it the first trip raises
     - LoopGuardStoppedError out of arun, caught by its type
@@ -50,7 +51,8 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 4 GB
-    - Model: Qwen/Qwen2.5-1.5B-Instruct, small enough to check an unchanged
+    - Model: Qwen/Qwen2.5-1.5B-Instruct (set FAIR_LLM_DEMO_MODEL to override),
+        small enough to check an unchanged
         status again
 
 Run:
@@ -58,28 +60,30 @@ Run:
 """
 
 import asyncio
+import os
 
 from pydantic import BaseModel, Field
 
 from fairlib import (
-    CORRECTION_MARKER_KEY,
     AbstractTool,
+    ChatModel,
     HuggingFaceAdapter,
     LoopGuardStoppedError,
     LoopGuardTrippedEvent,
+    Provenance,
     ReActPlanner,
     SideEffect,
     SimpleAgent,
     TextResult,
+    ToolCallContext,
     ToolCallPostEvent,
     ToolExecutor,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
     settings_overlay,
 )
 
-MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-1.5B-Instruct")
 QUESTION = "When will order 1042 arrive? It should have shipped by now."
 
 
@@ -96,13 +100,15 @@ class OrderStatusTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: OrderStatusInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: OrderStatusInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(
             result=f"Order {tool_input.order_id}: processing, no ship date yet."
         )
 
 
-def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
+def build_agent(llm: ChatModel) -> SimpleAgent:
     """An agent with the order-status tool and a loop guard at two calls."""
     registry = ToolRegistry()
     registry.register_tool(OrderStatusTool())
@@ -110,7 +116,6 @@ def build_agent(llm: HuggingFaceAdapter) -> SimpleAgent:
         llm=llm,
         planner=ReActPlanner(llm, registry),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=5,
         repeated_call_threshold=2,
     )
@@ -134,18 +139,18 @@ def show_trip(event: LoopGuardTrippedEvent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     print("\nRun 1, with stop_on_trip off (the default)")
     print(f"You: {QUESTION}")
     agent = build_agent(llm)
     answer = await agent.arun(QUESTION)
-    for message in agent.memory.stored_history():
-        if message.metadata.get(CORRECTION_MARKER_KEY):
+    for message in agent.transcript.messages:
+        if message.provenance is Provenance.CORRECTION:
             print("\n  [note] the turn the model read after the repeated call:")
-            for line in str(message.content).splitlines():
+            for line in str(message.text).splitlines():
                 print(f"    | {line}")
     print(f"\nAgent: {answer}")
 

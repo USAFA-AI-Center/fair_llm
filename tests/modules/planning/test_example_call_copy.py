@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/planning/test_example_call_copy.py
 """A model that copies a catalog entry's Example call into its reply writes a call the planner reads."""
 
 from __future__ import annotations
@@ -10,14 +10,19 @@ from typing import List
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.message import ToolCallBatch
+from fairlib.core.message import FinalAnswer, ToolCallBatch
 from fairlib.core.prompts import render_schema_example, render_schema_hint
 from fairlib.core.tool_input_schema import FinalAnswerInput
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.planning.key_value_reply import key_value_example_call
-from fairlib.modules.planning.react_planner import ReActPlanner, _json_example_call
+from fairlib.modules.planning.react_planner import (
+    ReActPlanner,
+    ReplyFormat,
+    _json_example_call,
+)
 from tests.core.test_prompt_builder import _SHIPPED_HINTS
 
 
@@ -48,7 +53,7 @@ _SCHEMAS = [
 
 def _kv_planner() -> ReActPlanner:
     return ReActPlanner(
-        llm=None,
+        llm=ChatModel(ScriptedAdapter([])),
         tool_registry=ToolRegistry(),
         reply_format=ReplyFormat.KEY_VALUE,
         stream=False,
@@ -56,7 +61,9 @@ def _kv_planner() -> ReActPlanner:
 
 
 def _json_planner() -> ReActPlanner:
-    return ReActPlanner(llm=None, tool_registry=ToolRegistry(), stream=False)
+    return ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry(), stream=False
+    )
 
 
 def _kv_call_lines(name: str, schema: type) -> str:
@@ -86,7 +93,7 @@ def test_the_key_value_call_lines_under_an_action_read_back(name, schema) -> Non
     reply = "Thought: t\nAction:\n" + _kv_call_lines(name, schema)
     step = _kv_planner()._parse_response(reply)
     if name == "final_answer":
-        assert step.text == "[text]"
+        assert isinstance(step, FinalAnswer) and step.text == "[text]"
         return
     assert _read(step) == (name, json.loads(render_schema_example(schema)))
 
@@ -116,7 +123,7 @@ def test_the_json_call_inside_the_reply_envelope_reads_back(name, schema) -> Non
     reply = '{"thought": "t", "action": ' + _json_call(name, schema) + "}"
     step = _json_planner()._parse_response(reply)
     if name == "final_answer":
-        assert step.text == "[text]"
+        assert isinstance(step, FinalAnswer) and step.text == "[text]"
         return
     assert _read(step) == (name, json.loads(render_schema_example(schema)))
 

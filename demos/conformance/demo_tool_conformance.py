@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# demos/conformance/demo_tool_conformance.py
 """
 Check a tool you wrote with the tool conformance suite, then use it in an agent.
 
@@ -9,17 +9,16 @@ Overview:
     asks a question that needs it.
 
 Teaches:
-    - ToolConformanceCase: the sample input, failing input and settings for one
-        tool's checks
-    - acheck_tool_conformance: the suite's async entry, awaited inside the
-        demo's event loop; it runs every check and returns a report, and it
-        never raises (check_tool_conformance is its synchronous form for a
-        caller with no event loop)
+    - ToolCase: how to make the tool, its example and failing inputs, and the
+        bounds and security manager its checks run under
+    - check_conformance: the one async entry of every conformance suite,
+        awaited inside the demo's event loop; it runs every check on a fresh
+        tool and returns a report, and it never raises
     - ToolInvocationError: the typed way a tool reports a failure
 
 You will see:
     A conforming report, then the twin's report with its failures, then the
-    agent's answer and the conversions the tool logged while it ran.
+    agent's answer.
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
@@ -39,24 +38,26 @@ from pydantic import BaseModel, Field
 
 from fairlib import (
     AbstractTool,
-    BasicSecurityManager,
+    ChatModel,
     ConformanceReport,
     HuggingFaceAdapter,
+    LocalWorkspace,
     ReActPlanner,
     RoleDefinition,
+    SecurityManager,
     SideEffect,
     SimpleAgent,
     TextResult,
-    ToolConformanceCase,
+    ToolCallContext,
+    ToolCase,
     ToolExecutor,
     ToolInvocationError,
     ToolOutput,
     ToolRegistry,
-    WorkingMemory,
-    acheck_tool_conformance,
+    check_conformance,
 )
 
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-7b")
 
 _FACTORS_TO_METERS = {
     "m": 1.0,
@@ -66,20 +67,10 @@ _FACTORS_TO_METERS = {
     "nmi": 1852.0,
 }
 
-# A tiny usage log the tool appends to on every call. The case's reset hook
-# clears it before each behavioral call, the way a mutating tool's hook
-# would put its sample's target back; after the agent run it shows the
-# conversions the agent actually asked for.
-_CONVERSION_LOG: list = []
-
 # The security manager the tool's dispatch meets, in the suite and in the
 # agent alike. The tool declares no isolation level, so it runs in-process
 # with this manager bound, and the executor screens each input through it.
-SECURITY_MANAGER = BasicSecurityManager()
-
-
-def reset_conversion_log() -> None:
-    _CONVERSION_LOG.clear()
+SECURITY_MANAGER = SecurityManager(LocalWorkspace())
 
 
 class ConvertInput(BaseModel):
@@ -99,20 +90,25 @@ class UnitConverterTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: ConvertInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ConvertInput, context: ToolCallContext
+    ) -> ToolOutput:
         try:
-            meters = tool_input.value * _FACTORS_TO_METERS[tool_input.from_unit]
-            converted = meters / _FACTORS_TO_METERS[tool_input.to_unit]
+            from_factor = _FACTORS_TO_METERS[tool_input.from_unit]
+            to_factor = _FACTORS_TO_METERS[tool_input.to_unit]
         except KeyError as exc:
             raise ToolInvocationError(
                 f"Unknown unit {exc.args[0]!r}; use one of m, km, mi, ft, nmi.",
                 tool_name=self.name,
+                kind=ToolInvocationError.Kind.VALIDATION,
             ) from exc
-        _CONVERSION_LOG.append(f"{tool_input.from_unit}->{tool_input.to_unit}")
+        meters = tool_input.value * from_factor
         return TextResult(
             result=(
-                f"{tool_input.value} {tool_input.from_unit} is {converted:.4f} "
-                f"{tool_input.to_unit} ({meters:.1f} m; factors from the SI table)"
+                f"{tool_input.value} {tool_input.from_unit} is "
+                f"{meters / to_factor:.4f} {tool_input.to_unit} ({meters:.1f} m, "
+                f"at {from_factor} m per {tool_input.from_unit} and {to_factor} m "
+                f"per {tool_input.to_unit})"
             )
         )
 
@@ -122,61 +118,60 @@ class ErrorStringConverterTool(UnitConverterTool):
 
     name = "convert_length_broken"
 
-    async def acall(self, tool_input: ConvertInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ConvertInput, context: ToolCallContext
+    ) -> ToolOutput:
         if tool_input.from_unit not in _FACTORS_TO_METERS:
             return TextResult(result=f"Error: unknown unit {tool_input.from_unit}")
-        return await super().acall(tool_input)
+        return await super().acall(tool_input, context)
 
 
-def build_case(tool: AbstractTool, watched: Path, label: str) -> ToolConformanceCase:
-    """Every field of ToolConformanceCase, set for one tool.
+def build_case(tool_class: type[AbstractTool], watched: Path, name: str) -> ToolCase:
+    """The fields of ToolCase this tool sets.
 
-    The sample and the fragment its observation must contain, a failing
-    input the tool must refuse on the typed channel, a directory this
-    READ_ONLY tool must leave untouched, the reset hook, a wall-clock bound
-    on each call, the label the report header carries, and the security
-    manager the tool's dispatch meets.
+    How to make a fresh tool for each check, the example input as a planner
+    sends it and the fragment its observation must contain, a failing input
+    the tool must refuse on the typed channel, inputs the executor runs at
+    once that must each get their own answer, a directory this READ_ONLY
+    tool must leave untouched, a wall-clock bound on each call, the name the
+    report header carries, and the security manager the tool's dispatch meets.
     """
-    return ToolConformanceCase(
-        tool,
-        sample_input=ConvertInput(value=26.2, from_unit="mi", to_unit="km"),
+    return ToolCase(
+        make=tool_class,
+        example_input={"value": 26.2, "from_unit": "mi", "to_unit": "km"},
         expected_fragment="42.1648 km",
-        failing_input=ConvertInput(value=1, from_unit="furlong", to_unit="km"),
+        failing_input={"value": 1, "from_unit": "furlong", "to_unit": "km"},
+        parallel_inputs=(
+            {"value": 1, "from_unit": "mi", "to_unit": "km"},
+            {"value": 1, "from_unit": "ft", "to_unit": "m"},
+            {"value": 1, "from_unit": "nmi", "to_unit": "km"},
+        ),
         watched_root=watched,
-        reset=reset_conversion_log,
         timeout_seconds=5.0,
-        label=label,
+        name=name,
         security_manager=SECURITY_MANAGER,
     )
 
 
 def print_report(report: ConformanceReport) -> None:
     print(report.render())
-    if report.skipped:
-        print(
-            "(skipped means the suite could not observe that property on this "
-            "sample; a skipped line is never a pass)"
-        )
     print()
 
 
 def build_agent() -> SimpleAgent:
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 512, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 512}
     )
     registry = ToolRegistry()
     registry.register_tool(UnitConverterTool())
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are a navigation assistant. You cannot convert units yourself: for "
-        "any unit conversion you MUST call the convert_length tool first, then "
-        "give the figure it returned as your final answer."
+        "You are a navigation assistant."
     )
     return SimpleAgent(
         llm=llm,
         planner=planner,
         tool_executor=ToolExecutor(registry, security_manager=SECURITY_MANAGER),
-        memory=WorkingMemory(),
         max_steps=6,
     )
 
@@ -188,24 +183,22 @@ async def main() -> None:
     with tempfile.TemporaryDirectory(prefix="conformance_watched_") as watched:
         print("\n--- A conforming tool ---")
         case = build_case(
-            UnitConverterTool(), Path(watched), label="unit_converter (capstone build)"
+            UnitConverterTool, Path(watched), name="unit_converter (capstone build)"
         )
-        print_report(await acheck_tool_conformance(case))
+        print_report(await check_conformance(case))
         print("--- The same tool returning an error string instead of raising ---")
         case = build_case(
-            ErrorStringConverterTool(),
+            ErrorStringConverterTool,
             Path(watched),
-            label="unit_converter (error-string twin)",
+            name="unit_converter (error-string twin)",
         )
-        print_report(await acheck_tool_conformance(case))
+        print_report(await check_conformance(case))
 
     print("--- The conforming tool inside a real agent ---")
-    reset_conversion_log()
     agent = build_agent()
     question = "How many kilometers is a 26.2 mile marathon?"
     print(f"You: {question}")
     print(f"Agent: {await agent.arun(question)}")
-    print(f"Conversions the tool logged for the agent: {_CONVERSION_LOG}")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/planning/test_json_stream_filter.py
 """Contract tests for JsonFinalAnswerStreamFilter and the key-value filter's text object.
 
 Each filter must produce exactly the text the planner's parser commits for a
@@ -10,6 +10,9 @@ import json
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import ConfigurationError
 from fairlib.modules.planning.streaming import (
     JsonFinalAnswerStreamFilter,
     KVFinalAnswerStreamFilter,
@@ -132,12 +135,12 @@ def _committed_answer(reply: str) -> str:
     """The final-answer text ReActPlanner commits for reply, or "" when it reads no answer."""
     from fairlib.core.errors import PlannerParseError
     from fairlib.core.message import FinalAnswer
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.planning.react_planner import ReActPlanner
-    from tests.modules.planning.scripted_model import ReplyModel
+    from tests.modules.planning.scripted_model import reply_model
 
     planner = ReActPlanner(
-        llm=ReplyModel(""), tool_registry=ToolRegistry(), stream=False
+        llm=reply_model(""), tool_registry=ToolRegistry(), stream=False
     )
     try:
         step = planner._parse_json_action(reply)
@@ -248,7 +251,7 @@ def test_many_string_values_deep_in_the_reply_read_a_bounded_path_each(monkeypat
             return self.__dict__["key"]
 
         @key.setter
-        def key(self, value):
+        def key(self, value):  # pyright: ignore[reportIncompatibleVariableOverride]
             self.__dict__["key"] = value
 
     monkeypatch.setattr(streaming, "_Frame", _CountingFrame)
@@ -275,12 +278,46 @@ def test_a_reply_nested_deeper_than_the_json_depth_cap_streams_nothing():
     assert len(stream_filter._stack) <= MAX_JSON_DEPTH
 
 
-def test_the_filter_factory_is_exported_from_fairlib():
-    import fairlib
-    from fairlib.modules.planning import streaming
+# One stream per filter: once finished, a filter is spent.
 
-    assert "final_answer_stream_filter" in fairlib.__all__
-    assert fairlib.final_answer_stream_filter is streaming.final_answer_stream_filter
+_FINAL_REPLIES = {
+    JsonFinalAnswerStreamFilter: '{"thought": "t", "action": {"tool_name": '
+    '"final_answer", "tool_input": {"text": "ok"}}}',
+    KVFinalAnswerStreamFilter: "Thought: t\nAction:\ntool_name: final_answer\n"
+    'tool_input: {"text": "ok"}\n',
+}
+
+
+@pytest.mark.parametrize("filter_class", list(_FINAL_REPLIES))
+def test_a_finished_filter_refuses_a_feed(filter_class):
+    stream_filter = filter_class()
+    assert _run(stream_filter, [_FINAL_REPLIES[filter_class]]) == "ok"
+    with pytest.raises(ConfigurationError, match="finished"):
+        stream_filter.feed("more")
+
+
+@pytest.mark.parametrize("filter_class", list(_FINAL_REPLIES))
+def test_a_finished_filter_refuses_a_second_finish(filter_class):
+    stream_filter = filter_class()
+    stream_filter.feed("Thought: ")
+    assert stream_filter.finish() == ""
+    with pytest.raises(ConfigurationError, match="finished"):
+        stream_filter.finish()
+
+
+@pytest.mark.parametrize("filter_class", list(_FINAL_REPLIES))
+def test_a_finished_filter_refuses_an_empty_feed(filter_class):
+    stream_filter = filter_class()
+    stream_filter.finish()
+    with pytest.raises(ConfigurationError, match="finished"):
+        stream_filter.feed("")
+
+
+def test_a_closed_json_answer_takes_later_feeds_as_nothing_until_finish():
+    stream_filter = JsonFinalAnswerStreamFilter()
+    assert stream_filter.feed(_FINAL_REPLIES[JsonFinalAnswerStreamFilter]) == "ok"
+    assert stream_filter.feed(" trailing") == ""
+    assert stream_filter.finish() == ""
 
 
 @pytest.mark.parametrize(
@@ -291,11 +328,13 @@ def test_the_json_filter_streams_a_name_exactly_when_the_parse_reads_a_final_ans
     name,
 ):
     from fairlib.core.message import FinalAnswer
-    from fairlib.modules.action.tools.registry import ToolRegistry
+    from fairlib.core.tool_registry import ToolRegistry
     from fairlib.modules.planning.react_planner import ReActPlanner
 
     reply = _react(name, {"text": ANSWER})
-    planner = ReActPlanner(llm=None, tool_registry=ToolRegistry())
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=ToolRegistry()
+    )
     parsed = isinstance(planner._parse_response(reply), FinalAnswer)
     expected = ANSWER if parsed else ""
     assert _run(JsonFinalAnswerStreamFilter(), [reply]) == expected

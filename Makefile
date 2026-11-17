@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # Local QA entrypoints - keep recipes identical to .github/workflows.
 # Usage: make qa-fast | make qa | make qa-security | make qa-standalone | make qa-deep
 #
@@ -13,7 +12,7 @@ UV = $(PYTHON) -m uv
 # Resolve inside recipes (not $(shell) at parse time) so
 # `make install-security-cli qa-gitleaks` works in one invocation.
 TOOLS_BIN := $(abspath .tools/bin)
-COV_FAIL_UNDER ?= 85
+COV_FAIL_UNDER ?= 93
 # Worker count of the parallel pass of make qa (pytest-xdist -n).
 PYTEST_WORKERS ?= auto
 # Whitespace/conflict check against this commit (CI: PR base). Empty = bare
@@ -37,7 +36,8 @@ qa-fast:
 	$(RUFF) check .
 	$(RUFF) format --check .
 
-# pyright (standard mode) on fairlib/ against scripts/pyright-baseline.txt.
+# pyright (standard mode) on fairlib/ and tests/ against scripts/pyright-baseline.txt;
+# the baseline holds no tests/ entry, so tests/ stays at 0.
 # Needs the [all,test] install: missing optional packages change inferred types.
 qa-types:
 	$(PYTHON) scripts/pyright_baseline.py
@@ -138,7 +138,9 @@ qa-integrity:
 # pyright --verifytypes exits 1 below 100% completeness with or without the
 # marker, so its exit is ignored and its JSON report is checked instead.
 # The isolation escape suite then runs against the installed wheel, from a
-# directory outside the repository, with its fixtures as a flat conftest.
+# directory outside the repository holding the suite and the test modules it
+# imports at their own relative paths, so no import is rewritten;
+# tests/test_ci_policy.py holds the list to what the suite imports.
 package-smoke:
 	@set -e; \
 	py=$$($(PYTHON) -c 'import sys; print(sys.executable)'); \
@@ -176,13 +178,15 @@ package-smoke:
 	"$$tmpdir/venv/bin/pip" install -q \
 		"pytest==$$("$$py" -c 'import pytest; print(pytest.__version__)')"; \
 	escape="$$tmpdir/escape"; \
-	mkdir "$$escape"; \
-	cp "$$root/tests/modules/conftest.py" "$$escape/conftest.py"; \
-	sed 's/^from tests\.modules\.conftest import (/from conftest import (/' \
-		"$$root/tests/modules/security/test_isolation_escape.py" \
-		> "$$escape/test_isolation_escape.py"; \
+	for copied in tests/__init__.py tests/dispatching.py tests/tool_context.py \
+		tests/modules/__init__.py tests/modules/conftest.py \
+		tests/modules/security/test_isolation_escape.py; do \
+		mkdir -p "$$escape/$$(dirname "$$copied")"; \
+		cp "$$root/$$copied" "$$escape/$$copied"; \
+	done; \
 	( cd "$$escape" && "$$tmpdir/venv/bin/python" -c "import sys, fairlib; from pathlib import Path; where = Path(fairlib.__file__).resolve(); sys.exit(0 if where.is_relative_to(Path(sys.prefix).resolve()) else f'fairlib imported from {where}, not from the wheel in {sys.prefix}')" ); \
-	( cd "$$escape" && "$$tmpdir/venv/bin/python" -m pytest "$$escape" \
+	( cd "$$escape" && "$$tmpdir/venv/bin/python" -m pytest \
+		"$$escape/tests/modules/security/test_isolation_escape.py" \
 		--rootdir "$$escape" -p no:cacheprovider -q -rs )
 
 # The security tests under a uv-managed CPython (python-build-standalone, never
@@ -212,7 +216,9 @@ qa-standalone:
 	$(UV) pip install -q --python "$$tmpdir/venv/bin/python" \
 		-c "$$tmpdir/constraints.txt" "$$tmpdir/src[openai,test]"; \
 	cd "$$tmpdir/src"; \
-	"$$tmpdir/venv/bin/python" -m pytest tests/modules/security -q -p no:cacheprovider
+	"$$tmpdir/venv/bin/python" -m pytest tests/modules/security \
+		tests/core/test_sandbox_worker.py tests/core/test_sandbox_protocol.py \
+		-q -p no:cacheprovider
 
 qa-deep: qa qa-security qa-semgrep qa-integrity package-smoke qa-standalone
 

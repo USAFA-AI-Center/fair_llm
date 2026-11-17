@@ -1,17 +1,17 @@
-# <REVIEWED_APPROVED>
+# demos/getting_started/demo_advanced_calculator_calculus.py
 """
 An agent does arithmetic and calculus with two tools.
 
 Overview:
     A SimpleAgent answers the math questions you type, choosing
-    SafeCalculatorTool for arithmetic and AdvancedCalculusTool for
+    SimpleCalculatorTool for arithmetic and AdvancedCalculusTool for
     derivatives and integrals. Symbolic input (d/dx, the integral sign)
     reaches the agent as typed, and the model fills the calculus tool's
     fields from it: the operation, the expression, the variable and, for a
     definite integral, the bounds. Every question starts from a clean history.
 
 Teaches:
-    - SafeCalculatorTool and AdvancedCalculusTool: arithmetic and symbolic
+    - SimpleCalculatorTool and AdvancedCalculusTool: arithmetic and symbolic
         calculus tools
     - ToolRegistry: one agent with several tools; the model picks one per
         question
@@ -27,28 +27,32 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local,math]"
     - Hardware: a GPU with about 30 GB
-    - Model: qwen25-14b
+    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/getting_started/demo_advanced_calculator_calculus.py
 """
 
 import asyncio
+import os
 import sys
 
 from fairlib import (
     AdvancedCalculusTool,
     CalculusResult,
+    ChatModel,
+    FairlibError,
     HuggingFaceAdapter,
     ReActPlanner,
     RoleDefinition,
-    SafeCalculatorTool,
     SimpleAgent,
+    SimpleCalculatorTool,
     ToolCallPostEvent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
+
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
 
 
 def on_tool_call(event: ToolCallPostEvent) -> None:
@@ -76,16 +80,12 @@ async def main():
     print("Initializing the Advanced Calculator + Calculus Agent...")
 
     # === (a) Brain: Language Model ===
-    # qwen25-14b (Qwen2.5-14B-Instruct). The 7B model misplaces the closing parenthesis of a
-    # nested calculus command inside its JSON tool_input (it writes 1")} for
-    # 1)"}), so the calculus tool never sees a valid command; the 14B model
-    # writes the command correctly.
-    llm = HuggingFaceAdapter("qwen25-14b")
+    llm = ChatModel(HuggingFaceAdapter(MODEL_NAME, do_sample=False))
 
     # === (b) Toolbelt: Register both calculator and calculus tools ===
     tool_registry = ToolRegistry()
 
-    calculator_tool = SafeCalculatorTool()
+    calculator_tool = SimpleCalculatorTool()
     calculus_tool = AdvancedCalculusTool()
 
     # Register tools with the registry
@@ -100,7 +100,8 @@ async def main():
     executor = ToolExecutor(tool_registry)
 
     # === (d) Memory: Conversation Context ===
-    memory = WorkingMemory()
+    # The agent keeps the conversation in a session log of its own, so there
+    # is nothing to build here; a compactor= would bound what the model reads.
 
     # === (e) Mind: Reasoning Engine ===
     # The ReActPlanner turns the request and the conversation so far into the
@@ -108,14 +109,11 @@ async def main():
     # action per turn.
     planner = ReActPlanner(llm, tool_registry)
 
-    # modify the default role a bit:
+    # Set the agent's role:
     planner.prompt_builder.role_definition = RoleDefinition(
-        "You are an advanced expert mathematical calculator whose job it is to perform calculations.\n"
-        "You must reason step-by-step to determine the best course of action. If a user's request requires "
-        "multiple steps or tools, you must break it down and execute them sequentially.\n"
-        "Always compute with a tool rather than from memory. Answer only the user's latest "
-        "request, and write the final answer on a single line of plain text: no LaTeX, no "
-        "backslashes, no markup; write pi as pi and powers as x**2."
+        "Always compute with a tool rather than from memory, and write the final answer on a "
+        "single line of plain text: no LaTeX, no backslashes, no markup; write pi as pi and "
+        "powers as x**2."
     )
 
     # === (f) Assemble the Agent ===
@@ -123,12 +121,7 @@ async def main():
         llm=llm,
         planner=planner,
         tool_executor=executor,
-        memory=memory,
         max_steps=10,  # Limit reasoning loops to prevent runaway execution
-        # Each question is a separate calculation, so every run starts from a
-        # clean history; carried-over results otherwise leak into the next
-        # answer ("15.0, pi/4" for a question about the integral alone).
-        stateless=True,
     )
 
     # Observability: the agent publishes a typed event after every tool call.
@@ -156,6 +149,12 @@ async def main():
                 print("Agent: Goodbye!")
                 break
 
+            # Each question is a separate calculation, so a reset starts every
+            # run from an empty session log; carried-over results otherwise
+            # leak into the next answer ("15, pi/4" for a question about the
+            # integral alone).
+            await agent.session_log.reset()
+
             # Run the agent's full Reason+Act cycle
             agent_response = await agent.arun(user_input)
             print(f"Agent: {agent_response}")
@@ -164,7 +163,7 @@ async def main():
             # End of piped input or Ctrl-C: the session is over.
             print("\nAgent: Session ended.")
             break
-        except Exception as e:
+        except FairlibError as e:
             print(f"Agent error: {e}")
 
 

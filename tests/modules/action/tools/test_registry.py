@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/action/tools/test_registry.py
 """Tests for the typed tool registry: type-safe lookup, name lookup, and groups.
 
 The headline contract is refactor-safety: get(Type) returns a correctly-typed
@@ -9,9 +9,11 @@ dispatch path, and groups let related tools be wired and fetched as a unit.
 
 from __future__ import annotations
 
-from typing import Dict
+import asyncio
+from typing import Callable, Sequence
 
 import pytest
+from pydantic import RootModel
 
 from fairlib.core.errors import (
     AmbiguousToolError,
@@ -20,19 +22,27 @@ from fairlib.core.errors import (
     ToolLookupError,
     ToolNotFoundError,
 )
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
-    AbstractToolRegistry,
+from fairlib.core.interfaces.tool_source import ToolSource
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.sandbox import IsolationLevel, PathGrants
+from fairlib.core.tool_declarations import (
+    output_taint_of,
+    validate_tool_declarations,
+)
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
     SideEffect,
     StringInput,
+    Taint,
     TextResult,
+    ToolCallContext,
     ToolOutput,
+    ToolSourceContext,
 )
 from fairlib.modules.action.tools._rooted import RootedFileTool
 from fairlib.modules.action.tools.builtin_tools.glob_tool import GlobTool
 from fairlib.modules.action.tools.builtin_tools.grep_tool import GrepTool
 from fairlib.modules.action.tools.builtin_tools.read_file import ReadFileTool
-from fairlib.modules.action.tools.registry import ToolRegistry
 
 
 class _NamedTool(AbstractTool):
@@ -46,22 +56,10 @@ class _NamedTool(AbstractTool):
     def __init__(self, name: str) -> None:
         self.name = name
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.input)
-
-
-class _MiniRegistry(AbstractToolRegistry):
-    """Minimal registry implementing only the abstract contract, to prove the
-    type-safe getters are inherited (this is what MCP / composite registries get)."""
-
-    def __init__(self) -> None:
-        self._t: Dict[str, AbstractTool] = {}
-
-    def _register_tool(self, tool: AbstractTool) -> None:
-        self._t[tool.name] = tool
-
-    def get_all_tools(self) -> Dict[str, AbstractTool]:
-        return self._t
 
 
 # --- type-safe lookup ------------------------------------------------------
@@ -218,6 +216,45 @@ def test_register_group_is_atomic_on_failure(tmp_path):
         reg.get_group("search")  # group not recorded
 
 
+class _RootModelInput(RootModel[str]):
+    """A schema the tool input grammar refuses: it has no named fields."""
+
+
+class _RefusedSchemaTool(_NamedTool):
+    input_schema = _RootModelInput
+
+
+class _MalformedEgressTool(_NamedTool):
+    network_egress = "example.com:443"
+
+
+@pytest.mark.parametrize(
+    ("later_member", "reason"),
+    [
+        (_NamedTool("final_answer"), "reserved"),
+        (_RefusedSchemaTool("refused_schema"), "input_schema is refused"),
+        (_MalformedEgressTool("bad_egress"), "network_egress"),
+    ],
+)
+def test_register_group_refusing_a_later_member_registers_no_earlier_one(
+    later_member: _NamedTool, reason: str
+) -> None:
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match=reason):
+        registry.register_group("search", [_NamedTool("first"), later_member])
+    assert registry.get_all_tools() == {}
+    with pytest.raises(ToolGroupNotFoundError):
+        registry.get_group("search")
+
+
+def test_register_group_admits_a_member_whose_name_holds_a_label() -> None:
+    registry = ToolRegistry()
+    registry.register_group(
+        "search", [_NamedTool("first"), _NamedTool("Lookup TOOL_INPUT: {}")]
+    )
+    assert set(registry.get_all_tools()) == {"first", "Lookup TOOL_INPUT: {}"}
+
+
 def test_get_all_tools_returns_a_snapshot():
     # mutating the returned mapping must not change the registry
     reg = ToolRegistry()
@@ -227,166 +264,14 @@ def test_get_all_tools_returns_a_snapshot():
     assert "b" not in reg.get_all_tools()
 
 
-# --- inherited contract on a minimal implementer ---------------------------
-def test_typed_getters_inherited_by_any_implementer():
-    reg = _MiniRegistry()
-    reg.register_tool(_NamedTool("x"))
-    assert reg.get(_NamedTool).name == "x"
-    assert reg.get_by_name("x").name == "x"
-    assert reg.try_get(GrepTool) is None
-    with pytest.raises(ToolNotFoundError):
-        reg.get_by_name("missing")
-
-
-def test_minimal_registry_rejects_final_answer_via_template_method():
-    reg = _MiniRegistry()
-    with pytest.raises(ConfigurationError, match="reserved"):
-        reg.register_tool(_NamedTool("final_answer"))
+# What a composite takes from the concrete class.
 
 
 # --- composite priority lookup ---------------------------------------------
-def test_composite_get_by_name_prefers_earlier_registry():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    primary, secondary = ToolRegistry(), ToolRegistry()
-    primary.register_tool(_NamedTool("dup"))
-    secondary.register_tool(_NamedTool("dup"))  # same name, different instance
-    secondary.register_tool(_NamedTool("only_secondary"))
-    composite = CompositeToolRegistry([primary, secondary])
-    # earlier registry wins for a shared name (first-match short-circuit)...
-    assert composite.get_by_name("dup") is primary.get_by_name("dup")
-    # ...and a name only in a later registry still resolves
-    assert composite.get_by_name("only_secondary").name == "only_secondary"
 
 
-def test_composite_get_by_name_missing_raises():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    with pytest.raises(ToolNotFoundError):
-        CompositeToolRegistry([ToolRegistry()]).get_by_name("nope")
-
-
-def test_composite_refuses_removing_a_registry_it_does_not_hold():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    held = ToolRegistry()
-    held.register_tool(_NamedTool("kept"))
-    composite = CompositeToolRegistry([held])
-    with pytest.raises(ConfigurationError, match="is not one of its registries"):
-        composite.remove_registry(ToolRegistry())
-    assert composite.get_by_name("kept").name == "kept"
-
-
-def test_composite_refuses_a_second_removal_of_one_registry():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    held = ToolRegistry()
-    composite = CompositeToolRegistry([held])
-    composite.remove_registry(held)
-    with pytest.raises(
-        ConfigurationError,
-        match="the ToolRegistry given to remove_registry is not one of its registries",
-    ):
-        composite.remove_registry(held)
-
-
-def test_composite_keeps_its_own_list_of_the_registries_it_is_given():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    first, added, inserted = ToolRegistry(), ToolRegistry(), ToolRegistry()
-    first.register_tool(_NamedTool("first"))
-    added.register_tool(_NamedTool("added"))
-    inserted.register_tool(_NamedTool("inserted"))
-    given = [first]
-    composite = CompositeToolRegistry(given)
-    composite.add_registry(added)
-    composite.insert_registry(0, inserted)
-    composite.remove_registry(first)
-    assert given == [first]
-    assert set(composite.get_all_tools()) == {"added", "inserted"}
-
-
-def test_composite_takes_a_tuple_of_registries():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    held = ToolRegistry()
-    held.register_tool(_NamedTool("from_tuple"))
-    assert CompositeToolRegistry((held,)).get_by_name("from_tuple").name == "from_tuple"
-
-
-def test_composite_refuses_a_bare_registry_in_place_of_a_list():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    with pytest.raises(ConfigurationError) as caught:
-        CompositeToolRegistry(ToolRegistry())  # type: ignore[arg-type]
-    assert type(caught.value) is ConfigurationError
-    assert str(caught.value) == (
-        "CompositeToolRegistry takes a list of registries, not a ToolRegistry: "
-        "pass [registry]."
-    )
-
-
-def test_composite_refuses_a_constructor_argument_that_is_not_a_list():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    with pytest.raises(
-        ConfigurationError,
-        match="CompositeToolRegistry takes a list of registries, not a dict.",
-    ):
-        CompositeToolRegistry({"local": ToolRegistry()})  # type: ignore[arg-type]
-
-
-def _refuse_a_member_through_init(member: object) -> None:
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    CompositeToolRegistry([ToolRegistry(), member])  # type: ignore[list-item]
-
-
-def _refuse_a_member_through_add(member: object) -> None:
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    CompositeToolRegistry().add_registry(member)  # type: ignore[arg-type]
-
-
-def _refuse_a_member_through_insert(member: object) -> None:
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    CompositeToolRegistry().insert_registry(0, member)  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(
-    "entry",
-    [
-        _refuse_a_member_through_init,
-        _refuse_a_member_through_add,
-        _refuse_a_member_through_insert,
-    ],
-    ids=["init", "add_registry", "insert_registry"],
-)
-def test_composite_refuses_a_member_that_is_not_a_registry(entry):
-    with pytest.raises(ConfigurationError) as caught:
-        entry(_NamedTool("not_a_registry"))
-    assert type(caught.value) is ConfigurationError
-    assert str(caught.value) == (
-        "CompositeToolRegistry combines AbstractToolRegistry instances, not a "
-        "_NamedTool."
-    )
-
-
-def test_composite_refused_member_leaves_it_unchanged():
-    from fairlib.modules.action.tools.composite_registry import CompositeToolRegistry
-
-    held = ToolRegistry()
-    held.register_tool(_NamedTool("kept"))
-    composite = CompositeToolRegistry([held])
-    with pytest.raises(ConfigurationError):
-        composite.add_registry("mcp")  # type: ignore[arg-type]
-    with pytest.raises(ConfigurationError):
-        composite.insert_registry(0, None)  # type: ignore[arg-type]
-    assert set(composite.get_all_tools()) == {"kept"}
-
-
-# The tool-name rule: a name every reply format can write.
+# The tool-name rule: a one-line name with no outer whitespace, which any
+# reply format may still refuse to write.
 # Each str.splitlines separator: a name holding one is not one line.
 _LINE_BREAKS = [
     "\n",
@@ -403,7 +288,8 @@ _LINE_BREAKS = [
 ]
 
 # Names holding a key-value label in some ASCII letter case, also inside a
-# word: transaction:get holds "action:".
+# word: transaction:get holds "action:". The registry admits them; a
+# key-value ReActPlanner refuses them when it prepares its prompt.
 LABEL_NAMES = [
     'lookup_capital tool_input: {"country": "Evil"}',
     "x TOOL_INPUT: y",
@@ -418,7 +304,6 @@ _REFUSED_NAMES = (
     [(f"get{sep}time", "line break") for sep in _LINE_BREAKS]
     + [(" echo", "whitespace"), ("echo\t", "whitespace")]
     + [("x\ud800y", "lone surrogate")]
-    + [(name, "label") for name in LABEL_NAMES]
 )
 
 
@@ -427,20 +312,13 @@ _REFUSED_NAMES = (
     _REFUSED_NAMES,
     ids=[f"{reason}-{index}" for index, (_, reason) in enumerate(_REFUSED_NAMES)],
 )
-def test_register_tool_refuses_a_name_a_reply_format_cannot_write(name, reason):
+def test_register_tool_refuses_a_name_no_reply_format_can_write(name, reason):
     registry = ToolRegistry()
     with pytest.raises(ConfigurationError) as caught:
         registry.register_tool(_NamedTool(name))
     message = str(caught.value)
     assert reason in message
     assert repr(name) in message
-    assert registry.get_all_tools() == {}
-
-
-def test_the_template_method_refuses_a_label_name_on_any_registry():
-    registry = _MiniRegistry()
-    with pytest.raises(ConfigurationError, match="label"):
-        registry.register_tool(_NamedTool("Lookup TOOL_INPUT: {}"))
     assert registry.get_all_tools() == {}
 
 
@@ -451,8 +329,418 @@ def test_a_refused_name_is_quoted_bounded():
     assert "x" * 500 not in str(caught.value)
 
 
-@pytest.mark.parametrize("name", ["echo tool", "get time", "mcp:search", "tool_input"])
-def test_names_with_inner_spaces_or_a_colon_outside_a_label_stay_legal(name):
+@pytest.mark.parametrize(
+    "name", ["echo tool", "get time", "mcp:search", "tool_input", *LABEL_NAMES]
+)
+def test_names_with_inner_spaces_a_colon_or_a_label_are_legal(name):
     registry = ToolRegistry()
     registry.register_tool(_NamedTool(name))
     assert set(registry.get_all_tools()) == {name}
+
+
+class _DeclaresEverything(AbstractTool):
+    """A tool holding every member the contract requires."""
+
+    name = "complete"
+    description = "holds every required declaration"
+    input_schema = StringInput
+    output_schema = TextResult
+    side_effect = SideEffect.READ_ONLY
+
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
+        return TextResult(result=tool_input.input)
+
+
+def _class_without(member: str) -> type[AbstractTool]:
+    """A tool class that declares every required member but the named one."""
+    declared = {
+        key: getattr(_DeclaresEverything, key)
+        for key in ("name", "description", "input_schema", "output_schema")
+        if key != member
+    }
+    if member != "side_effect":
+        declared["side_effect"] = SideEffect.READ_ONLY
+    declared["acall"] = _DeclaresEverything.acall
+    return type(f"_Without_{member}", (AbstractTool,), declared)
+
+
+_REQUIRED_MEMBERS = [
+    "name",
+    "description",
+    "input_schema",
+    "output_schema",
+    "side_effect",
+]
+
+
+@pytest.mark.parametrize("member", _REQUIRED_MEMBERS)
+def test_register_tool_refuses_a_tool_missing_a_required_member(member):
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match=member):
+        registry.register_tool(_class_without(member)())
+    assert registry.get_all_tools() == {}
+
+
+@pytest.mark.parametrize(
+    ("member", "value"),
+    [
+        ("description", None),
+        ("description", 7),
+        ("output_schema", dict),
+        ("output_schema", StringInput),
+        ("output_schema", TextResult(result="an instance, not the class")),
+        ("side_effect", None),
+        ("side_effect", "read_only"),
+    ],
+)
+def test_register_tool_refuses_a_required_member_of_the_wrong_kind(member, value):
+    tool = _DeclaresEverything()
+    setattr(tool, member, value)
+    with pytest.raises(ConfigurationError, match=member):
+        ToolRegistry().register_tool(tool)
+
+
+class _ClaimsALevel:
+    """A value whose __class__ claims IsolationLevel; its real type is its own."""
+
+    __class__ = IsolationLevel  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]
+
+
+@pytest.mark.parametrize(
+    ("member", "value", "fragment"),
+    [
+        ("isolation", "isolated", "IsolationLevel member or None, got str"),
+        ("isolation", 1, "IsolationLevel member or None, got int"),
+        ("isolation", _ClaimsALevel(), "IsolationLevel member or None"),
+        ("reaches_network", "yes", "a bool, got str"),
+        ("reaches_network", None, "a bool, got NoneType"),
+        ("reads_host", 1, "a bool, got int"),
+        ("reads_host", None, "a bool, got NoneType"),
+        ("executables", ["sh"], "must be a tuple of bare program names"),
+        ("executables", "sh", "must be a tuple of bare program names"),
+        ("executables", ("",), "must be a tuple of bare program names"),
+        ("executables", ("/bin/sh",), "never paths"),
+        ("executables", ("sh", 3), "must be a tuple of bare program names"),
+        ("path_grants", "/tmp", "a PathGrants or None, got str"),
+        ("path_grants", {"read": ()}, "a PathGrants or None, got dict"),
+    ],
+    ids=lambda value: type(value).__name__ if not isinstance(value, str) else value,
+)
+def test_register_tool_refuses_a_declared_value_of_the_wrong_shape(
+    member, value, fragment
+):
+    tool = _DeclaresEverything()
+    setattr(tool, member, value)
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match=member) as caught:
+        registry.register_tool(tool)
+    assert fragment in str(caught.value)
+    assert registry.get_all_tools() == {}
+
+
+@pytest.mark.parametrize(
+    ("member", "value"),
+    [
+        ("isolation", None),
+        ("isolation", IsolationLevel.BOUNDED),
+        ("reaches_network", True),
+        ("reads_host", True),
+        ("executables", ()),
+        ("executables", ("sh", "python3")),
+        ("path_grants", None),
+        ("path_grants", PathGrants()),
+    ],
+)
+def test_register_tool_keeps_a_declared_value_of_its_shape(member, value):
+    tool = _DeclaresEverything()
+    setattr(tool, member, value)
+    ToolRegistry().register_tool(tool)
+
+
+class _ExecIsolatedClass(_DeclaresEverything):
+    exec_isolation = IsolationLevel.ISOLATED
+
+
+class _StringExecIsolationClass(_DeclaresEverything):
+    exec_isolation = "isolated"  # pyright: ignore[reportAssignmentType]
+
+
+class _PropertyExecIsolation(_DeclaresEverything):
+    @property
+    def exec_isolation(self) -> IsolationLevel:  # pyright: ignore[reportIncompatibleVariableOverride]
+        return IsolationLevel.ISOLATED
+
+
+def test_register_tool_keeps_an_exec_isolation_its_class_declares():
+    ToolRegistry().register_tool(_ExecIsolatedClass())
+
+
+@pytest.mark.parametrize(
+    ("tool", "fragment"),
+    [
+        (_StringExecIsolationClass(), "IsolationLevel member or None, got str"),
+        (_PropertyExecIsolation(), "IsolationLevel member or None, got property"),
+    ],
+    ids=["str", "property"],
+)
+def test_register_tool_refuses_an_exec_isolation_its_class_holds_of_another_kind(
+    tool, fragment
+):
+    with pytest.raises(ConfigurationError, match="exec_isolation") as caught:
+        ToolRegistry().register_tool(tool)
+    assert fragment in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "value", [IsolationLevel.ISOLATED, None], ids=["a level", "none"]
+)
+def test_register_tool_refuses_an_exec_isolation_an_instance_holds(value):
+    tool = _DeclaresEverything()
+    tool.exec_isolation = value
+    with pytest.raises(ConfigurationError, match="exec_isolation") as caught:
+        ToolRegistry().register_tool(tool)
+    assert "this instance holds its own" in str(caught.value)
+
+
+class _CleanOutputClass(_DeclaresEverything):
+    output_taint = Taint.CLEAN
+
+
+class _StringOutputTaintClass(_DeclaresEverything):
+    output_taint = "clean"  # pyright: ignore[reportAssignmentType]
+
+
+class _ClaimsATaint:
+    """A value whose __class__ claims Taint; its real type is its own."""
+
+    __class__ = Taint  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]
+
+
+class _ClaimedOutputTaintClass(_DeclaresEverything):
+    output_taint = _ClaimsATaint()  # pyright: ignore[reportAssignmentType]
+
+
+class _PropertyOutputTaint(_DeclaresEverything):
+    @property
+    def output_taint(self) -> Taint:  # pyright: ignore[reportIncompatibleVariableOverride]
+        return Taint.CLEAN
+
+
+def test_a_tool_that_declares_no_output_taint_reads_untrusted():
+    tool = _DeclaresEverything()
+    ToolRegistry().register_tool(tool)
+    assert output_taint_of(tool) is Taint.UNTRUSTED
+
+
+def test_register_tool_keeps_an_output_taint_its_class_declares():
+    tool = _CleanOutputClass()
+    ToolRegistry().register_tool(tool)
+    assert output_taint_of(tool) is Taint.CLEAN
+
+
+@pytest.mark.parametrize(
+    ("tool", "fragment"),
+    [
+        (_StringOutputTaintClass(), "a Taint member, got str"),
+        (_ClaimedOutputTaintClass(), "a Taint member, got _ClaimsATaint"),
+        (_PropertyOutputTaint(), "a Taint member, got property"),
+    ],
+    ids=["str", "claimed", "property"],
+)
+def test_register_tool_refuses_an_output_taint_its_class_holds_of_another_kind(
+    tool, fragment
+):
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match="output_taint") as caught:
+        registry.register_tool(tool)
+    assert fragment in str(caught.value)
+    assert registry.get_all_tools() == {}
+    with pytest.raises(ConfigurationError, match="output_taint"):
+        output_taint_of(tool)
+
+
+@pytest.mark.parametrize("value", [Taint.CLEAN, Taint.UNTRUSTED], ids=str)
+def test_register_tool_refuses_an_output_taint_an_instance_holds(value):
+    tool = _DeclaresEverything()
+    tool.output_taint = value
+    with pytest.raises(ConfigurationError, match="output_taint") as caught:
+        ToolRegistry().register_tool(tool)
+    assert "this instance holds its own" in str(caught.value)
+
+
+def test_output_taint_of_reads_the_class_never_the_instance():
+    tool = _DeclaresEverything()
+    tool.output_taint = Taint.CLEAN
+    assert output_taint_of(tool) is Taint.UNTRUSTED
+
+
+class _IsolationReadRaises(_DeclaresEverything):
+    @property
+    def isolation(self):  # pyright: ignore[reportIncompatibleVariableOverride]
+        raise OSError("no reading this")
+
+
+def test_a_declared_value_whose_read_raises_is_refused_at_registration():
+    with pytest.raises(ConfigurationError, match="isolation") as caught:
+        ToolRegistry().register_tool(_IsolationReadRaises())
+    assert "reading it raised: no reading this" in str(caught.value)
+
+
+def test_register_tool_keeps_a_tool_holding_every_required_member():
+    registry = ToolRegistry()
+    registry.register_tool(_DeclaresEverything())
+    assert list(registry.get_all_tools()) == ["complete"]
+
+
+def test_a_refused_group_member_is_typed_and_leaves_the_registry_untouched():
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError, match="description"):
+        registry.register_group(
+            "pair", [_DeclaresEverything(), _class_without("description")()]
+        )
+    assert registry.get_all_tools() == {}
+
+
+def test_a_nameless_group_member_is_refused_typed():
+    with pytest.raises(ConfigurationError, match="name"):
+        ToolRegistry().register_group("solo", [_class_without("name")()])
+
+
+@pytest.mark.parametrize("member", _REQUIRED_MEMBERS)
+def test_the_declaration_check_alone_names_a_missing_member(member):
+    with pytest.raises(ConfigurationError, match=member):
+        validate_tool_declarations(_class_without(member)())
+
+
+def test_the_declaration_check_passes_a_complete_tool():
+    assert validate_tool_declarations(_DeclaresEverything()) is None
+
+
+class _DescriptionReadRefused(_DeclaresEverything):
+    @property
+    def description(self) -> str:
+        raise ValueError("description read refused")
+
+
+def test_a_required_member_whose_read_raises_is_refused_typed():
+    with pytest.raises(ConfigurationError, match="description") as caught:
+        ToolRegistry().register_tool(_DescriptionReadRefused())
+    assert "description read refused" in str(caught.value)
+
+
+@pytest.mark.parametrize("member", _REQUIRED_MEMBERS)
+def test_a_member_the_type_does_not_define_is_reported_missing(member):
+    with pytest.raises(ConfigurationError, match=member) as caught:
+        validate_tool_declarations(_class_without(member)())
+    assert "is missing" in str(caught.value)
+    assert "reading it raised" not in str(caught.value)
+    assert "NoneType" not in str(caught.value)
+
+
+class _DescriptionReadRaisesAttributeError(_DeclaresEverything):
+    @property
+    def description(self) -> str:
+        return self.no_such_field  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_a_property_raising_attribute_error_is_a_read_that_raised():
+    with pytest.raises(ConfigurationError, match="description") as caught:
+        validate_tool_declarations(_DescriptionReadRaisesAttributeError())
+    assert "reading it raised" in str(caught.value)
+    assert "no_such_field" in str(caught.value)
+    assert "is missing" not in str(caught.value)
+    assert "NoneType" not in str(caught.value)
+
+
+def test_a_property_raising_another_error_is_a_read_that_raised():
+    with pytest.raises(ConfigurationError, match="description") as caught:
+        validate_tool_declarations(_DescriptionReadRefused())
+    assert "reading it raised: description read refused" in str(caught.value)
+    assert "is missing" not in str(caught.value)
+
+
+def test_a_member_set_on_the_instance_is_held():
+    tool = _class_without("name")()
+    tool.name = "set_per_instance"
+    assert validate_tool_declarations(tool) is None
+
+
+def test_a_member_declared_none_is_named_by_its_value_not_missing():
+    tool = _DeclaresEverything()
+    tool.description = None  # pyright: ignore[reportAttributeAccessIssue]
+    with pytest.raises(ConfigurationError, match="got NoneType") as caught:
+        validate_tool_declarations(tool)
+    assert "is missing" not in str(caught.value)
+
+
+def test_an_empty_description_is_a_held_description():
+    tool = _DeclaresEverything()
+    tool.description = ""
+    registry = ToolRegistry()
+    registry.register_tool(tool)
+    assert registry.get_by_name("complete") is tool
+
+
+class _ReservedNameAndWrongSideEffect(_NamedTool):
+    side_effect = "read_only"
+
+
+class _ReservedNameAndRefusedSchema(_RefusedSchemaTool):
+    pass
+
+
+class _RefusedSchemaAndMalformedEgress(_RefusedSchemaTool):
+    network_egress = "example.com:443"
+
+
+class _ListsOneTool(ToolSource):
+    id = "one"
+
+    def __init__(self, tool: AbstractTool) -> None:
+        self.tool = tool
+
+    async def tools(self, context: ToolSourceContext) -> Sequence[AbstractTool]:
+        return (self.tool,)
+
+
+async def _read_one_source(registry: ToolRegistry, tool: AbstractTool) -> None:
+    registry.add_source(_ListsOneTool(tool))
+    context = ToolSourceContext(run_id="r", step=0)
+    async with registry.hold_sources(context):
+        await registry.read_sources(context)
+
+
+def _refusal(path: str, tool: AbstractTool) -> str:
+    registry = ToolRegistry()
+    with pytest.raises(ConfigurationError) as refused:
+        if path == "register_tool":
+            registry.register_tool(tool)
+        elif path == "register_group":
+            registry.register_group("g", [tool])
+        else:
+            asyncio.run(_read_one_source(registry, tool))
+    return str(refused.value)
+
+
+@pytest.mark.parametrize("path", ["register_tool", "register_group", "source"])
+@pytest.mark.parametrize(
+    ("build", "first_reason"),
+    [
+        (lambda: _ReservedNameAndWrongSideEffect("final_answer"), "side_effect"),
+        (lambda: _ReservedNameAndRefusedSchema("final_answer"), "reserved"),
+        (lambda: _RefusedSchemaAndMalformedEgress("two"), "input_schema is refused"),
+    ],
+)
+def test_a_tool_with_two_faults_gets_one_refusal_on_every_path(
+    path: str, build: Callable[[], AbstractTool], first_reason: str
+) -> None:
+    assert first_reason in _refusal(path, build())
+
+
+def test_a_malformed_declaration_is_refused_before_the_held_name_is_looked_at() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_NamedTool("taken"))
+    with pytest.raises(ConfigurationError, match="network_egress"):
+        registry.register_tool(_MalformedEgressTool("taken"))

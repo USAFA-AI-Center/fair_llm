@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# fairlib/evaluation/report.py
 """Aggregate an evaluation's evidence into the per-cell SUMMARY table and a DIFF between two runs.
 
 The report reads only the tasks.jsonl and cell.json files the runner wrote,
@@ -48,10 +48,10 @@ from typing import (
 )
 
 from fairlib.core.errors import ConfigurationError
-from fairlib.core.interfaces.evaluation import _plain_name
 from fairlib.core.limits import bounded
-from fairlib.core.persistence import _read_capped, write_text_atomic
-from fairlib.evaluation._safe_files import _open_under
+from fairlib.core.persistence import read_capped, write_text_atomic
+from fairlib.core.safe_files import open_under
+from fairlib.core.types import plain_name
 from fairlib.evaluation.runner import cell_directory
 
 __all__ = [
@@ -162,7 +162,7 @@ class CellSummary:
 def _evidence_bytes(root: Path, path: Path, *, missing_ok: bool) -> Optional[bytes]:
     """The bytes of the evidence file path under root, read without following a link.
 
-    The file is opened through _open_under and must be a regular file; it
+    The file is opened through open_under and must be a regular file; it
     is read under limits.persistence.max_document_bytes (0, the default,
     reads everything). None only when missing_ok and nothing is at path.
 
@@ -171,7 +171,7 @@ def _evidence_bytes(root: Path, path: Path, *, missing_ok: bool) -> Optional[byt
             a link, path is not a regular file or cannot be read, or the
             file is longer than the cap.
     """
-    fd = _open_under(root, path.relative_to(root).as_posix())
+    fd = open_under(root, path.relative_to(root).as_posix())
     if fd is None:
         if missing_ok and not os.path.lexists(path):
             return None
@@ -185,7 +185,7 @@ def _evidence_bytes(root: Path, path: Path, *, missing_ok: bool) -> Optional[byt
                 f"{path} is not a regular file; evidence is read only from "
                 f"regular files under {root}."
             )
-        return _read_capped(fd, str(path))
+        return read_capped(fd, str(path))
     finally:
         os.close(fd)
 
@@ -231,7 +231,7 @@ def _is_int(value: object) -> bool:
 
 def _is_plain(value: object) -> bool:
     try:
-        _plain_name(value, "A name")
+        plain_name(value, "A name")
     except ConfigurationError:
         return False
     return True
@@ -497,11 +497,20 @@ def render_summary(cells: Sequence[CellSummary]) -> str:
     lines = [
         "# Evaluation summary",
         "",
+        "condition is the name of the variant a cell ran, a dash for none. "
         "A cell run more than once is shown by its worse repetition. Gaps are "
         "tasks that ended on an operational provider failure (rate limit, "
         "timeout, connection, server error, quota, auth, open circuit); they "
         "are excluded from every "
         f"other column. A cell with more than {MAX_GAPS} gaps is incomplete. "
+        "first-attempt parse failure rate is the first-attempt parse failures "
+        "per model call; parse retries are the turns asked again after a parse "
+        "failure; truncated is the turns that failed to parse because the output "
+        "budget cut them off; refused is the tool calls whose input failed "
+        "validation, tool errors the other failed tool calls; steps are agent "
+        "steps and calls model calls; batch sizes (max) is the most tool calls "
+        "one turn scheduled; failed tasks are the ids of the tasks scored and "
+        "not successful. "
         "constrained is the calls that carried a response_schema of all calls; "
         "declined_calls are calls a declaring route could not constrain; "
         "truncated_final_answers are answers returned although the output "

@@ -1,134 +1,51 @@
-# <NOT_REVIEWED>
-"""Abstracts for single-node orchestration.
-
-Concrete implementations live under fairlib.modules.orchestration. A runner
-claims with a lease, resumes conversation state from AbstractSessionStore
-keyed by job_id, and charges spend through CostBudget. The queue stays
-behind AbstractWorkQueue so a networked store can replace the file backend.
-"""
+# fairlib/core/interfaces/orchestration.py
+"""The contract of the durable storage a work queue keeps its job records in."""
 
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass
-from enum import Enum
-from typing import Any, Mapping, Optional, Sequence
+from typing import Optional, Sequence
+
+from fairlib.core.types import JobRecord, JobStatus
 
 
-class JobStatus(Enum):
-    """Lifecycle of one queued job."""
+class AbstractJobStore(abc.ABC):
+    """Durable storage of job records, shared by every worker of one queue.
 
-    PENDING = "pending"
-    CLAIMED = "claimed"
-    SUCCEEDED = "succeeded"
-    FAILED = "failed"
-
-
-@dataclass(frozen=True)
-class JobRecord:
-    """One durable work item in the orchestration queue.
-
-    result is the answer the run returned when the job succeeded; it is None
-    while the job is pending or claimed and on every failed record, so a
-    caller reads what a finished job produced from the queue, not from the
-    agent that ran it.
-    """
-
-    job_id: str
-    payload: Mapping[str, Any]
-    status: JobStatus = JobStatus.PENDING
-    attempt: int = 0
-    worker_id: Optional[str] = None
-    last_error: Optional[str] = None
-    lineage: tuple[str, ...] = ()
-    # Monotonic claim fence: reclaim issues a new token; prior workers must
-    # stop when confirm_claim / complete rejects the stale token.
-    lease_token: Optional[str] = None
-    # Set when the job returns to pending after a crash/reclaim; consumed once.
-    restart_reason: Optional[str] = None
-    restart_backoff_seconds: Optional[float] = None
-    result: Optional[str] = None
-
-
-class AbstractWorkQueue(abc.ABC):
-    """Durable work queue with leased atomic claim across workers/processes.
-
-    max_attempts (when > 0) is enforced whenever a job returns to pending:
-    both release() and lease-expiry reclaim dead-letter with JobDeadLetterEvent
-    once the attempt ceiling is reached.
+    An implementer holds each JobRecord under its job_id exactly as given,
+    every field reading back equal, and judges nothing: it never reads a
+    record's status, attempt, lease or the time, and never changes a field.
+    WorkQueue drives a store and owns the queue's lifecycle, its attempt
+    ceiling, its backoff and its events. The one hard duty is swap: it is
+    atomic across every process that shares the store, so of any number of
+    swaps naming one job at one revision exactly one writes. A read sees the
+    last write. Every member is a coroutine; a call that blocks runs its work
+    off the loop. A refusal is a FairlibError.
     """
 
     @abc.abstractmethod
-    def enqueue(
-        self, payload: Mapping[str, Any], *, job_id: Optional[str] = None
-    ) -> JobRecord:
-        """Persist a pending job and return its record."""
-        ...
+    async def add(self, record: JobRecord) -> None:
+        """Hold record under its job_id.
 
-    @abc.abstractmethod
-    def claim(self, *, worker_id: str) -> Optional[JobRecord]:
-        """Atomically claim one pending job, or None when the queue is empty."""
-        ...
-
-    @abc.abstractmethod
-    def confirm_claim(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
-        """Raise LeaseLostError when this worker no longer holds the live claim."""
-        ...
-
-    @abc.abstractmethod
-    def renew(self, job_id: str, *, worker_id: str, lease_token: str) -> None:
-        """Refresh the claim lease so a live worker is not reclaimed mid-work."""
-        ...
-
-    @abc.abstractmethod
-    def complete(
-        self,
-        job_id: str,
-        *,
-        succeeded: bool,
-        error: Optional[str] = None,
-        worker_id: str,
-        lease_token: str,
-        result: Optional[str] = None,
-    ) -> JobRecord:
-        """Mark a claimed job finished; only the live claim generation may complete.
-
-        lease_token is required and must match the active claim fence so a
-        stale same-worker generation cannot finish a reclaimed job.
-
-        result is the answer of a succeeded run. The finished record stores
-        it durably (get and list_jobs return it) and JobCompletedEvent
-        carries it. A failed completion has no answer: passing result with
-        succeeded=False raises ConfigurationError and leaves the claim live.
-        A result is text or None: a result that is not text raises
-        ConfigurationError and leaves the claim live, never stored as its
-        repr.
+        When a record is held under that job_id already, in any status, raise
+        DuplicateJobError and write nothing.
         """
-        ...
 
     @abc.abstractmethod
-    def release(
-        self,
-        job_id: str,
-        *,
-        worker_id: str,
-        lease_token: str,
-        error: Optional[str] = None,
-    ) -> JobRecord:
-        """Return a live claim to pending, or dead-letter when max_attempts is spent.
+    async def get(self, job_id: str) -> Optional[JobRecord]:
+        """Return the record held under job_id as last written, or None when none is."""
 
-        Records restart metadata and emits JobRestartEvent when the job stays
-        pending for another attempt. A capped release emits JobReleasedEvent
-        followed by JobDeadLetterEvent.
+    @abc.abstractmethod
+    async def list_jobs(
+        self, *, status: Optional[JobStatus] = None
+    ) -> Sequence[JobRecord]:
+        """Return the held records, only those whose status is status when it is given."""
+
+    @abc.abstractmethod
+    async def swap(self, record: JobRecord, *, revision: int) -> None:
+        """Write record in place of the one held under record.job_id at revision.
+
+        When the held record's revision is not revision, or no record is held
+        under that job_id, raise JobConflict(record.job_id, revision) and
+        write nothing.
         """
-        ...
-
-    @abc.abstractmethod
-    def get(self, job_id: str) -> Optional[JobRecord]:
-        """Return a job by id, or None when unknown."""
-        ...
-
-    @abc.abstractmethod
-    def list_jobs(self, *, status: Optional[JobStatus] = None) -> Sequence[JobRecord]:
-        """Return jobs, optionally filtered by status."""
-        ...

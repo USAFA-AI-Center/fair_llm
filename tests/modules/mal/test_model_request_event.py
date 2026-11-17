@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/mal/test_model_request_event.py
 """Every shipped adapter publishes one ModelRequestEvent per call it sends.
 
 The event carries the role sequence as the provider receives it, in
@@ -12,29 +12,47 @@ breaks the role contract is refused before any request is published.
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import contextlib
-from typing import Iterator, List, Tuple
+import importlib
+import threading
+from typing import Any, Generator, List, Tuple
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from fairlib.conformance.model_adapters import ModelScenario
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.errors import DegradedResponse
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ModelInvocationEvent, ModelRequestEvent
-from fairlib.core.interfaces.llm import AbstractChatModel
 from fairlib.core.message import Message
+from fairlib.core.model_events import ModelFinished, RenderedPrompt
+from tests.fake_adapter import FakeAdapter
+from tests.modules.mal.adapter_access import (
+    breaker_registry_of,
+    use_client,
+)
+from tests.modules.mal.http_stub import running_stub
 
 CONVERSATION = [
-    Message(role="system", content="You are a test agent."),
-    Message(role="user", content="What is 2 + 3?"),
-    Message(role="assistant", content="I will use the calculator."),
-    Message(role="user", content="Observation: 5"),
+    Message.system("You are a test agent."),
+    Message.user("What is 2 + 3?"),
+    Message.assistant("I will use the calculator."),
+    Message.user("Observation: 5"),
 ]
 
 ROLES = ("system", "user", "assistant", "user")
 
+# What a captured payload holds of CONVERSATION when the server renders nothing.
+_WHAT_IS_ASKED = '"content": "What is 2 + 3?"'
 
-def _bound(adapter: AbstractChatModel) -> Tuple[List[ModelRequestEvent], list]:
+
+def _bounded(coroutine: Any) -> Any:
+    """Run coroutine to its end, or fail the test when it does not end in time."""
+    return asyncio.run(asyncio.wait_for(coroutine, 30))
+
+
+def _bound(adapter: ChatModel) -> Tuple[List[ModelRequestEvent], list]:
     bus = AgentEventBus()
     requests: List[ModelRequestEvent] = []
     invocations: list = []
@@ -57,34 +75,29 @@ def _assert_one_joined(requests, invocations, roles) -> ModelRequestEvent:
 
 def _openai():
     pytest.importorskip("openai")
-    from tests.modules.mal.conformance.test_openai_conformance import (
-        _conforming_case,
-    )
+    from tests.modules.mal.conformance.test_openai_conformance import _make
 
-    return _conforming_case().model
+    return ChatModel(_make(ModelScenario.REPLY))
 
 
 def _anthropic():
     pytest.importorskip("anthropic")
-    from tests.modules.mal.conformance.test_anthropic_conformance import (
-        _conforming_case,
-    )
+    from tests.modules.mal.conformance.test_anthropic_conformance import _make
 
-    return _conforming_case().model
+    return ChatModel(_make(ModelScenario.REPLY))
 
 
 def _gemini():
     pytest.importorskip("google.genai")
-    from tests.modules.mal.conformance.test_gemini_conformance import (
-        _conforming_case,
-    )
+    from tests.modules.mal.conformance.test_gemini_conformance import _make
 
-    return _conforming_case().model
+    return ChatModel(_make(ModelScenario.REPLY))
 
 
-def _ollama(**kwargs):
+def _ollama(capture_rendered_prompt=False, options=None, timeout=None, **kwargs):
     pytest.importorskip("httpx")
     from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
+    from tests.modules.mal.test_ollama_adapter import _PLAIN_SHOW
 
     adapter = OllamaAdapter(model_name="request-llama", **kwargs)
     reply = MagicMock()
@@ -103,7 +116,7 @@ def _ollama(**kwargs):
 
     show = MagicMock()
     show.raise_for_status = MagicMock()
-    show.json.return_value = {"capabilities": ["completion"], "template": ""}
+    show.json.return_value = _PLAIN_SHOW
 
     async def post(url, json):
         if url.endswith("/api/show"):
@@ -112,8 +125,14 @@ def _ollama(**kwargs):
 
     client = MagicMock()
     client.post = AsyncMock(side_effect=post)
-    adapter.client = client
-    return adapter, client
+    use_client(adapter, client)
+    model = ChatModel(
+        adapter,
+        options=options,
+        capture_rendered_prompt=capture_rendered_prompt,
+        timeout=timeout,
+    )
+    return model, client
 
 
 def _chat_posts(client) -> list:
@@ -126,58 +145,52 @@ def _chat_posts(client) -> list:
 
 
 @contextlib.contextmanager
-def _huggingface(**kwargs) -> Iterator[Tuple[AbstractChatModel, MagicMock]]:
+def _huggingface(
+    capture_rendered_prompt: bool = False,
+) -> Generator[Tuple[ChatModel, MagicMock], None, None]:
     pytest.importorskip("transformers")
     module = "fairlib.modules.mal.huggingface_adapter"
     with contextlib.ExitStack() as stack:
         tok_cls = stack.enter_context(patch(f"{module}.AutoTokenizer"))
         stack.enter_context(patch(f"{module}.AutoModelForCausalLM"))
-        pipeline = stack.enter_context(patch(f"{module}.pipeline"))
         torch = stack.enter_context(patch(f"{module}.torch"))
         stack.enter_context(patch(f"{module}.TORCH_INSTALLED", True))
         stack.enter_context(patch(f"{module}.TRANSFORMERS_INSTALLED", True))
         stack.enter_context(patch(f"{module}.BitsAndBytesConfig"))
-        stack.enter_context(patch(f"{module}.TRANSFORMERS_V5", False))
         torch.float16 = "float16"
         tokenizer = MagicMock()
         tokenizer.apply_chat_template.return_value = "<rendered prompt text>"
         tokenizer.encode.side_effect = lambda text, **kw: list(text.split())
+        tokenizer.decode.return_value = "5"
         tok_cls.from_pretrained.return_value = tokenizer
-        generator = MagicMock()
-        generator.return_value = [{"generated_text": "5"}]
-        pipeline.return_value = generator
 
         from fairlib.modules.mal.huggingface_adapter import HuggingFaceAdapter
 
-        yield HuggingFaceAdapter(verbose=False, **kwargs), tokenizer
+        yield (
+            ChatModel(
+                HuggingFaceAdapter(verbose=False),
+                capture_rendered_prompt=capture_rendered_prompt,
+            ),
+            tokenizer,
+        )
 
 
 def _load_balancer():
-    from tests.modules.mal.lb_transport import patched_transport
+    from tests.modules.mal.lb_transport import json_response, patched_transport
 
     stack = contextlib.ExitStack()
     transport = stack.enter_context(patched_transport())
-    listing = MagicMock()
-    listing.json.return_value = {"supported_models": ["lb-model"]}
-    transport.get.return_value = listing
-    reply = MagicMock()
-    reply.status_code = 200
-    reply.json.return_value = {
-        "choices": [{"message": {"content": "5"}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 9, "completion_tokens": 1},
-    }
-    transport.post.return_value = reply
+    transport.get.return_value = json_response({"supported_models": ["lb-model"]})
+    transport.post.return_value = json_response(
+        {
+            "choices": [{"message": {"content": "5"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 9, "completion_tokens": 1},
+        }
+    )
 
     from fairlib.modules.mal.load_balancer_adapter import LoadBalancerAdapter
 
-    adapter = LoadBalancerAdapter(
-        manager_ip="10.0.0.1",
-        model="lb-model",
-        port=8123,
-        preload_model=False,
-        verbose=False,
-    )
-    return adapter, stack
+    return ChatModel(LoadBalancerAdapter("10.0.0.1", "lb-model", port=8123)), stack
 
 
 def _call_openai():
@@ -202,13 +215,13 @@ def _call_ollama():
 
 def _call_huggingface():
     stack = contextlib.ExitStack()
-    adapter, _ = stack.enter_context(_huggingface())
-    return adapter, adapter.invoke, stack
+    model, _ = stack.enter_context(_huggingface())
+    return model, lambda messages: _bounded(model.ainvoke(messages)), stack
 
 
 def _call_load_balancer():
     adapter, stack = _load_balancer()
-    return adapter, adapter.invoke, stack
+    return adapter, lambda messages: asyncio.run(adapter.ainvoke(messages)), stack
 
 
 _ADAPTERS = {
@@ -238,7 +251,7 @@ class TestRoleSequences:
         from fairlib.core.errors import ConfigurationError
 
         adapter, call, stack = _ADAPTERS[name]()
-        late = CONVERSATION[:3] + [Message(role="system", content="Observation: 5")]
+        late = CONVERSATION[:3] + [Message.system("Observation: 5")]
         with stack or contextlib.nullcontext():
             requests, _ = _bound(adapter)
             with pytest.raises(ConfigurationError, match="refused message 3"):
@@ -252,9 +265,7 @@ class TestRoleSequences:
         from fairlib.core.errors import ConfigurationError
 
         adapter, call, stack = _ADAPTERS[name]()
-        messages = CONVERSATION[:3] + [
-            Message(role="tool", content="5", tool_call_id="call_1")
-        ]
+        messages = CONVERSATION[:3] + [Message.tool_result("call_1", "5")]
         with stack or contextlib.nullcontext():
             requests, _ = _bound(adapter)
             with pytest.raises(ConfigurationError, match="tool_results"):
@@ -264,7 +275,7 @@ class TestRoleSequences:
     def test_gemini_reports_an_empty_system_instruction_it_sends(self):
         adapter = _gemini()
         requests, _ = _bound(adapter)
-        messages = [Message(role="system", content="")] + CONVERSATION[1:]
+        messages = [Message.system("")] + CONVERSATION[1:]
         asyncio.run(adapter.ainvoke(messages))
         assert requests[0].roles == ROLES
 
@@ -276,9 +287,9 @@ class TestRoleSequences:
         assert len(_chat_posts(client)) == 1
 
     def test_huggingface_reports_the_roles_its_chat_template_receives(self):
-        with _huggingface() as (adapter, tokenizer):
-            requests, _ = _bound(adapter)
-            adapter.invoke(CONVERSATION)
+        with _huggingface() as (model, tokenizer):
+            requests, _ = _bound(model)
+            _bounded(model.ainvoke(CONVERSATION))
         templated = tokenizer.apply_chat_template.call_args.args[0]
         assert requests[0].roles == tuple(d["role"] for d in templated)
         assert requests[0].roles == ROLES
@@ -286,7 +297,7 @@ class TestRoleSequences:
     def test_an_unbound_adapter_publishes_nothing_and_still_answers(self):
         adapter, _ = _ollama()
         reply = asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert reply.content == "5"
+        assert reply.text == "5"
 
 
 class TestStreams:
@@ -304,9 +315,9 @@ class TestStreams:
 
 class TestRenderedPrompt:
     def test_huggingface_capture_publishes_the_text_it_tokenizes(self):
-        with _huggingface(capture_rendered_prompt=True) as (adapter, _):
-            requests, _ = _bound(adapter)
-            adapter.invoke(CONVERSATION)
+        with _huggingface(capture_rendered_prompt=True) as (model, _):
+            requests, _ = _bound(model)
+            _bounded(model.ainvoke(CONVERSATION))
         assert requests[0].rendered == "<rendered prompt text>"
 
     def test_huggingface_capture_is_off_by_default(self):
@@ -336,8 +347,8 @@ class TestRenderedPrompt:
         assert first.kwargs["json"]["options"] == {"seed": 7, "num_predict": 1}
         assert second.kwargs["json"]["options"] == {"seed": 7}
 
-    def test_ollama_render_request_is_under_the_call_deadline(self, caplog):
-        adapter, client = _ollama(capture_rendered_prompt=True, timeout=0.05)
+    def test_ollama_render_request_is_under_the_call_deadline(self):
+        adapter, client = _ollama(capture_rendered_prompt=True, timeout=0.5)
         requests, _ = _bound(adapter)
         answer = client.post.side_effect
 
@@ -347,10 +358,11 @@ class TestRenderedPrompt:
             return await answer(url, json)
 
         client.post.side_effect = slow_render
-        reply = asyncio.run(adapter.ainvoke(CONVERSATION))
-        assert reply.content == "5"
-        assert requests[0].rendered is None
-        assert "did not render the prompt" in caplog.text
+        with pytest.raises(DegradedResponse) as caught:
+            asyncio.run(asyncio.wait_for(adapter.ainvoke(CONVERSATION), 5))
+        assert caught.value.kind is DegradedResponse.Kind.TIMEOUT
+        assert requests[0].rendered is not None
+        assert _WHAT_IS_ASKED in requests[0].rendered
 
     def test_ollama_without_render_support_is_asked_once(self, caplog):
         adapter, client = _ollama(capture_rendered_prompt=True)
@@ -366,7 +378,9 @@ class TestRenderedPrompt:
         asyncio.run(adapter.ainvoke(CONVERSATION))
         asyncio.run(adapter.ainvoke(CONVERSATION))
         assert len(_chat_posts(client)) == 3
-        assert [event.rendered for event in requests] == [None, None]
+        for event in requests:
+            assert event.rendered is not None
+            assert _WHAT_IS_ASKED in event.rendered
         assert caplog.text.count("without the rendered prompt text") == 1
 
     def test_ollama_capture_without_a_bus_sends_no_render_request(self):
@@ -380,9 +394,9 @@ class TestRenderedPrompt:
         import fairlib.core.config as config_mod
 
         config_mod.settings.limits.mal.max_rendered_prompt_chars = 10
-        with _huggingface(capture_rendered_prompt=True) as (adapter, _):
-            requests, _ = _bound(adapter)
-            adapter.invoke(CONVERSATION)
+        with _huggingface(capture_rendered_prompt=True) as (model, _):
+            requests, _ = _bound(model)
+            _bounded(model.ainvoke(CONVERSATION))
         assert requests[0].rendered == "<render..."
 
     def test_capture_rendered_prompt_is_a_constructor_flag_and_must_be_a_bool(self):
@@ -392,25 +406,15 @@ class TestRenderedPrompt:
         from fairlib.modules.mal.local_llama_adapter import OllamaAdapter
 
         with pytest.raises(ConfigurationError, match="capture_rendered_prompt"):
-            OllamaAdapter(model_name="m", capture_rendered_prompt="yes")
+            ChatModel(
+                OllamaAdapter(model_name="m"),
+                capture_rendered_prompt="yes",  # pyright: ignore[reportArgumentType]
+            )
 
 
 class TestEmitRequestSafety:
-    def _scripted(self):
-        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
-
-        return ConformingFakeModel()
-
-    def test_a_role_outside_the_vocabulary_is_not_published(self, caplog):
-        model = self._scripted()
-        requests, _ = _bound(model)
-        with caplog.at_level("WARNING"):
-            model._emit_request(CONVERSATION, ("system", "model"))
-        assert requests == []
-        assert "Role vocabulary" in caplog.text
-
     def test_a_bus_that_raises_never_fails_the_call(self, caplog):
-        model = self._scripted()
+        model = ChatModel(FakeAdapter("ok"))
 
         class _Exploding(AgentEventBus):
             def emit(self, event):
@@ -421,7 +425,7 @@ class TestEmitRequestSafety:
         model.bind_event_bus(_Exploding())
         with caplog.at_level("WARNING"):
             reply = asyncio.run(model.ainvoke(CONVERSATION))
-        assert reply.content
+        assert reply.text
         assert "ModelRequestEvent was not delivered" in caplog.text
 
 
@@ -433,9 +437,7 @@ def _drain_async(adapter):
 
 
 _PATHS = {
-    "invoke": lambda adapter: adapter.invoke(CONVERSATION),
     "ainvoke": lambda adapter: asyncio.run(adapter.ainvoke(CONVERSATION)),
-    "stream": lambda adapter: list(adapter.stream(CONVERSATION)),
     "astream": _drain_async,
 }
 
@@ -456,7 +458,7 @@ def test_every_call_path_publishes_exactly_one_request_event(factory, roles, pat
 
 @pytest.mark.parametrize("path", sorted(_PATHS))
 def test_every_ollama_call_path_publishes_exactly_one_request_event(path):
-    adapter, _ = _ollama()
+    adapter, client = _ollama()
     requests, _ = _bound(adapter)
     stream_reply = MagicMock()
     stream_reply.raise_for_status = MagicMock()
@@ -471,59 +473,38 @@ def test_every_ollama_call_path_publishes_exactly_one_request_event(path):
     async def stream(method, url, json):
         yield stream_reply
 
-    adapter.client.stream = stream
+    client.stream = stream
     _PATHS[path](adapter)
     assert len(requests) == 1
     assert requests[0].roles == ROLES
 
 
-class TestCaptureOnTheInterface:
-    def _scripted(self):
-        from tests.conformance.test_chat_model_conformance import ConformingFakeModel
+class TestCaptureOnTheModel:
+    def test_capture_is_off_by_default(self):
+        assert ChatModel(FakeAdapter("ok")).capture_rendered_prompt is False
 
-        return ConformingFakeModel()
-
-    def test_capture_is_off_on_the_interface_by_default(self):
-        assert AbstractChatModel.capture_rendered_prompt is False
-        assert self._scripted().capture_rendered_prompt is False
-
-    def test_rendered_text_passed_without_the_flag_publishes_none(self):
-        model = self._scripted()
+    def test_a_rendered_prompt_is_published_once_the_flag_is_set(self):
+        rendered = (
+            RenderedPrompt("the prompt"),
+            ModelFinished(Message.assistant("ok")),
+        )
+        model = ChatModel(FakeAdapter(rendered), capture_rendered_prompt=True)
         requests, _ = _bound(model)
-        model._emit_request(CONVERSATION, ROLES, "tool output and user data")
+        asyncio.run(asyncio.wait_for(model.ainvoke(CONVERSATION), 5))
+        assert requests[0].rendered == "the prompt"
+
+    def test_without_the_flag_a_call_publishes_none(self):
+        model = ChatModel(FakeAdapter("ok"))
+        requests, _ = _bound(model)
+        asyncio.run(asyncio.wait_for(model.ainvoke(CONVERSATION), 5))
         assert len(requests) == 1
         assert requests[0].rendered is None
 
-    def test_rendered_text_is_published_once_the_flag_is_set(self):
-        model = self._scripted()
-        model._init_capture_rendered_prompt(True)
-        requests, _ = _bound(model)
-        model._emit_request(CONVERSATION, ROLES, "the prompt")
-        assert requests[0].rendered == "the prompt"
-
-    @pytest.mark.parametrize("value", ["yes", 1, None, 0.0])
-    def test_the_capture_helper_refuses_a_non_bool(self, value):
-        from fairlib.core.errors import ConfigurationError
-
-        model = self._scripted()
-        with pytest.raises(ConfigurationError, match="ConformingFakeModel"):
-            model._init_capture_rendered_prompt(value)
-        assert model.capture_rendered_prompt is False
-
     def test_the_describe_config_export_names_the_flag_only_when_on(self):
-        model = self._scripted()
-        assert model._capture_rendered_prompt_kwargs() == {}
-        model._init_capture_rendered_prompt(True)
-        assert model._capture_rendered_prompt_kwargs() == {
-            "capture_rendered_prompt": True
-        }
-
-    def test_huggingface_refuses_a_non_bool_flag(self):
-        from fairlib.core.errors import ConfigurationError
-
-        with pytest.raises(ConfigurationError, match="HuggingFaceAdapter"):
-            with _huggingface(capture_rendered_prompt="yes"):
-                pass
+        kwargs = ChatModel(FakeAdapter("ok")).describe_config().adapter_kwargs
+        assert "capture_rendered_prompt" not in kwargs
+        model = ChatModel(FakeAdapter("ok"), capture_rendered_prompt=True)
+        assert model.describe_config().adapter_kwargs["capture_rendered_prompt"] is True
 
     def test_both_local_adapters_export_the_flag_when_on(self):
         adapter, _ = _ollama(capture_rendered_prompt=True)
@@ -532,31 +513,8 @@ class TestCaptureOnTheInterface:
             assert hf.describe_config().adapter_kwargs["capture_rendered_prompt"]
 
 
-class TestHuggingFacePublishing:
-    def test_an_unbound_adapter_prepares_nothing_for_the_event(self):
-        with _huggingface() as (adapter, _):
-            with patch.object(adapter, "_prepare_messages") as prepare:
-                adapter._publish_request(CONVERSATION, "prompt")
-        prepare.assert_not_called()
-
-    def test_a_bound_adapter_reports_the_message_roles(self):
-        with _huggingface() as (adapter, _):
-            requests, _ = _bound(adapter)
-            adapter._publish_request(CONVERSATION, "prompt")
-        assert requests[0].roles == ROLES
-
-
 @contextlib.contextmanager
-def _huggingface_streaming(v5: bool):
-    module = "fairlib.modules.mal.huggingface_adapter"
-    thread = MagicMock()
-    thread.is_alive.return_value = False
-
-    def start(model, inputs, generation_args, streamer):
-        import threading
-
-        return thread, threading.Event(), concurrent.futures.Future()
-
+def _huggingface_streaming():
     class _AsyncStreamer:
         def __init__(self, *args, **kwargs):
             pass
@@ -568,90 +526,100 @@ def _huggingface_streaming(v5: bool):
             yield "5"
 
     with contextlib.ExitStack() as stack:
-        adapter, tokenizer = stack.enter_context(_huggingface())
-        stack.enter_context(patch(f"{module}._start_stream_worker", start))
+        model, _ = stack.enter_context(_huggingface())
         stack.enter_context(
-            patch(f"{module}.TextIteratorStreamer", lambda *a, **k: iter(["5"]))
+            patch("transformers.AsyncTextIteratorStreamer", _AsyncStreamer)
         )
-        if v5:
-            stack.enter_context(patch(f"{module}.TRANSFORMERS_V5", True))
-            stack.enter_context(
-                patch("transformers.AsyncTextIteratorStreamer", _AsyncStreamer)
-            )
-        yield adapter
+        yield model
 
 
-@pytest.mark.parametrize("v5", [False, True], ids=["v4", "v5"])
 @pytest.mark.parametrize("path", sorted(_PATHS))
-def test_every_huggingface_call_path_publishes_exactly_one_request_event(path, v5):
-    with _huggingface_streaming(v5) as adapter:
-        requests, _ = _bound(adapter)
-        _PATHS[path](adapter)
+def test_every_huggingface_call_path_publishes_exactly_one_request_event(path):
+    with _huggingface_streaming() as model:
+        requests, _ = _bound(model)
+        worker = threading.Thread(target=_PATHS[path], args=(model,), daemon=True)
+        worker.start()
+        worker.join(30)
+        assert not worker.is_alive()
     assert len(requests) == 1
     assert requests[0].roles == ROLES
 
 
-def _ollama_with_open_breaker(breaker_settings):
-    from fairlib.modules.mal.resilience import Resilience
-
-    adapter, client = _ollama(capture_rendered_prompt=True)
+def _ollama_with_open_breaker(breaker_settings, settled=True):
     breaker_settings(enabled=True, failure_threshold=1, cooldown_seconds=30.0)
-    adapter._resilience = Resilience(provider="ollama", emit=adapter._emit_event)
-    registry = adapter._resilience._breaker_registry
-    registry.get("ollama").record_failure("ollama")
-    # The /api/show read settled on an earlier tool-turn request, so the
-    # render is the only request the open breaker could have skipped.
-    adapter._tool_results = False
-    return adapter, client, registry
+    model, client = _ollama(capture_rendered_prompt=True)
+    if settled:
+        # A call has made the /api/show read, so the render is the only request the
+        # open breaker could have skipped.
+        _bounded(model.ainvoke(CONVERSATION))
+        client.post.reset_mock()
+    breaker_registry_of(model).get("ollama").record_failure("ollama")
+    return model, client
 
 
 class TestOllamaRenderUnderTheBreaker:
     def test_an_open_breaker_skips_the_render_request(self, breaker_settings):
         from fairlib.core.errors import DegradedResponse
 
-        adapter, client, _ = _ollama_with_open_breaker(breaker_settings)
-        requests, _ = _bound(adapter)
+        model, client = _ollama_with_open_breaker(breaker_settings)
+        requests, _ = _bound(model)
         with pytest.raises(DegradedResponse):
-            asyncio.run(adapter.ainvoke(CONVERSATION))
+            asyncio.run(model.ainvoke(CONVERSATION))
         assert client.post.await_count == 0
         assert len(requests) == 1
-        assert requests[0].rendered is None
+        assert requests[0].rendered is not None
+        assert _WHAT_IS_ASKED in requests[0].rendered
 
     def test_an_open_breaker_before_the_first_read_sends_nothing(
         self, breaker_settings
     ):
-        """A tool-turn request on a cold adapter needs the read, and the breaker refuses it."""
+        """A first call needs the read, and the breaker refuses it before any event."""
         from fairlib.core.errors import DegradedResponse
 
-        adapter, client, _ = _ollama_with_open_breaker(breaker_settings)
-        adapter._tool_results = None
-        requests, _ = _bound(adapter)
-        call = {
-            "id": "c1",
-            "type": "function",
-            "function": {"name": "calc", "arguments": {"expression": "2+3"}},
-        }
-        tool_turn = [
-            Message(role="system", content="S"),
-            Message(role="user", content="What is 2 + 3?"),
-            Message(role="assistant", content="", tool_calls=[call]),
-            Message(role="tool", content="5", tool_call_id="c1"),
-            Message(role="user", content="Continue."),
-        ]
+        model, client = _ollama_with_open_breaker(breaker_settings, settled=False)
+        requests, _ = _bound(model)
         with pytest.raises(DegradedResponse) as caught:
-            asyncio.run(adapter.ainvoke(tool_turn))
+            asyncio.run(model.ainvoke(CONVERSATION))
         assert caught.value.kind is DegradedResponse.Kind.CIRCUIT_OPEN
         assert client.post.await_count == 0
         assert requests == []
-        assert adapter._tool_results is None
+        assert model.get_model_capabilities().tool_results is None
 
     def test_a_closed_breaker_still_renders(self, breaker_settings):
-        from fairlib.modules.mal.resilience import Resilience
-
-        adapter, client = _ollama(capture_rendered_prompt=True)
         breaker_settings(enabled=True)
-        adapter._resilience = Resilience(provider="ollama", emit=adapter._emit_event)
-        requests, _ = _bound(adapter)
-        asyncio.run(adapter.ainvoke(CONVERSATION))
+        model, client = _ollama(capture_rendered_prompt=True)
+        requests, _ = _bound(model)
+        asyncio.run(model.ainvoke(CONVERSATION))
         assert len(_chat_posts(client)) == 2
         assert requests[0].rendered == "<|system|>S<|user|>U<|assistant|>"
+
+
+_STUB_KEY = "stub-secret-key-that-never-travels"
+
+
+@pytest.mark.parametrize(
+    ("sdk", "module", "adapter", "base_url_variable"),
+    [
+        ("openai", "openai_adapter", "OpenAIAdapter", "OPENAI_BASE_URL"),
+        ("anthropic", "anthropic_adapter", "AnthropicAdapter", "ANTHROPIC_BASE_URL"),
+        ("google.genai", "gemini_adapter", "GeminiAdapter", "GOOGLE_GEMINI_BASE_URL"),
+    ],
+    ids=["openai", "anthropic", "gemini"],
+)
+def test_capture_publishes_the_request_text_and_no_key_on_a_remote_adapter(
+    monkeypatch, sdk: str, module: str, adapter: str, base_url_variable: str
+) -> None:
+    pytest.importorskip(sdk, reason=f"{sdk} SDK not installed")
+    built = getattr(importlib.import_module(f"fairlib.modules.mal.{module}"), adapter)
+    with running_stub() as stub:
+        monkeypatch.setenv(base_url_variable, stub.url)
+        model = ChatModel(
+            built(api_key=_STUB_KEY, model_name="stub"), capture_rendered_prompt=True
+        )
+        requests, _ = _bound(model)
+        _bounded(model.ainvoke(CONVERSATION))
+    assert len(requests) == 1
+    rendered = requests[0].rendered
+    assert rendered is not None
+    assert "What is 2 + 3?" in rendered
+    assert _STUB_KEY not in rendered

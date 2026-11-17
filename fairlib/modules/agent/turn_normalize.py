@@ -1,73 +1,74 @@
-# <NOT_REVIEWED>
 # fairlib/modules/agent/turn_normalize.py
-"""Normalization of what enters the SimpleAgent loop: user input and plan steps."""
+"""Normalization of a plan step entering the SimpleAgent loop."""
 
-from typing import Optional, Tuple, Union
+import dataclasses
+import uuid
+from typing import Any, Dict, Optional, Tuple
 
-from fairlib.core.errors import InvalidAgentInputError, PlannerParseError
+from fairlib.core.errors import PlannerParseError, ToolInputValidationError
+from fairlib.core.limits import type_name
 from fairlib.core.log import get_logger
-from fairlib.core.message import (
-    FRAMEWORK_MARKER_KEYS,
-    Action,
-    Message,
-    Thought,
-    ToolCallBatch,
-)
+from fairlib.core.message import ToolCallBatch
+from fairlib.core.sandbox import is_json_value
 
 logger = get_logger(__name__)
 
-__all__ = ["normalize_step", "normalize_user_input"]
+__all__ = ["normalize_step", "step_to_store", "tool_input_refusal"]
 
 
-def normalize_user_input(user_input: Union[str, Message]) -> Tuple[Message, str]:
-    """Return (user Message, request text) for the public user_input.
+def tool_input_refusal(tool_input: Any) -> Optional[str]:
+    """Return why tool_input is not JSON data, or None when it is.
 
-    Only a role="user" Message or a non-empty string is accepted: None is the
-    planner's continuation signal, so an empty user turn would silently
-    build a prompt with neither a request nor the continuation nudge. A
-    Message whose metadata carries a framework marker key is refused, so user
-    input never claims to be an observation, a correction, a summary or a
-    re-grounded artifact.
+    JSON data is what is_json_value accepts, by exact type, so a tuple or a
+    dict subclass is refused here as the wire refuses it. The reason never
+    quotes the value.
     """
-    if isinstance(user_input, Message):
-        if user_input.role != "user":
-            raise InvalidAgentInputError(
-                f"SimpleAgent received a Message with role="
-                f"{user_input.role!r}; the user-turn entry point "
-                f"requires role='user'."
+    if is_json_value(tool_input):
+        return None
+    return "its input is not JSON data"
+
+
+def step_to_store(
+    batch: ToolCallBatch, refusals: Dict[int, ToolInputValidationError]
+) -> ToolCallBatch:
+    """Return the step the loop hands the planner to format and store.
+
+    batch is the one normalize_step returned, so each action carries the call
+    id its observation is formatted with. A refused action's input is not
+    JSON data, so a planner that stores its calls as tool-call data could not
+    format it and the run would end. In its place the stored step holds a
+    stand-in, an object naming the input's type under the key refused_input,
+    and the model reads the refusal in the call's observation.
+    """
+    stored = tuple(
+        (
+            dataclasses.replace(
+                action, tool_input={"refused_input": type_name(action.tool_input)}
             )
-        carried = [key for key in FRAMEWORK_MARKER_KEYS if key in user_input.metadata]
-        if carried:
-            raise InvalidAgentInputError(
-                "SimpleAgent received a user Message whose metadata carries the "
-                f"framework marker key {carried[0]!r}; markers are written by the "
-                "framework only."
-            )
-        content = user_input.content
-        if not isinstance(content, str) or not content.strip():
-            raise InvalidAgentInputError(
-                "SimpleAgent received a user Message with empty "
-                "content; a user turn requires non-empty text."
-            )
-        return user_input, content
-    if not isinstance(user_input, str) or not user_input.strip():
-        raise InvalidAgentInputError(
-            "SimpleAgent received empty user input; a user turn "
-            "requires non-empty text."
+            if index in refusals
+            else action
         )
-    return Message(role="user", content=user_input), user_input
+        for index, action in enumerate(batch.actions)
+    )
+    return dataclasses.replace(batch, actions=stored)
 
 
 def normalize_step(
     plan_result: object, *, max_actions_per_turn: Optional[int]
-) -> Tuple[Thought, Tuple[Action, ...]]:
-    """Return (thought, actions) for a non-final plan step.
+) -> Tuple[ToolCallBatch, Tuple[str, ...], Dict[int, ToolInputValidationError]]:
+    """Return (batch, call_ids, refusals) for a non-final plan step.
 
     The planner contract is batch-only: every tool-calling turn is a
     ToolCallBatch, and a batch over max_actions_per_turn (None bounds
     nothing) or any other shape raises the PlannerParseError the corrective
     re-prompt path routes on. The oversized-turn refusal tells the model how
     many calls a turn may hold and carries the reply text as raw_output.
+
+    batch is plan_result with a fresh uuid as each action's call_id, whatever
+    the planner set, and each provider_call_id kept; call_ids holds those
+    uuids in order. refusals maps the position of each action whose input is
+    not JSON data to the ToolInputValidationError it settles with, as a
+    failed call that never runs.
     """
     if isinstance(plan_result, ToolCallBatch):
         actions = plan_result.actions
@@ -78,7 +79,20 @@ def normalize_step(
                 f"{max_actions_per_turn} calls in one turn.",
                 raw_output=plan_result.raw_text,
             )
-        return plan_result.thought, actions
+        call_ids = tuple(uuid.uuid4().hex for _ in actions)
+        minted = tuple(
+            dataclasses.replace(action, call_id=call_id)
+            for action, call_id in zip(actions, call_ids)
+        )
+        refusals: Dict[int, ToolInputValidationError] = {}
+        for index, action in enumerate(minted):
+            reason = tool_input_refusal(action.tool_input)
+            if reason is not None:
+                refusals[index] = ToolInputValidationError(
+                    f"{reason[:1].upper()}{reason[1:]}. Send the input as a JSON value.",
+                    tool_name=action.tool_name,
+                )
+        return dataclasses.replace(plan_result, actions=minted), call_ids, refusals
     logger.error(
         "Planner returned a value that is neither a FinalAnswer nor a "
         "ToolCallBatch: %r",

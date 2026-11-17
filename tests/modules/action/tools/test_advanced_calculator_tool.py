@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/action/tools/test_advanced_calculator_tool.py
 import asyncio
 import threading
 import time
@@ -10,6 +10,8 @@ import sympy
 from pydantic import ValidationError
 from sympy import simplify, sympify
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ToolInputValidationError, ToolInvocationError
 from fairlib.modules.action.tools.advanced_calculus_tool import (
     AdvancedCalculusTool,
@@ -41,7 +43,9 @@ def _integral(
 
 def _result(request: CalculusInput) -> CalculusResult:
     """Run the tool over the typed contract and return its typed output."""
-    output = asyncio.run(AdvancedCalculusTool().acall(request))
+    output = asyncio.run(
+        AdvancedCalculusTool().acall(request, call_context(AdvancedCalculusTool()))
+    )
     assert type(output) is CalculusResult
     return output
 
@@ -56,7 +60,7 @@ def _refusal(request: CalculusInput) -> ToolInvocationError:
 
 def _same(value: str, expected: str) -> bool:
     """Whether SymPy's text for a result equals the expected expression."""
-    return simplify(sympify(value) - sympify(expected)) == 0
+    return simplify(sympify(value) - sympify(expected)) == 0  # pyright: ignore[reportOperatorIssue]
 
 
 _DERIVATIVES = [
@@ -422,7 +426,7 @@ class TestExpressionAllowlist:
     def _refusal(self, request: CalculusInput) -> str:
         """The message of the validation error the tool raises for request."""
         with pytest.raises(ToolInputValidationError) as info:
-            asyncio.run(self.tool.acall(request))
+            asyncio.run(self.tool.acall(request, call_context(self.tool)))
         assert info.value.tool_name == self.tool.name
         return str(info.value)
 
@@ -592,7 +596,7 @@ class TestExpressionAllowlist:
 
         monkeypatch.setattr(module, "diff", broken)
         with pytest.raises(ToolInvocationError) as info:
-            asyncio.run(self.tool.acall(_derivative("x")))
+            asyncio.run(self.tool.acall(_derivative("x"), call_context(self.tool)))
         assert type(info.value) is ToolInvocationError
         assert info.value.kind is ToolInvocationError.Kind.UNKNOWN
         assert str(info.value).endswith("Details: RuntimeError")
@@ -616,18 +620,20 @@ from fairlib.core.agent_config import parse_agent_document
 from fairlib.core.errors import ResourceExhaustedError
 from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import ToolCallPostEvent
-from fairlib.core.interfaces.llm import ModelDescription
 from fairlib.core.message import Action
 from fairlib.core.sandbox import (
     Bound,
     ComputeBounds,
     IsolationLevel,
 )
-from fairlib.modules.action.executor import ToolExecutor
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.security_manager import SecurityManager
+from fairlib.core.tool_executor import ToolExecutor
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.agent.factory import AgentFactory
-from fairlib.modules.security.basic_security_manager import BasicSecurityManager
+from fairlib.modules.security.local_workspace import LocalWorkspace
+from tests.dispatching import dispatch_batch, dispatch_one
 from tests.modules.conftest import _wait_group_gone, linux_only
+from tests.tool_context import call_context
 
 # One input of each outcome the tool has: a derivative, an indefinite and a
 # definite integral it answers; an unsupported function and a syntax error
@@ -662,24 +668,6 @@ def _in_process(request: CalculusInput) -> tuple:
     return _outcome(lambda: AdvancedCalculusTool()._compute(request).render())
 
 
-class _StubModel:
-    """Constructor-compatible stand-in for the factory; never invoked."""
-
-    # The chat-model contract's bound budget: none is bound.
-    cost_budget = None
-
-    def bind_event_bus(self, bus) -> None:
-        pass
-
-    def describe_config(self):
-        return ModelDescription(
-            adapter="_StubModel",
-            model_name="stub-model",
-            provider="mal",
-            adapter_kwargs={},
-        )
-
-
 class TestUnboundedDefaults:
     def test_the_loop_is_free_while_the_thread_evaluates(self, monkeypatch):
         def slow(self, request):
@@ -701,7 +689,9 @@ class TestUnboundedDefaults:
 
             beat = asyncio.create_task(heartbeat())
             try:
-                output = await AdvancedCalculusTool().acall(_SIMPLE)
+                output = await AdvancedCalculusTool().acall(
+                    _SIMPLE, call_context(AdvancedCalculusTool())
+                )
             finally:
                 beat.cancel()
                 with suppress(asyncio.CancelledError):
@@ -735,7 +725,8 @@ class TestUnboundedDefaults:
         async def run():
             tool = AdvancedCalculusTool()
             return await asyncio.gather(
-                tool.acall(_derivative("a")), tool.acall(_derivative("b"))
+                tool.acall(_derivative("a"), call_context(tool)),
+                tool.acall(_derivative("b"), call_context(tool)),
             )
 
         outputs = asyncio.run(run())
@@ -765,7 +756,9 @@ class TestAMemoryErrorInProcess:
 
         monkeypatch.setattr(module, "diff", exhausted)
         with pytest.raises(ToolInvocationError) as info:
-            asyncio.run(AdvancedCalculusTool().invoke(_SIMPLE))
+            asyncio.run(
+                dispatch_one(_executor(None), "advanced_calculus_tool", _SIMPLE)
+            )
         assert info.value.tool_name == "advanced_calculus_tool"
         assert type(info.value.__cause__) is MemoryError
 
@@ -779,7 +772,9 @@ class TestAMemoryErrorInProcess:
 
         monkeypatch.setattr(AdvancedCalculusTool, "_build", exhausted)
         with pytest.raises(ToolInvocationError) as info:
-            asyncio.run(AdvancedCalculusTool().invoke(_SIMPLE))
+            asyncio.run(
+                dispatch_one(_executor(None), "advanced_calculus_tool", _SIMPLE)
+            )
         assert type(info.value.__cause__) is MemoryError
 
 
@@ -790,7 +785,7 @@ def _executor(manager) -> ToolExecutor:
 
 
 def _dispatch(executor: ToolExecutor, request: CalculusInput) -> str:
-    return asyncio.run(executor.aexecute("advanced_calculus_tool", _wire(request)))
+    return asyncio.run(dispatch_one(executor, "advanced_calculus_tool", _wire(request)))
 
 
 def _dispatched(executor: ToolExecutor, request: CalculusInput) -> tuple:
@@ -800,7 +795,8 @@ def _dispatched(executor: ToolExecutor, request: CalculusInput) -> tuple:
 class TestTheExecutorReadsTheFields:
     def test_a_model_written_call_with_number_bounds_is_answered(self):
         observation = asyncio.run(
-            _executor(None).aexecute(
+            dispatch_one(
+                _executor(None),
                 "advanced_calculus_tool",
                 {
                     "operation": "integral",
@@ -861,7 +857,7 @@ class TestTheExecutorReadsTheFields:
         registry.register_tool(AdvancedCalculusTool())
         executor = ToolExecutor(registry, events=bus)
         call = Action(tool_name="advanced_calculus_tool", tool_input=tool_input)
-        [result] = asyncio.run(executor.aexecute_batch([call]))
+        [result] = asyncio.run(dispatch_batch(executor, [call]))
         assert calls == []
         assert result.succeeded is False
         assert type(result.error) is ToolInputValidationError
@@ -878,14 +874,17 @@ class TestTheExecutorReadsTheFields:
 class TestTheBoundedChild:
     @pytest.mark.parametrize("request_", _EXPRESSIONS)
     def test_every_kind_of_answer_crosses_the_child(self, work_root, spawned, request_):
-        manager = BasicSecurityManager(compute_bounds=ComputeBounds(wall_seconds=30))
+        manager = SecurityManager(
+            LocalWorkspace(), compute_bounds=ComputeBounds(wall_seconds=30)
+        )
         assert _dispatched(_executor(manager), request_) == _in_process(request_)
         assert len(spawned) == 1
 
     def test_a_factory_built_agent_reaches_the_child(self, work_root, spawned, compute):
         compute(wall_seconds=30)
         factory = AgentFactory(
-            _StubModel(), tool_classes={"AdvancedCalculusTool": AdvancedCalculusTool}
+            ChatModel(ScriptedAdapter([])),
+            tool_classes={"AdvancedCalculusTool": AdvancedCalculusTool},
         )
         agent = factory.from_document(
             parse_agent_document(
@@ -893,7 +892,7 @@ class TestTheBoundedChild:
             )
         )
         observation = asyncio.run(
-            agent.tool_executor.aexecute("advanced_calculus_tool", _wire(_SIMPLE))
+            dispatch_one(agent.tool_executor, "advanced_calculus_tool", _wire(_SIMPLE))
         )
         assert ("answer", observation) == _in_process(_SIMPLE)
         assert len(spawned) == 1
@@ -917,7 +916,7 @@ class TestAMemoryTripThroughTheChild:
         compute(memory_bytes=_MEMORY_CEILING, wall_seconds=30)
         started = time.monotonic()
         with pytest.raises(ResourceExhaustedError) as info:
-            _dispatch(_executor(BasicSecurityManager()), _MEMORY_HUNGRY)
+            _dispatch(_executor(SecurityManager(LocalWorkspace())), _MEMORY_HUNGRY)
         assert time.monotonic() - started < 60
         assert info.value.bound is Bound.MEMORY
         assert info.value.limit == _MEMORY_CEILING

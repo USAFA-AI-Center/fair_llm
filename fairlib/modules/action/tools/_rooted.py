@@ -1,5 +1,4 @@
-# <NEEDS_WORK>
-# action/tools/_rooted.py
+# fairlib/modules/action/tools/_rooted.py
 
 """
 Shared foundation for the tools confined to one root directory.
@@ -18,7 +17,7 @@ import asyncio
 import base64
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Mapping, Tuple
+from typing import Dict, List, Mapping, Tuple
 
 from pydantic_core import PydanticCustomError
 
@@ -26,11 +25,9 @@ from fairlib.core.errors import (
     CapabilityDeniedError,
     ConfigurationError,
     ResourceBoundExceededError,
-    SandboxUnavailableError,
     ToolInvocationError,
 )
-from fairlib.core.interfaces.security import require_reached_level
-from fairlib.core.interfaces.tools import AbstractTool, SideEffect
+from fairlib.core.interfaces.tools import AbstractTool
 from fairlib.core.limits import (
     exact_int,
     exact_isinstance,
@@ -39,16 +36,13 @@ from fairlib.core.limits import (
     type_name,
 )
 from fairlib.core.sandbox import (
-    BoundedResult,
     ComputeBounds,
     IsolationLevel,
     JsonValue,
     PathGrants,
 )
 from fairlib.core.security_context import current_security_manager
-
-if TYPE_CHECKING:
-    from fairlib.core.interfaces.security import AbstractSecurityManager
+from fairlib.core.types import SideEffect
 
 # Bytes sampled from the head of a file to decide whether it is binary. A NUL in
 # the sample is the conventional binary signal; a binary file is refused rather
@@ -156,17 +150,20 @@ def resolve_within_root(root: Path, candidate: str, tool_name: str) -> Path:
     The candidate is joined to the root, so an absolute candidate stands for
     itself and is accepted only when it lies inside the root. A parent
     traversal above the root and a symlink pointing outside it are each
-    rejected as a ToolInvocationError. The returned path is the absolute,
-    symlink-resolved location. When a capability bag is active on the
-    dispatching security manager, the resolved path must also be granted;
-    a refused read of that bag raises its ConfigurationError unchanged, a
-    security refusal that ends the agent run rather than an observation.
+    refused as a ToolInvocationError of kind REFUSED. The returned path is
+    the absolute, symlink-resolved location. When a capability bag is active
+    on the dispatching security manager, the resolved path must also be
+    granted; a refused read of that bag raises its ConfigurationError
+    unchanged, a security refusal that ends the agent run rather than an
+    observation.
     """
     target = (root / (candidate or "")).resolve()
     if target != root and not target.is_relative_to(root):
         raise ToolInvocationError(
             f"Path '{candidate}' resolves outside the tool's permitted root.",
             tool_name=tool_name,
+            kind=ToolInvocationError.Kind.REFUSED,
+            retryable=False,
         )
     security = current_security_manager()
     if security is not None:
@@ -198,8 +195,10 @@ class _RootedTool(AbstractTool):
 
     Holds the per-instance root and the resolve and relativize helpers. It
     declares no side effect or capability; the read-only and mutating bases
-    below name those.
+    below name those. Each tool's body reads the host's files under its root.
     """
+
+    reads_host = True
 
     def __init__(self, root: "str | Path | None") -> None:
         """Confine the tool to root, an existing directory the caller grants.
@@ -249,8 +248,8 @@ class _RootedTool(AbstractTool):
         name = self._root.name
         return ToolInvocationError(
             f"{what} '{candidate}' does not exist. Paths are relative to the "
-            f"tool's root directory '{name}': a file directly inside it is "
-            f"'notes.txt', not '{name}/notes.txt'.",
+            f"tool's root directory '{name}': the path of a file directly "
+            f"inside it has the form 'notes.txt', not '{name}/notes.txt'.",
             tool_name=self.name,
         )
 
@@ -351,8 +350,8 @@ SEND_CEILING_BYTES = 1 << 28
 def wall_stop_text(exc: ResourceBoundExceededError) -> str:
     """The note a code tool's report carries for a run the wall bound ended.
 
-    It follows the error output the run wrote before the bound, which the
-    error carries already bounded.
+    It follows what the run wrote to its descriptors before the bound, its
+    one output stream, which the error carries in stderr, already bounded.
     """
     partial = exc.stderr or ""
     return (partial + "\n" if partial else "") + (
@@ -429,21 +428,26 @@ class RootedCodeTool(RootedContentTool):
 
     The tool runs in the agent's process. It reads every file of its root
     there (see _read_tree) and sends their contents, as data, to a driver
-    of fairlib's own, a registered entry point in code_drivers that
-    _run_driver runs in an isolated child through the bound security
-    manager's arun_bounded. The driver writes them as copies in a run
-    directory of the child's own (code_drivers.copy_files). The child is
-    never granted the root: path_grants is empty, and nothing the code does
-    changes the files of the root.
+    of fairlib's own, a registered entry point in code_drivers that the
+    call's workspace runs in an isolated child: the tool declares
+    exec_isolation as IsolationLevel.ISOLATED and awaits
+    context.workspace.run_entry_point with its own bounds as the call's
+    limits. The driver writes the files as copies in a run directory of the
+    child's own (code_drivers.copy_files). The child is never granted the
+    root: path_grants is empty, and nothing the code does changes the files
+    of the root.
 
     wall_seconds is required and greater than 0. Every other limit in
     fairlib is off by default, but a code-running tool always has a wall
     bound, since a run with none never returns from code that loops
-    forever and the agent waiting on it hangs.
+    forever and the agent waiting on it hangs. The workspace clamps it to
+    the manager's compute_bounds=, limits.compute and an entry named for
+    the tool under bounded_tools= or limits.compute.tools.
     """
 
     side_effect = SideEffect.MUTATING
     required_capability = "code_execution"
+    exec_isolation = IsolationLevel.ISOLATED
 
     def __init__(self, root: "str | Path | None", wall_seconds: float) -> None:
         """Confine the tool to root and bound each run by wall_seconds.
@@ -451,8 +455,8 @@ class RootedCodeTool(RootedContentTool):
         Args:
             root: The existing directory whose files the tool runs.
             wall_seconds: The wall-clock seconds each run may take, the
-                child's start-up included; greater than 0. It is clamped
-                to limits.compute, never widened past it.
+                child's start-up included; greater than 0. The call's
+                workspace clamps it and never widens it.
 
         Raises:
             ConfigurationError: root is missing or not a directory, or
@@ -473,69 +477,14 @@ class RootedCodeTool(RootedContentTool):
             )
         self._bounds = bounds
 
-    @property
-    def wall_seconds(self) -> float:
-        """The wall-clock seconds each run may take."""
-        return self._bounds.wall_seconds
-
-    def bounded_construction(self) -> Mapping[str, JsonValue]:
-        """Return the root and the wall bound that rebuild this tool."""
-        return {**super().bounded_construction(), "wall_seconds": self.wall_seconds}
-
     def _too_large(self, candidate: str) -> ToolInvocationError:
         """The refusal of a file that does not fit what one call may send."""
         return ToolInvocationError(
             f"'{candidate}' does not fit in one call: the files one call sends "
-            f"may hold at most {send_budget()} bytes together "
-            "(limits.compute.request_bytes).",
+            f"may hold at most {send_budget()} bytes together.",
             tool_name=self.name,
             retryable=False,
         )
-
-    def _bound_manager(self) -> "AbstractSecurityManager":
-        """The security manager bound for this dispatch, or SandboxUnavailableError."""
-        manager = current_security_manager()
-        if manager is None:
-            raise SandboxUnavailableError(
-                f"{self.name} runs the code in an isolated child through the "
-                "security manager the executor binds, and none is bound. Build "
-                "the agent's executor with one: ToolExecutor(registry, "
-                "BasicSecurityManager.from_settings(settings)).",
-                required=IsolationLevel.ISOLATED,
-                available=(),
-            )
-        return manager
-
-    async def _run_driver(
-        self, entry_point: str, arguments: Mapping[str, JsonValue]
-    ) -> BoundedResult:
-        """Run a driver entry point of fairlib's own in an isolated child and return its result.
-
-        entry_point names a function registered with bounded_entry_point
-        that checks its own confinement; arguments are its keyword
-        arguments, as plain JSON data. It runs through the bound manager's
-        arun_bounded at IsolationLevel.ISOLATED under this tool's bounds and
-        named for this tool, and a result that reports a weaker level is
-        refused (require_reached_level). That needs fairlib's isolated
-        worker, as ShellTool does: the driver refuses in a child it finds
-        unconfined.
-
-        Raises:
-            SandboxUnavailableError: No manager is bound, it cannot run a
-                child at the isolated level, or the result reports a level
-                that does not satisfy it.
-            ResourceBoundExceededError: A bound stopped the run.
-            SandboxWorkerError: The child failed outside the driver.
-        """
-        manager = self._bound_manager()
-        result = await manager.arun_bounded(
-            entry_point,
-            arguments,
-            bounds=self._bounds,
-            required=IsolationLevel.ISOLATED,
-            tool_name=self.name,
-        )
-        return require_reached_level(manager, result, IsolationLevel.ISOLATED)
 
     async def _case_files(self, candidate: str) -> Tuple[str, Dict[str, JsonValue]]:
         """The root-relative path of the file to run and every file of the root.

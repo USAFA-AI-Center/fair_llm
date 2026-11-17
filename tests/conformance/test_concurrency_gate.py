@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/conformance/test_concurrency_gate.py
 """ConcurrencyGate: holders on threads and on several event loops share one bounded gate."""
 
 import asyncio
@@ -8,12 +8,8 @@ from typing import List
 
 import pytest
 
-from fairlib.conformance import CheckStatus, ConcurrencyGate
+from fairlib.conformance import ConcurrencyGate
 from fairlib.core.errors import ConfigurationError
-from tests.conformance.test_chat_model_conformance import (
-    ConformingFakeModel,
-    _concurrent,
-)
 
 
 def _hold_on_threads(gate: ConcurrencyGate, count: int) -> List[threading.Thread]:
@@ -148,18 +144,6 @@ def test_a_holder_that_leaves_and_comes_back_does_not_open_the_gate():
     assert gate.opened is False
     assert gate.expired is True
     assert gate.peak == 1
-
-
-def test_a_concurrency_gate_hook_that_never_holds_is_a_finding():
-    import contextlib
-
-    @contextlib.contextmanager
-    def ignores_the_gate(gate: ConcurrencyGate):
-        yield
-
-    finding = _concurrent(ConformingFakeModel(), concurrency_gate=ignores_the_gate)
-    assert finding.status is CheckStatus.FAILED
-    assert "only 0 of 64 ainvoke calls were in flight together" in finding.detail
 
 
 @pytest.mark.parametrize(

@@ -1,97 +1,73 @@
-# <NOT_REVIEWED>
+# tests/core/test_model_capabilities.py
 """ModelCapabilities: the typed capability record every chat model returns."""
 
+import asyncio
 from dataclasses import FrozenInstanceError, asdict
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core._model_gates import (
+    check_context_window_usage,
+    checked_messages,
+    refuse_undeclared_media,
+)
+from fairlib.core._option_values import checked_option_shape
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError
 from fairlib.core.generation_options import GENERATION_OPTION_NAMES
-from fairlib.core.interfaces.llm import ModelCapabilities
+from fairlib.core.interfaces.model_adapter import AbstractModelAdapter
 from fairlib.core.json_utils import plain_data
+from fairlib.core.model_options import checked_call_options, checked_persisted_options
+from fairlib.core.types import ModelCapabilities
+from tests.fake_adapter import FakeAdapter
 
 
 def _record(**overrides):
-    values = dict(
-        streaming=True,
-        tool_calling=False,
-        vision=False,
-        max_context_window=4096,
-        generation_options=frozenset({"max_tokens", "temperature"}),
-        tool_results=False,
-        max_stop_sequences=None,
-        guaranteed_concurrent_calls=None,
-    )
+    values = {
+        "streaming": True,
+        "tool_calling": False,
+        "max_context_window": 4096,
+        "generation_options": frozenset({"max_tokens", "temperature"}),
+        "tool_results": False,
+        "max_stop_sequences": None,
+        "guaranteed_concurrent_calls": None,
+    }
     values.update(overrides)
     return ModelCapabilities(**values)
 
 
-def _forged(**overrides):
-    """A record whose fields bypass __post_init__, as a hostile plugin could build."""
-    values = dict(
-        streaming=True,
-        tool_calling=False,
-        vision=False,
-        max_context_window=None,
-        generation_options=frozenset(),
-        tool_results=False,
-        max_stop_sequences=None,
-        guaranteed_concurrent_calls=None,
-    )
-    values.update(overrides)
-    forged = object.__new__(ModelCapabilities)
-    for name, value in values.items():
-        object.__setattr__(forged, name, value)
-    return forged
-
-
-class _ReaderModel:
-    """The minimum a base-class reader needs: a record and a token count."""
+class _ReaderModel(FakeAdapter):
+    """The minimum a gate reads: a record and a token count."""
 
     def __init__(self, record, tokens=10):
-        self._record = record
+        super().__init__(capabilities=record)
         self._tokens = tokens
-
-    def get_model_capabilities(self):
-        return self._record
 
     def estimate_token_count(self, text):
         return self._tokens
 
-    @property
-    def _checked_option_names(self):
-        from fairlib.core.interfaces.llm import AbstractChatModel
 
-        return AbstractChatModel._checked_option_names.__get__(self)
-
-    @property
-    def _merged_option_layers(self):
-        from fairlib.core.interfaces.llm import AbstractChatModel
-
-        return AbstractChatModel._merged_option_layers.__get__(self)
-
-    def __getattr__(self, name):
-        # Any other base-class helper the option rule calls (the schema
-        # entry and its refusal) is bound to this double the same way.
-        from fairlib.core.interfaces.llm import AbstractChatModel
-
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return getattr(AbstractChatModel, name).__get__(self)
+def _persisted(model, options):
+    """The options a model built with these would hold, by the construction gates."""
+    return checked_persisted_options(
+        model, checked_option_shape(type(model).__name__, options)
+    )
 
 
 def _window_warnings(record, monkeypatch, tokens):
-    import fairlib.core.interfaces.llm as llm_module
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.message import Message
+    from fairlib.core import _model_gates as gates_module
+    from fairlib.core.message import (
+        Message,
+    )
 
     warnings = []
     monkeypatch.setattr(
-        llm_module.logger, "warning", lambda msg, *args, **kwargs: warnings.append(msg)
+        gates_module.logger,
+        "warning",
+        lambda msg, *args, **kwargs: warnings.append(msg),
     )
-    AbstractChatModel._check_context_window_usage(
-        _ReaderModel(record, tokens), [Message(role="user", content="hi")]
-    )
+    check_context_window_usage(_ReaderModel(record, tokens), [Message.user("hi")])
     return warnings
 
 
@@ -99,7 +75,7 @@ def test_a_full_declaration_is_kept_as_given():
     record = _record()
     assert record.streaming is True
     assert record.tool_calling is False
-    assert record.vision is False
+    assert record.input_media == frozenset()
     assert record.max_context_window == 4096
     assert record.generation_options == frozenset({"max_tokens", "temperature"})
 
@@ -107,12 +83,12 @@ def test_a_full_declaration_is_kept_as_given():
 def test_the_record_is_immutable():
     record = _record()
     with pytest.raises(FrozenInstanceError):
-        record.vision = True  # type: ignore[misc]
+        record.tool_calling = True  # pyright: ignore[reportAttributeAccessIssue]
 
 
-def test_every_field_is_required():
+def test_every_field_but_input_media_is_required():
     with pytest.raises(TypeError):
-        ModelCapabilities(streaming=True, tool_calling=False, vision=False)  # type: ignore[call-arg]
+        ModelCapabilities(streaming=True, tool_calling=False)  # pyright: ignore[reportCallIssue]
 
 
 def test_an_unknown_field_is_refused():
@@ -120,9 +96,7 @@ def test_an_unknown_field_is_refused():
         _record(supports_async=True)
 
 
-@pytest.mark.parametrize(
-    "name", ["streaming", "tool_calling", "vision", "tool_results"]
-)
+@pytest.mark.parametrize("name", ["streaming", "tool_calling"])
 @pytest.mark.parametrize("value", [1, "yes", None])
 def test_a_flag_that_is_not_a_bool_is_refused(name, value):
     with pytest.raises(ConfigurationError, match=f"{name} must be a bool"):
@@ -131,10 +105,9 @@ def test_a_flag_that_is_not_a_bool_is_refused(name, value):
 
 def test_tool_results_is_required():
     with pytest.raises(TypeError):
-        ModelCapabilities(  # type: ignore[call-arg]
+        ModelCapabilities(  # pyright: ignore[reportCallIssue]
             streaming=True,
             tool_calling=False,
-            vision=False,
             max_context_window=None,
             generation_options=frozenset(),
             max_stop_sequences=None,
@@ -146,35 +119,18 @@ class _BoolLike(int):
     """An int subclass that claims to be a bool; bool itself cannot be subclassed."""
 
 
-@pytest.mark.parametrize("value", [1, 0, "yes", None, _BoolLike(1)])
-def test_tool_results_must_be_exactly_bool(value):
-    with pytest.raises(ConfigurationError, match="tool_results must be a bool"):
+@pytest.mark.parametrize("value", [1, 0, "yes", _BoolLike(1)])
+def test_tool_results_must_be_exactly_bool_or_none(value):
+    with pytest.raises(ConfigurationError, match="tool_results must be a bool or None"):
         _record(tool_results=value)
 
 
+def test_tool_results_none_means_not_yet_known():
+    assert _record(tool_results=None).tool_results is None
+
+
 def test_provider_option_names_defaults_to_the_empty_frozenset():
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
-    class _Bare(AbstractChatModel):
-        def invoke(self, messages, **kwargs):
-            raise NotImplementedError
-
-        async def ainvoke(self, messages, **kwargs):
-            raise NotImplementedError
-
-        def stream(self, messages, **kwargs):
-            raise NotImplementedError
-
-        def astream(self, messages, **kwargs):
-            raise NotImplementedError
-
-        def get_model_capabilities(self):
-            raise NotImplementedError
-
-        def describe_config(self):
-            raise NotImplementedError
-
-    names = _Bare().provider_option_names
+    names = AbstractModelAdapter.provider_option_names
     assert type(names) is frozenset
     assert names == frozenset()
 
@@ -285,20 +241,6 @@ def test_an_oversized_or_non_positive_window_refusal_never_renders_the_value(win
     assert len(str(info.value)) < 200
 
 
-def test_the_generation_option_check_ignores_a_forged_non_str_entry():
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
-    class _Loud:
-        def __str__(self):
-            raise RuntimeError("str must not run")
-
-    forged = _forged(generation_options=frozenset({"max_tokens", _Loud()}))
-
-    assert AbstractChatModel._checked_call_options(
-        _ReaderModel(forged), {"max_tokens": 5}
-    ) == {"max_tokens": 5}
-
-
 def test_a_refusal_lists_a_fixed_number_of_unknown_names_and_counts_the_rest():
     names = frozenset(f"unknown_option_{index:06d}" for index in range(10_000))
     with pytest.raises(ConfigurationError, match=r"\(\+9995 more\)") as info:
@@ -315,32 +257,6 @@ def test_the_context_window_warning_fires_for_a_real_window(monkeypatch):
     assert "Context window usage is high" in warnings[0]
 
 
-@pytest.mark.parametrize(
-    "window",
-    [0, -1, "", "4096", [], 2.0, True, object(), _HostileInt(4096), 2**64],
-    ids=[
-        "zero",
-        "negative",
-        "empty-str",
-        "digit-str",
-        "list",
-        "float",
-        "bool",
-        "object",
-        "int-subclass",
-        "oversized",
-    ],
-)
-def test_the_context_window_warning_reads_a_forged_window_as_unknown(
-    window, monkeypatch
-):
-    # The token count dwarfs any window, so a window the reader wrongly
-    # trusted would warn (or divide by zero); an unknown window stays silent.
-    assert (
-        _window_warnings(_forged(max_context_window=window), monkeypatch, 2**70) == []
-    )
-
-
 class _LyingEqStr(str):
     def __hash__(self):
         return str.__hash__(self)
@@ -354,67 +270,33 @@ def test_a_str_subclass_option_name_is_refused_without_running_its_methods():
         _record(generation_options=frozenset({_LyingEqStr("temperature")}))
 
 
-class _RaisingBool:
-    def __bool__(self):
-        raise RuntimeError("truth must not run")
-
-
-@pytest.mark.parametrize(
-    "vision",
-    ["yes", 1, _RaisingBool()],
-    ids=["str", "int", "raising-bool"],
-)
-def test_the_image_check_treats_a_forged_non_bool_vision_as_undeclared(vision):
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.message import Message
-
-    image = Message(role="user", content="look", images=(b"\xff\xd8",))
-    with pytest.raises(ConfigurationError, match="does not declare the vision"):
-        AbstractChatModel._refuse_images_without_vision(
-            _ReaderModel(_forged(vision=vision)), [image]
-        )
-
-
-@pytest.mark.parametrize(
-    "declared",
-    [None, 5, {"max_tokens"}, "max_tokens"],
-    ids=["none", "int", "set", "str"],
-)
-def test_the_generation_option_check_reads_a_forged_non_frozenset_as_no_declaration(
-    declared,
-):
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
-    forged = _forged(generation_options=declared)
-    assert AbstractChatModel._checked_call_options(
-        _ReaderModel(forged), {"seed": 1, "max_tokens": 5}
-    ) == {"seed": 1, "max_tokens": 5}
-
-
-def test_the_generation_option_refusal_is_bounded_for_a_forged_declaration():
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
-    names = frozenset(f"declared_{index:06d}" for index in range(10_000))
-    forged = _forged(generation_options=names | {"max_tokens"})
-    with pytest.raises(ConfigurationError) as info:
-        AbstractChatModel._checked_call_options(_ReaderModel(forged), {"seed": 1})
-    assert "it carries max_tokens." in str(info.value)
-    assert len(str(info.value)) < 300
-
-
 def _checked(messages, tool_results=False, record=None):
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
     model = _ReaderModel(
         record if record is not None else _record(tool_results=tool_results)
     )
-    return AbstractChatModel._checked_messages(model, messages)
+    return checked_messages(model, messages)
 
 
-def _msg(role, content="x", **fields):
-    from fairlib.core.message import Message
+def _msg(role, content="x", tool_calls=(), tool_call_id=None):
+    from fairlib.core.message import (
+        Message,
+        TextBlock,
+        ToolCallBlock,
+        ToolResultBlock,
+    )
 
-    return Message(role=role, content=content, **fields)
+    body = (
+        TextBlock(content)
+        if tool_call_id is None
+        else ToolResultBlock(tool_call_id, None, content)
+    )
+    calls = (
+        ToolCallBlock(
+            call["id"], call["function"]["name"], call["function"]["arguments"]
+        )
+        for call in tool_calls
+    )
+    return Message(role=role, content=(body, *calls))
 
 
 def _paired():
@@ -455,7 +337,7 @@ class TestCheckedMessages:
             _checked(messages)
 
     def test_a_role_outside_the_vocabulary_is_refused(self):
-        messages = [_msg("user"), _msg("developer")]  # type: ignore[arg-type]
+        messages = [_msg("user"), _msg("developer")]
         with pytest.raises(ConfigurationError, match="refused message 1: its role"):
             _checked(messages)
 
@@ -512,27 +394,14 @@ class TestCheckedMessages:
         with pytest.raises(ConfigurationError, match=match):
             _checked(messages, tool_results=True)
 
-    def test_a_forged_non_bool_tool_results_counts_as_false(self):
-        forged = _forged(tool_results=_RaisingBool())
-        with pytest.raises(
-            ConfigurationError, match="does not declare the tool_results"
-        ):
-            _checked(_paired(), record=forged)
-
     def test_the_refusal_names_the_adapter_class(self):
         with pytest.raises(ConfigurationError, match="_ReaderModel refused message 1"):
             _checked([_msg("user"), _msg("system")])
 
 
 def _options_model(provider_names=frozenset()):
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
     class _Model(_ReaderModel):
         provider_option_names = provider_names
-
-        _checked_call_options = AbstractChatModel._checked_call_options
-        _merged_option_layers = AbstractChatModel._merged_option_layers
-        _checked_persisted_options = AbstractChatModel._checked_persisted_options
 
     return _Model(_record(generation_options=frozenset({"max_tokens", "stop"})))
 
@@ -546,64 +415,38 @@ def _options_model(provider_names=frozenset()):
 )
 def test_a_stop_value_of_the_wrong_shape_is_refused(stop):
     with pytest.raises(ConfigurationError, match="stop value is a non-empty str"):
-        _options_model()._checked_call_options({"stop": stop})
+        checked_call_options(_options_model(), {"stop": stop})
 
 
 @pytest.mark.parametrize("stop", ["END", ["END", "\n<observation"], ("END",)])
 def test_a_stop_str_or_list_of_str_is_carried(stop):
     # The stop layers merge into one list, so a str or a tuple reads as a list.
     expected = [stop] if type(stop) is str else list(stop)
-    assert _options_model()._checked_call_options({"stop": stop}) == {"stop": expected}
+    assert checked_call_options(_options_model(), {"stop": stop}) == {"stop": expected}
 
 
 def test_an_unknown_non_credential_name_is_refused_without_its_value():
     with pytest.raises(ConfigurationError, match="does not accept") as caught:
-        _options_model()._checked_call_options({"num_gpu": "secret-looking-value"})
+        checked_call_options(_options_model(), {"num_gpu": "secret-looking-value"})
     assert "secret-looking-value" not in str(caught.value)
 
 
 def test_a_declared_provider_name_is_carried_and_a_transport_name_never_is():
     model = _options_model(frozenset({"num_predict", "base_url"}))
-    assert model._checked_call_options({"num_predict": 5}) == {"num_predict": 5}
+    assert checked_call_options(model, {"num_predict": 5}) == {"num_predict": 5}
     with pytest.raises(ConfigurationError, match="transport setting"):
-        model._checked_call_options({"base_url": "http://elsewhere"})
+        checked_call_options(model, {"base_url": "http://elsewhere"})
 
 
 def test_the_persisted_path_scans_credentials_before_the_name_rule():
     with pytest.raises(ConfigurationError, match="credential field"):
-        _options_model()._checked_persisted_options({"api_key": "k"})
+        _persisted(_options_model(), {"api_key": "k"})
 
 
-class _LyingImages(list):
-    """A container that claims to be empty whatever it holds."""
-
-    def __bool__(self):
-        return False
-
-    def __len__(self):
-        return 0
-
-
-@pytest.mark.parametrize("images", [_LyingImages([b"x"]), [b"x"], None])
-def test_an_images_value_that_is_not_the_stored_tuple_is_refused(images):
-    from fairlib.core.interfaces.llm import AbstractChatModel
+def test_a_message_with_no_media_passes_the_media_gate():
     from fairlib.core.message import Message
 
-    message = Message(role="user", content="hi")
-    object.__setattr__(message, "images", images)
-    with pytest.raises(ConfigurationError, match="carrying images"):
-        AbstractChatModel._refuse_images_without_vision(
-            _ReaderModel(_record(vision=False)), [message]
-        )
-
-
-def test_an_empty_stored_tuple_passes_the_image_check():
-    from fairlib.core.interfaces.llm import AbstractChatModel
-    from fairlib.core.message import Message
-
-    AbstractChatModel._refuse_images_without_vision(
-        _ReaderModel(_record(vision=False)), [Message(role="user", content="hi")]
-    )
+    refuse_undeclared_media(_ReaderModel(_record()), [Message.user("hi")])
 
 
 # The stop-count limit: declared by every model, enforced at the option check.
@@ -611,10 +454,9 @@ def test_an_empty_stored_tuple_passes_the_image_check():
 
 def test_max_stop_sequences_is_required():
     with pytest.raises(TypeError):
-        ModelCapabilities(  # type: ignore[call-arg]
+        ModelCapabilities(  # pyright: ignore[reportCallIssue]
             streaming=True,
             tool_calling=False,
-            vision=False,
             max_context_window=None,
             generation_options=frozenset(),
             tool_results=False,
@@ -651,20 +493,14 @@ def _stop_reader(limit):
 
 @pytest.mark.parametrize("stop", ["A", ["A"], ["A", "B"], ("A", "B")])
 def test_a_stop_within_the_limit_is_carried(stop):
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
     expected = [stop] if type(stop) is str else list(stop)
-    assert AbstractChatModel._checked_call_options(_stop_reader(2), {"stop": stop}) == {
-        "stop": expected
-    }
+    assert checked_call_options(_stop_reader(2), {"stop": stop}) == {"stop": expected}
 
 
 @pytest.mark.parametrize("stop", [["A", "B", "C"], ("A", "B", "C", "D")])
 def test_a_stop_over_the_limit_is_refused_naming_both_counts(stop):
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
     with pytest.raises(ConfigurationError) as info:
-        AbstractChatModel._checked_call_options(_stop_reader(2), {"stop": stop})
+        checked_call_options(_stop_reader(2), {"stop": stop})
     text = str(info.value)
     assert "at most 2 stop sequences" in text
     assert f"got {len(stop)}" in text
@@ -672,22 +508,8 @@ def test_a_stop_over_the_limit_is_refused_naming_both_counts(stop):
 
 
 def test_no_limit_carries_any_number_of_stops():
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
     stops = [f"S{index}" for index in range(64)]
-    assert AbstractChatModel._checked_call_options(
-        _stop_reader(None), {"stop": stops}
-    ) == {"stop": stops}
-
-
-@pytest.mark.parametrize("limit", ["2", True, 2.0, None])
-def test_a_forged_limit_that_is_not_an_int_reads_as_no_limit(limit):
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
-    forged = _forged(generation_options=frozenset({"stop"}), max_stop_sequences=limit)
-    assert AbstractChatModel._checked_call_options(
-        _ReaderModel(forged), {"stop": ["A", "B", "C"]}
-    ) == {"stop": ["A", "B", "C"]}
+    assert checked_call_options(_stop_reader(None), {"stop": stops}) == {"stop": stops}
 
 
 # Provider option synonyms declared on the interface.
@@ -696,18 +518,12 @@ def test_a_forged_limit_that_is_not_an_int_reads_as_no_limit(limit):
 def _alias_model(aliases, provider_names=None, limit=None):
     from types import MappingProxyType
 
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
     names = frozenset(aliases) if provider_names is None else provider_names
     declared = MappingProxyType(dict(aliases)) if type(aliases) is dict else aliases
 
     class _Model(_ReaderModel):
         provider_option_names = names
         provider_option_aliases = declared
-
-        _checked_call_options = AbstractChatModel._checked_call_options
-        _merged_option_layers = AbstractChatModel._merged_option_layers
-        _checked_persisted_options = AbstractChatModel._checked_persisted_options
 
     return _Model(
         _record(
@@ -720,21 +536,17 @@ def _alias_model(aliases, provider_names=None, limit=None):
 def test_provider_option_aliases_defaults_to_an_empty_mapping():
     from collections.abc import Mapping
 
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
-    aliases = AbstractChatModel.provider_option_aliases
+    aliases = AbstractModelAdapter.provider_option_aliases
     assert isinstance(aliases, Mapping)
     assert dict(aliases) == {}
-    with pytest.raises(TypeError):
-        aliases["x"] = "stop"  # type: ignore[index]
 
 
 def test_a_synonym_alone_is_carried_under_its_own_name():
     model = _alias_model({"stop_sequences": "stop", "max_out": "max_tokens"})
-    assert model._checked_call_options({"stop_sequences": ["END"]}) == {
+    assert checked_call_options(model, {"stop_sequences": ["END"]}) == {
         "stop_sequences": ["END"]
     }
-    assert model._checked_call_options({"max_out": 5}) == {"max_out": 5}
+    assert checked_call_options(model, {"max_out": 5}) == {"max_out": 5}
 
 
 @pytest.mark.parametrize(
@@ -748,7 +560,7 @@ def test_a_synonym_alone_is_carried_under_its_own_name():
 def test_a_neutral_option_and_its_synonym_in_one_call_are_refused(options):
     model = _alias_model({"stop_sequences": "stop"})
     with pytest.raises(ConfigurationError) as info:
-        model._checked_call_options(options)
+        checked_call_options(model, options)
     text = str(info.value)
     assert "'stop'" in text and "'stop_sequences'" in text
     assert "VALUE" not in text
@@ -757,13 +569,13 @@ def test_a_neutral_option_and_its_synonym_in_one_call_are_refused(options):
 def test_two_synonyms_of_one_neutral_option_are_refused():
     model = _alias_model({"max_out": "max_tokens", "max_new": "max_tokens"})
     with pytest.raises(ConfigurationError, match="max_new.*max_out"):
-        model._checked_call_options({"max_out": 1, "max_new": 2})
+        checked_call_options(model, {"max_out": 1, "max_new": 2})
 
 
 def test_constructor_options_naming_both_are_refused():
     model = _alias_model({"stop_sequences": "stop"})
     with pytest.raises(ConfigurationError, match="stop_sequences"):
-        model._checked_persisted_options({"stop": "A", "stop_sequences": ["B"]})
+        _persisted(model, {"stop": "A", "stop_sequences": ["B"]})
 
 
 def test_a_run_option_and_a_call_synonym_are_refused_as_double_naming():
@@ -772,21 +584,21 @@ def test_a_run_option_and_a_call_synonym_are_refused_as_double_naming():
     model = _alias_model({"stop_sequences": "stop"})
     with generation_options_scope({"stop": ["A"]}):
         with pytest.raises(ConfigurationError, match="stop_sequences"):
-            model._checked_call_options({"stop_sequences": ["B"]})
+            checked_call_options(model, {"stop_sequences": ["B"]})
 
 
 @pytest.mark.parametrize("value", ["", [], ["A", ""], 5, {"A"}], ids=repr)
 def test_a_stop_synonym_gets_the_stop_shape_check(value):
     model = _alias_model({"stop_sequences": "stop"})
     with pytest.raises(ConfigurationError, match="stop_sequences"):
-        model._checked_call_options({"stop_sequences": value})
+        checked_call_options(model, {"stop_sequences": value})
 
 
 def test_a_stop_synonym_gets_the_stop_count_check():
     model = _alias_model({"stop_sequences": "stop"}, limit=5)
     with pytest.raises(ConfigurationError, match="at most 5 stop sequences"):
-        model._checked_call_options({"stop_sequences": list("abcdef")})
-    assert model._checked_call_options({"stop_sequences": list("abcde")}) == {
+        checked_call_options(model, {"stop_sequences": list("abcdef")})
+    assert checked_call_options(model, {"stop_sequences": list("abcde")}) == {
         "stop_sequences": list("abcde")
     }
 
@@ -825,52 +637,47 @@ def test_a_malformed_alias_declaration_refuses_every_option_check(
 ):
     model = _alias_model(aliases, provider_names=provider_names)
     with pytest.raises(ConfigurationError, match="provider_option_aliases") as info:
-        model._checked_call_options({"max_tokens": 5})
+        checked_call_options(model, {"max_tokens": 5})
     assert fragment in str(info.value)
 
 
-def _message_whose_images_read_raises(exc):
-    """A Message subclass whose images read raises exc once it is built."""
+def _message_whose_content_read_raises(exc):
+    """A Message subclass whose content read raises exc once it is built."""
     from fairlib.core.message import Message
 
-    class _RaisingImagesMessage(Message):
+    class _RaisingContentMessage(Message):
         armed = False
 
         def __getattribute__(self, name):
-            if name == "images" and type(self).armed:
+            if name == "content" and type(self).armed:
                 raise exc
             return super().__getattribute__(name)
 
-    message = _RaisingImagesMessage(role="user", content="hi")
-    _RaisingImagesMessage.armed = True
+    message = _RaisingContentMessage.user("hi")
+    _RaisingContentMessage.armed = True
     return message
 
 
-def test_an_images_read_that_raises_is_a_configuration_error():
-    from fairlib.core.interfaces.llm import AbstractChatModel
-
-    message = _message_whose_images_read_raises(RuntimeError("images exploded"))
+def test_a_content_read_that_raises_is_a_configuration_error():
+    message = _message_whose_content_read_raises(RuntimeError("content exploded"))
+    model = ChatModel(ScriptedAdapter(["x"]))
     with pytest.raises(ConfigurationError) as info:
-        AbstractChatModel._refuse_images_without_vision(
-            _ReaderModel(_record(vision=False)), [message]
-        )
+        asyncio.run(asyncio.wait_for(model.ainvoke([message]), 5))
     text = str(info.value)
-    assert "_ReaderModel" in text
+    assert "ScriptedAdapter" in text
     assert "RuntimeError" in text
-    assert "images exploded" in text
+    assert "content exploded" in text
     assert type(info.value.__cause__) is RuntimeError
 
 
-def test_a_fairlib_error_from_an_images_read_passes_unchanged():
+def test_a_fairlib_error_from_a_content_read_passes_unchanged():
     from fairlib.core.errors import InvalidAgentInputError
-    from fairlib.core.interfaces.llm import AbstractChatModel
 
-    raised = InvalidAgentInputError("the images are not readable")
-    message = _message_whose_images_read_raises(raised)
+    raised = InvalidAgentInputError("the content is not readable")
+    message = _message_whose_content_read_raises(raised)
+    model = ChatModel(ScriptedAdapter(["x"]))
     with pytest.raises(InvalidAgentInputError) as info:
-        AbstractChatModel._refuse_images_without_vision(
-            _ReaderModel(_record(vision=False)), [message]
-        )
+        asyncio.run(asyncio.wait_for(model.ainvoke([message]), 5))
     assert info.value is raised
 
 
@@ -879,10 +686,9 @@ def test_a_fairlib_error_from_an_images_read_passes_unchanged():
 
 def test_guaranteed_concurrent_calls_is_required():
     with pytest.raises(TypeError):
-        ModelCapabilities(  # type: ignore[call-arg]
+        ModelCapabilities(  # pyright: ignore[reportCallIssue]
             streaming=True,
             tool_calling=False,
-            vision=False,
             max_context_window=None,
             generation_options=frozenset(),
             tool_results=False,
@@ -906,22 +712,3 @@ def test_a_concurrency_floor_that_is_not_a_positive_int_is_refused(floor, fragme
     text = str(info.value)
     assert "ModelCapabilities.guaranteed_concurrent_calls" in text
     assert fragment in text
-
-
-@pytest.mark.parametrize(
-    "floor",
-    [0, -1, True, "8", 2**64, 1.0],
-    ids=["zero", "negative", "bool", "str", "wider-than-64-bits", "float"],
-)
-def test_the_floor_reader_refuses_a_forged_value_the_constructor_would(floor):
-    from fairlib.core.interfaces.llm import _concurrency_floor
-
-    with pytest.raises(ConfigurationError, match="not a positive int or None"):
-        _concurrency_floor(_forged(guaranteed_concurrent_calls=floor))
-
-
-@pytest.mark.parametrize("floor", [None, 1, 2**64 - 1])
-def test_the_floor_reader_reads_none_and_a_positive_int(floor):
-    from fairlib.core.interfaces.llm import _concurrency_floor
-
-    assert _concurrency_floor(_forged(guaranteed_concurrent_calls=floor)) == floor

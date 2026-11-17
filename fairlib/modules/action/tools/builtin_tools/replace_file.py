@@ -1,5 +1,4 @@
-# <NOT_REVIEWED>
-# action/tools/builtin_tools/replace_file.py
+# fairlib/modules/action/tools/builtin_tools/replace_file.py
 
 """
 The replace tool: give an existing text file a whole new text.
@@ -20,7 +19,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, Field
 
 from fairlib.core.errors import ToolInvocationError
-from fairlib.core.interfaces.tools import ToolOutput
+from fairlib.core.types import Taint, ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
     RootedWriteTool,
     checked_relative_path,
@@ -63,8 +62,12 @@ class ReplaceFileTool(RootedWriteTool):
     )
     input_schema = ReplaceFileInput
     output_schema = ReplaceResult
+    # Its results show only the model's path and the text the model wrote.
+    output_taint = Taint.CLEAN
 
-    async def acall(self, tool_input: ReplaceFileInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: ReplaceFileInput, context: ToolCallContext
+    ) -> ToolOutput:
         target = self._resolve(tool_input.path)
         if target.is_dir():
             raise self._refused(f"Path '{tool_input.path}' is a directory, not a file.")

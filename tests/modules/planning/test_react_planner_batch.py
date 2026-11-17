@@ -1,29 +1,28 @@
-# <NOT_REVIEWED>
-# test_react_planner_batch.py
+# tests/modules/planning/test_react_planner_batch.py
 """Tests for a ReActPlanner that issues several actions per turn.
 
 Covers the parse contract of the "actions" array (one action -> a batch of
 one, several -> ToolCallBatch, final_answer -> FinalAnswer, malformed ->
 PlannerParseError), the memory round-trip, the tagged observations, and the
-full aplan path over a mock LLM.
+full aplan path over a scripted model.
 """
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import PlannerParseError
-from fairlib.core.interfaces.llm import AbstractChatModel, ModelDescription
 from fairlib.core.message import Action, FinalAnswer, Message, Thought, ToolCallBatch
-from fairlib.modules.action.tools.registry import ToolRegistry
+from fairlib.core.tool_registry import ToolRegistry
 from fairlib.modules.planning.react_planner import ReActPlanner
 
 
 def _parser(max_actions_per_turn: int = 16) -> ReActPlanner:
     # _parse_response needs no llm and no registered tool, only the count.
     return ReActPlanner(
-        llm=None,
+        llm=ChatModel(ScriptedAdapter([])),
         tool_registry=ToolRegistry(),
         max_actions_per_turn=max_actions_per_turn,
     )
@@ -90,38 +89,39 @@ def test_missing_thought_raises():
             thought=Thought(text="two"),
             actions=(Action("a", {"q": "x"}), Action("b", {"q": "y"})),
         ),
-        FinalAnswer(text="the answer"),
+        FinalAnswer(text="the answer", thought=Thought(text="done")),
     ],
 )
-def test_format_turn_for_memory_round_trips(step):
+def test_render_step_round_trips(step):
     planner = _parser()
-    message = planner.format_turn_for_memory(step)
+    message = planner.render_step(step)
     assert message.role == "assistant"
-    assert planner._parse_response(message.content) == step
+    assert planner._parse_response(message.text) == step
 
 
-def test_aplan_over_mock_llm_returns_batch():
-    llm = MagicMock(spec=AbstractChatModel)
-    llm.describe_config.return_value = ModelDescription(
-        adapter="Mock", model_name="m", provider="mal", adapter_kwargs={}
-    )
-    llm.ainvoke = AsyncMock(
-        return_value=Message(
-            role="assistant",
-            content='{"thought": "independent reads", "actions": ['
+def test_aplan_over_a_scripted_model_returns_a_batch():
+    adapter = ScriptedAdapter(
+        [
+            '{"thought": "independent reads", "actions": ['
             '{"tool_name": "get_weather", "tool_input": {"q": "Paris"}},'
-            '{"tool_name": "get_weather", "tool_input": {"q": "Tokyo"}}]}',
-        )
+            '{"tool_name": "get_weather", "tool_input": {"q": "Tokyo"}}]}'
+        ]
     )
     planner = ReActPlanner(
-        llm=llm, tool_registry=ToolRegistry(), max_actions_per_turn=16
+        llm=ChatModel(adapter), tool_registry=ToolRegistry(), max_actions_per_turn=16
     )
 
-    result = asyncio.run(planner.aplan([], "weather in Paris and Tokyo"))
+    result = asyncio.run(
+        planner.aplan(
+            [Message.user("weather in Paris and Tokyo")],
+            Message.user("weather in Paris and Tokyo"),
+            step=0,
+            generation_options={},
+        )
+    )
 
     assert isinstance(result, ToolCallBatch)
     assert [a.tool_input for a in result.actions] == [{"q": "Paris"}, {"q": "Tokyo"}]
-    llm.ainvoke.assert_awaited_once()
 
 
 # Parser hardening.
@@ -143,6 +143,7 @@ def test_empty_thought_is_accepted():
     result = _parser()._parse_response(
         '{"thought": "", "actions": [{"tool_name": "calc", "tool_input": {"q": "1+1"}}]}'
     )
+    assert isinstance(result, ToolCallBatch) and result.thought is not None
     assert result.thought.text == ""
     assert result.actions[0].tool_name == "calc"
 
@@ -157,15 +158,15 @@ def test_non_string_tool_name_raises_planner_parse_error():
 def test_an_unresolved_tool_name_is_named_bounded_in_memory():
     from fairlib.core.json_utils import MAX_QUOTED_KEY_CHARS
 
-    msg = _parser().format_observation_for_memory("n" * 5000, "refused")
-    assert msg.content.startswith('<observation tool="')
-    name = msg.content.split('tool="', 1)[1].split('">', 1)[0]
+    msg = _parser().render_observation("n" * 5000, "refused", "c1")
+    assert msg.text.startswith('<observation tool="')
+    name = msg.text.split('tool="', 1)[1].split('">', 1)[0]
     assert len(name) <= MAX_QUOTED_KEY_CHARS
-    assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in msg.content
-    assert msg.content.endswith('">\nrefused\n</observation>')
+    assert "n" * (MAX_QUOTED_KEY_CHARS + 1) not in msg.text
+    assert msg.text.endswith('">\nrefused\n</observation>')
 
 
 def test_a_registered_tool_name_is_named_unchanged_in_memory():
     name = "t" * 64
-    msg = _parser().format_observation_for_memory(name, "42")
-    assert msg.content == f'<observation tool="{name}">\n42\n</observation>'
+    msg = _parser().render_observation(name, "42", "c1")
+    assert msg.text == f'<observation tool="{name}">\n42\n</observation>'

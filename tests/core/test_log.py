@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/core/test_log.py
 """fairlib.core.log: module loggers with the opt-in safe_logs filter."""
 
 import logging
@@ -330,7 +330,7 @@ def _render(logger_name: str, msg, *args, **kwargs) -> str:
     logger = get_logger(logger_name)
     records: list[logging.LogRecord] = []
     handler = logging.Handler()
-    handler.emit = records.append  # type: ignore[method-assign]
+    handler.emit = records.append  # pyright: ignore[reportAttributeAccessIssue]
     logger.addHandler(handler)
     logger.propagate = False
     try:
@@ -442,3 +442,42 @@ def test_raising_mapping_arg_is_untouched_when_safe_logs_is_off():
     # Off is the shipped default: lazy formatting never reaches the poisoned key.
     rendered = _render("fairlib.test.log.rmap.off", "x=%(x)s", {"x": 1})
     assert rendered == "x=1"
+
+
+class _NamelessMeta(type):
+    @property
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
+        raise RuntimeError("hostile __name__")
+
+
+class _NamelessBoom(_Boom, metaclass=_NamelessMeta):
+    pass
+
+
+def test_on_never_raises_out_of_the_log_call_for_a_hostile_type_name(
+    caplog, safe_logs_on
+):
+    logger = get_logger("fairlib.test.log.nameless")
+    with caplog.at_level(logging.WARNING, logger="fairlib.test.log.nameless"):
+        logger.warning("val: %s %r", _NamelessBoom(), _NamelessBoom())
+    assert (
+        caplog.records[-1].getMessage()
+        == "val: <unrenderable object> <unrenderable object>"
+    )
+
+
+class _NamelessMappingMeta(type(Mapping)):
+    @property
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
+        raise RuntimeError("hostile __name__")
+
+
+class _NamelessRaisingMapping(_ZooRaisingMapping, metaclass=_NamelessMappingMeta):
+    pass
+
+
+def test_invariant_raising_mapping_arg_with_a_hostile_type_name(invariant_cap):
+    rendered = _render(
+        "fairlib.test.log.inv.rmap.nameless", "a=%(a)s", _NamelessRaisingMapping()
+    )
+    assert rendered == "a=<unrenderable object>"

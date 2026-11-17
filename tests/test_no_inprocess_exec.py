@@ -1,29 +1,33 @@
-# <NOT_REVIEWED>
+# tests/test_no_inprocess_exec.py
 """No shipped path runs code it was handed as text in the agent's process.
 
-An AST scan of fairlib/: the only reference to exec, eval or compile - by
+An AST scan of fairlib/: no file references exec, eval or compile - by
 bare name (called or bound to another name), as an attribute or item of
 builtins however the module is reached (an import alias, a name it is
 assigned to, sys.modules, an import by a constant name, vars or __dict__),
 imported from builtins under any name, or through getattr on builtins with
-any name, a computed one included - is in modules/security/code_run.py,
-whose entry point refuses to run unless its process is confined. code is
-never imported in fairlib/, and runpy and pytest only in
-modules/security/code_drivers.py, inside a driver and after its confinement
-check: each driver refuses to run unless its process is confined, as
-run_code does. pickle and marshal are never imported in the security package
-or core/sandbox.py, the code that reads what a child sends back, nor in the
+any name, a computed one included. code is never imported in fairlib/, and
+runpy and pytest only in modules/security/code_drivers.py, inside a driver
+and after its confinement check: each driver refuses to run unless its
+process is confined. pickle and marshal are never imported in the security package
+or core's sandbox, sandbox_worker, bounded_io, stream_run and managed_workspace
+modules, the code that drives a child and reads what it sends back, nor in the
 memory package, whose stores read index files from disk. A module is loaded
 from a file path (spec_from_file_location, exec_module, run_path) only by the
-sandbox worker, which loads fairlib's own confinement module, and by the
-script driver's run_path, which runs the model's file after that same check.
+sandbox launcher, which loads fairlib's own worker and confinement module, and
+by the script driver's run_path, which runs the model's file after that same
+check.
 
 Starting a process is held to a fixed set of files: the bounded runner that
-spawns every child, the selftest tool that proves a child's confinement,
-and the shell tool, which starts its command only inside its own isolated
-child. The shipped tools that run model-written text reach it only through
-a child: the run-Python tool and the code execution tool run their drivers
-through the manager's arun_bounded, and neither starts anything itself.
+spawns every child, its launcher, the selftest tool that proves a child's
+confinement, the conformance partners, whose minimal workspace starts the
+watcher of each command it runs, the workspace suite, whose agent death row
+spawns the agent it then kills and whose Python run row executes the ELF loader
+inside the backend's child, and the session store suite, whose crash row spawns
+the appending child it then kills. The shipped tools that run model-written text reach it
+only through their call's workspace: the shell runs its command by exec, the
+run-Python tool and the code execution tool run their drivers by
+run_entry_point, and none starts anything itself.
 """
 
 from __future__ import annotations
@@ -39,14 +43,20 @@ FAIRLIB = Path(fairlib.__file__).resolve().parent
 
 EXEC_NAMES = frozenset({"exec", "eval", "compile"})
 BUILTINS_NAMES = frozenset({"builtins", "__builtins__"})
-ALLOWED_EXEC_FILES = frozenset({Path("modules/security/code_run.py")})
 BANNED_EVERYWHERE = frozenset({"runpy", "code", "pytest", "_pytest"})
 FILE_LOAD_NAMES = frozenset({"spec_from_file_location", "exec_module", "run_path"})
-ALLOWED_FILE_LOAD_FILES = frozenset({Path("modules/security/sandbox_worker.py")})
+ALLOWED_FILE_LOAD_FILES = frozenset({Path("modules/security/sandbox_launcher.py")})
+SANDBOX_CODE_IN_CORE = (
+    "sandbox",
+    "sandbox_worker",
+    "bounded_io",
+    "stream_run",
+    "managed_workspace",
+)
 DRIVER_FILE = Path("modules/security/code_drivers.py")
 DRIVER_IMPORTS = frozenset({"runpy", "pytest"})
 DRIVER_FILE_LOADS = frozenset({".run_path"})
-DRIVER_CHECK = "_refuse_unconfined"
+DRIVER_CHECK = "_refuse_below_isolated"
 IMPORT_FUNCTIONS = frozenset({"__import__", "import_module"})
 BANNED_IN_SANDBOX_CODE = frozenset({"pickle", "marshal"})
 
@@ -85,14 +95,27 @@ PROCESS_CALLS = frozenset(
 ALLOWED_PROCESS_FILES = frozenset(
     {
         Path("modules/security/bounded_runner.py"),
+        Path("modules/security/sandbox_launcher.py"),
         Path("modules/security/sandbox_selftest.py"),
-        Path("modules/action/tools/builtin_tools/shell_tool.py"),
+        Path("conformance/partners.py"),
+        Path("conformance/session_stores.py"),
+        Path("conformance/workspaces.py"),
+        Path("core/session_log.py"),
     }
 )
 
 
 def _sources() -> list[Path]:
     return sorted(FAIRLIB.rglob("*.py"))
+
+
+def _is_message_factory(node: ast.Attribute) -> bool:
+    """Whether node is Message.system, the factory for a system turn, not os.system."""
+    return (
+        node.attr == "system"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "Message"
+    )
 
 
 def _is_builtins(node: ast.AST, modules: frozenset[str]) -> bool:
@@ -209,7 +232,7 @@ def _imported_roots(tree: ast.AST) -> list[tuple[int, str]]:
             roots.extend((node.lineno, a.name.split(".")[0]) for a in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             roots.append((node.lineno, node.module.split(".")[0]))
-        else:
+        elif isinstance(node, ast.Call):
             name = _constant_import(node)
             if name is not None:
                 roots.append((node.lineno, name.split(".")[0]))
@@ -257,25 +280,17 @@ def _file_loads(tree: ast.AST) -> list[tuple[int, str]]:
 
 def test_the_scan_sees_the_whole_package() -> None:
     names = {path.relative_to(FAIRLIB) for path in _sources()}
-    assert ALLOWED_EXEC_FILES <= names
+    assert DRIVER_FILE in names
     assert len(names) > 100
 
 
-def test_code_run_is_the_only_exec_site() -> None:
+def test_no_shipped_file_runs_text_by_exec_eval_or_compile() -> None:
     offenders: list[str] = []
     for path in _sources():
         relative = path.relative_to(FAIRLIB)
-        if relative in ALLOWED_EXEC_FILES:
-            continue
         for line, spelling in _exec_calls(ast.parse(path.read_text(), str(path))):
             offenders.append(f"{relative}:{line}: {spelling}")
     assert offenders == []
-
-
-def test_code_run_calls_exec_on_compiled_source_once() -> None:
-    path = FAIRLIB / "modules/security/code_run.py"
-    calls = sorted(name for _, name in _exec_calls(ast.parse(path.read_text())))
-    assert calls == ["compile", "exec"]
 
 
 @pytest.mark.parametrize(
@@ -337,7 +352,7 @@ def test_the_import_scan_catches_every_spelling(source: str, root: str) -> None:
     assert [name for _, name in _imported_roots(ast.parse(source))] == [root]
 
 
-def test_only_the_sandbox_worker_loads_a_module_from_a_file() -> None:
+def test_only_the_sandbox_launcher_loads_a_module_from_a_file() -> None:
     loading = {
         path.relative_to(FAIRLIB)
         for path in _sources()
@@ -418,7 +433,7 @@ def test_the_drivers_import_runpy_and_pytest_only_after_their_confinement_check(
 
 def test_pickle_and_marshal_stay_out_of_the_sandbox_code() -> None:
     scoped = sorted((FAIRLIB / "modules/security").rglob("*.py"))
-    scoped.append(FAIRLIB / "core/sandbox.py")
+    scoped += [FAIRLIB / f"core/{name}.py" for name in SANDBOX_CODE_IN_CORE]
     offenders = [
         f"{path.relative_to(FAIRLIB)}:{line}: {root}"
         for path in scoped
@@ -456,7 +471,11 @@ def _process_sites(tree: ast.AST) -> list[tuple[int, str]]:
                 for alias in node.names
                 if alias.name in PROCESS_CALLS
             )
-        elif isinstance(node, ast.Attribute) and node.attr in PROCESS_CALLS:
+        elif (
+            isinstance(node, ast.Attribute)
+            and node.attr in PROCESS_CALLS
+            and not _is_message_factory(node)
+        ):
             found.append((node.lineno, f".{node.attr}"))
         elif (
             isinstance(node, ast.Call)
@@ -467,7 +486,7 @@ def _process_sites(tree: ast.AST) -> list[tuple[int, str]]:
             and node.args[1].value in PROCESS_CALLS
         ):
             found.append((node.lineno, f"getattr({node.args[1].value!r})"))
-        else:
+        elif isinstance(node, ast.Call):
             name = _constant_import(node)
             if name is not None and name.split(".")[0] in PROCESS_MODULES:
                 found.append((node.lineno, f"import {name}"))
@@ -481,6 +500,102 @@ def test_only_the_known_files_start_processes() -> None:
         if _process_sites(ast.parse(path.read_text(), str(path)))
     }
     assert starting == ALLOWED_PROCESS_FILES
+
+
+def test_the_launcher_starts_a_process_only_at_its_two_forks_and_its_exec() -> None:
+    """A new start in the launcher, which runs unconfined, is named here first."""
+    launcher = FAIRLIB / "modules/security/sandbox_launcher.py"
+    sites = [name for _, name in _process_sites(ast.parse(launcher.read_text()))]
+    assert sorted(sites) == [".execvpe", ".fork", ".fork"]
+
+
+def test_the_partners_start_a_process_only_at_the_minimal_workspace_watcher() -> None:
+    partners = FAIRLIB / "conformance/partners.py"
+    sites = [name for _, name in _process_sites(ast.parse(partners.read_text()))]
+    assert sites == [".create_subprocess_exec"]
+
+
+def test_the_workspace_suite_starts_a_process_only_from_a_spawn_context() -> None:
+    """The agent death row starts the agent it kills by spawn, never by a fork.
+
+    The one other start is the Python run row's, inside the backend's child: its
+    entry point executes the ELF loader, which the run is held to reach.
+    """
+    suite = FAIRLIB / "conformance/workspaces.py"
+    tree = ast.parse(suite.read_text())
+    assert sorted(name for _, name in _process_sites(tree)) == [
+        "import multiprocessing",
+        "import subprocess",
+    ]
+    (entry,) = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+        and any(
+            isinstance(inner, ast.Import)
+            and any(alias.name == "subprocess" for alias in inner.names)
+            for inner in ast.walk(node)
+        )
+    ]
+    assert entry.name == "_reach_what_it_starts_from"
+    contexts = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get_context"
+    ]
+    assert [ast.literal_eval(call.args[0]) for call in contexts] == ["spawn"]
+
+
+def test_the_session_log_starts_no_process_its_fork_being_the_stores() -> None:
+    """The only fork site in the session log is SessionLog.fork calling its store's fork."""
+    log = FAIRLIB / "core/session_log.py"
+    tree = ast.parse(log.read_text())
+    assert {name for _, name in _process_sites(tree)} == {".fork"}
+    forks = [
+        node.func
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "fork"
+    ]
+    assert forks and {ast.unparse(func.value) for func in forks} == {"self._store"}
+
+
+def test_the_session_store_suite_starts_a_process_only_from_a_spawn_context() -> None:
+    """The crash row starts the child it kills by spawn, never by a fork.
+
+    The fork sites the scan finds are calls of the store contract's fork member
+    on the subject, never of os.
+    """
+    suite = FAIRLIB / "conformance/session_stores.py"
+    tree = ast.parse(suite.read_text())
+    assert {name for _, name in _process_sites(tree)} == {
+        "import multiprocessing",
+        ".fork",
+    }
+    forks = [
+        node.func
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "fork"
+    ]
+    assert forks and {ast.unparse(func.value) for func in forks} == {"store"}
+    contexts = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get_context"
+    ]
+    assert [ast.literal_eval(call.args[0]) for call in contexts] == ["spawn"]
+
+
+def test_the_worker_in_core_starts_no_process() -> None:
+    worker = FAIRLIB / "core/sandbox_worker.py"
+    assert _process_sites(ast.parse(worker.read_text())) == []
 
 
 @pytest.mark.parametrize(
@@ -509,3 +624,10 @@ def test_only_the_known_files_start_processes() -> None:
 )
 def test_the_process_scan_catches_every_spelling(source: str, spelling: str) -> None:
     assert [name for _, name in _process_sites(ast.parse(source))] == [spelling]
+
+
+def test_the_message_factory_for_a_system_turn_starts_no_process() -> None:
+    assert _process_sites(ast.parse("Message.system('x')")) == []
+    assert [name for _, name in _process_sites(ast.parse("messages.system('x')"))] == [
+        ".system"
+    ]

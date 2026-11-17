@@ -1,4 +1,3 @@
-# <NOT_REVIEWED>
 # Routes of the evaluation grid: one model alias per route, read by
 # fairlib.evaluation.composition through ModelManager. This document holds
 # only the sections ModelManager reads: api_keys, models, default_model and
@@ -8,7 +7,7 @@
 # singleton, loaded from the file FAIR_LLM_SETTINGS names or the packaged
 # settings.yml. Decoding is greedy on every route: do_sample off on
 # HuggingFace, temperature 0 with a fixed seed on Ollama and Gemini. The local
-# adapters capture the exact prompt text their model reads
+# routes capture the exact prompt text their model reads
 # (capture_rendered_prompt) so each call's rendered prompt reaches the grid on
 # ModelRequestEvent.
 # gemini-flash reads its key from GEMINI_API_KEY in the environment.
@@ -26,8 +25,7 @@ models:
     model_name: Qwen/Qwen2.5-14B-Instruct
     max_tokens: 1024
     kwargs:
-      options:
-        do_sample: false
+      do_sample: false
       capture_rendered_prompt: true
 
   hf-qwen25-7b:
@@ -35,8 +33,7 @@ models:
     model_name: Qwen/Qwen2.5-7B-Instruct
     max_tokens: 1024
     kwargs:
-      options:
-        do_sample: false
+      do_sample: false
       capture_rendered_prompt: true
 
   hf-gemma3-12b:
@@ -44,8 +41,7 @@ models:
     model_name: google/gemma-3-12b-it
     max_tokens: 1024
     kwargs:
-      options:
-        do_sample: false
+      do_sample: false
       capture_rendered_prompt: true
 
   ollama-qwen25-14b:

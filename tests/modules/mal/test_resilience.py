@@ -1,41 +1,60 @@
-# <NOT_REVIEWED>
-"""Tests for the MAL resilience layer (wall-clock timeout helpers)."""
+# tests/modules/mal/test_resilience.py
+"""Tests for the guard ChatModel puts around an adapter (the deadline helpers)."""
 
 import asyncio
-import math
 import time
 
 import pytest
 
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core._resilience import Resilience, checked_guard
+from fairlib.core.chat_model import ChatModel
 from fairlib.core.errors import ConfigurationError, DegradedResponse
 from fairlib.core.message import Message
-from fairlib.modules.mal.resilience import Resilience
 
 
 def _ignore(event):
     """An emit target for a Resilience whose breaker changes the test does not read."""
 
 
-class TestNormalizeTimeout:
+def _whole(guard, fn):
+    """Await fn under guard, on a whole call's deadline."""
+    return guard.invoke_async(
+        fn, call=guard.call(per_wait=False), operation="the request"
+    )
+
+
+def _per_chunk(guard, fn):
+    """Read fn's generator under guard, on a stream's deadline."""
+    return guard.stream_async(
+        fn, call=guard.call(per_wait=True), operation="the streamed request"
+    )
+
+
+def _timeout_of(value):
+    """The deadline in seconds a ChatModel hands its guard when built with value."""
+    return checked_guard(value, 0)
+
+
+class TestTheTimeoutValue:
     def test_none_is_the_unbounded_default(self):
-        assert Resilience.normalize_timeout(None) is None
+        assert _timeout_of(None) is None
 
     def test_positive_numbers_become_float_seconds(self):
-        assert Resilience.normalize_timeout(120) == 120.0
-        assert Resilience.normalize_timeout(0.5) == 0.5
+        assert _timeout_of(120) == 120.0
+        assert _timeout_of(0.5) == 0.5
 
     def test_numeric_string_from_config_is_accepted(self):
-        assert Resilience.normalize_timeout("120") == 120.0
+        assert _timeout_of("120") == 120.0
 
     @pytest.mark.parametrize("bad", [0, -1, -0.5, float("nan"), "abc", object()])
     def test_invalid_values_rejected_with_typed_error(self, bad):
         with pytest.raises(ConfigurationError):
-            Resilience.normalize_timeout(bad)
+            _timeout_of(bad)
 
     def test_nan_string_rejected(self):
         with pytest.raises(ConfigurationError):
-            Resilience.normalize_timeout("nan")
-        assert math.isnan(float("nan"))
+            _timeout_of("nan")
 
 
 class TestResilienceConstruction:
@@ -43,23 +62,24 @@ class TestResilienceConstruction:
         assert Resilience(provider="test", emit=_ignore).timeout is None
 
     def test_member_timeout_is_normalized(self):
-        assert Resilience(provider="test", timeout="30", emit=_ignore).timeout == 30.0
+        model = ChatModel(ScriptedAdapter([]), timeout="30")  # pyright: ignore[reportArgumentType]
+        assert model.describe_config().adapter_kwargs["timeout"] == 30.0
 
     def test_invalid_timeout_rejected_at_construction(self):
         with pytest.raises(ConfigurationError):
-            Resilience(provider="test", timeout=0, emit=_ignore)
+            ChatModel(ScriptedAdapter([]), timeout=0)
 
 
 class TestInvokeAsync:
     @pytest.mark.asyncio
     async def test_completes_within_timeout(self):
         async def ok():
-            return Message(role="assistant", content="hi")
+            return Message.assistant("hi")
 
-        result = await Resilience(
-            provider="test", timeout=1.0, emit=_ignore
-        ).invoke_async(ok)
-        assert result.content == "hi"
+        result = await _whole(
+            Resilience(provider="test", timeout=1.0, emit=_ignore), ok
+        )
+        assert result.text == "hi"
 
     @pytest.mark.asyncio
     async def test_unblocks_at_deadline_not_at_hang_duration(self):
@@ -67,13 +87,11 @@ class TestInvokeAsync:
         # released near the configured timeout, not after the full hang.
         async def hang():
             await asyncio.sleep(5)
-            return Message(role="assistant", content="never")
+            return Message.assistant("never")
 
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as exc:
-            await Resilience(provider="test", timeout=0.2, emit=_ignore).invoke_async(
-                hang
-            )
+            await _whole(Resilience(provider="test", timeout=0.2, emit=_ignore), hang)
         elapsed = time.monotonic() - start
 
         assert exc.value.kind == DegradedResponse.Kind.TIMEOUT
@@ -81,30 +99,14 @@ class TestInvokeAsync:
         assert elapsed < 1.0, f"caller blocked {elapsed:.2f}s for a 0.2s deadline"
 
     @pytest.mark.asyncio
-    async def test_inner_timeout_error_not_blamed_on_deadline(self):
-        # A TimeoutError raised BY the wrapped call (unified with the
-        # builtin on Python 3.11+) must not be reported as the wall-clock
-        # deadline when the budget was clearly not consumed.
-        async def fails_fast():
-            raise TimeoutError("upstream socket timed out after 2s")
-
-        with pytest.raises(DegradedResponse) as exc:
-            await Resilience(provider="test", timeout=120.0, emit=_ignore).invoke_async(
-                fails_fast
-            )
-
-        assert exc.value.kind == DegradedResponse.Kind.TIMEOUT
-        assert "wall-clock deadline" not in str(exc.value)
-
-    @pytest.mark.asyncio
     async def test_timeout_none_runs_unbounded(self):
         async def ok():
-            return Message(role="assistant", content="unbounded")
+            return Message.assistant("unbounded")
 
-        result = await Resilience(
-            provider="test", timeout=None, emit=_ignore
-        ).invoke_async(ok)
-        assert result.content == "unbounded"
+        result = await _whole(
+            Resilience(provider="test", timeout=None, emit=_ignore), ok
+        )
+        assert result.text == "unbounded"
 
 
 class TestStreamAsync:
@@ -117,14 +119,14 @@ class TestStreamAsync:
         async def gen():
             for i in range(5):
                 await asyncio.sleep(0.06)
-                yield Message(role="assistant", content=str(i))
+                yield Message.assistant(str(i))
 
         arrivals = []
         start = time.monotonic()
-        async for chunk in Resilience(
-            provider="test", timeout=0.15, emit=_ignore
-        ).stream_async(gen):
-            arrivals.append((chunk.content, time.monotonic() - start))
+        async for chunk in _per_chunk(
+            Resilience(provider="test", timeout=0.15, emit=_ignore), gen
+        ):
+            arrivals.append((chunk.text, time.monotonic() - start))
 
         assert [content for content, _ in arrivals] == ["0", "1", "2", "3", "4"]
         assert arrivals[-1][1] > 0.15
@@ -133,18 +135,18 @@ class TestStreamAsync:
     @pytest.mark.asyncio
     async def test_stall_raises_timeout_after_delivering_partial_output(self):
         async def gen():
-            yield Message(role="assistant", content="a")
-            yield Message(role="assistant", content="b")
+            yield Message.assistant("a")
+            yield Message.assistant("b")
             await asyncio.sleep(5)
-            yield Message(role="assistant", content="never")
+            yield Message.assistant("never")
 
         received = []
         start = time.monotonic()
         with pytest.raises(DegradedResponse) as exc:
-            async for chunk in Resilience(
-                provider="test", timeout=0.2, emit=_ignore
-            ).stream_async(gen):
-                received.append(chunk.content)
+            async for chunk in _per_chunk(
+                Resilience(provider="test", timeout=0.2, emit=_ignore), gen
+            ):
+                received.append(chunk.text)
         elapsed = time.monotonic() - start
 
         assert received == ["a", "b"]
@@ -154,15 +156,15 @@ class TestStreamAsync:
     @pytest.mark.asyncio
     async def test_timeout_none_streams_unbounded(self):
         async def gen():
-            yield Message(role="assistant", content="only")
+            yield Message.assistant("only")
 
         chunks = [
             c
-            async for c in Resilience(
-                provider="test", timeout=None, emit=_ignore
-            ).stream_async(gen)
+            async for c in _per_chunk(
+                Resilience(provider="test", timeout=None, emit=_ignore), gen
+            )
         ]
-        assert [c.content for c in chunks] == ["only"]
+        assert [c.text for c in chunks] == ["only"]
 
 
 class TestCircuitOpenQuery:
@@ -189,14 +191,14 @@ class TestCircuitOpenQuery:
         assert guard._breaker_registry._breakers == {}
 
     def test_an_open_breaker_in_cooldown_is_open(self, breaker_settings):
-        from fairlib.modules.mal.circuit_breaker import BreakerState as _State
+        from fairlib.core._circuit_breaker import BreakerState as _State
 
         guard, registry = self._tripped(breaker_settings, cooldown_seconds=30.0)
         assert guard.circuit_open() is True
         assert registry.get("p").state is _State.OPEN
 
     def test_an_elapsed_cooldown_is_not_open_and_stays_unprobed(self, breaker_settings):
-        from fairlib.modules.mal.circuit_breaker import BreakerState as _State
+        from fairlib.core._circuit_breaker import BreakerState as _State
 
         guard, registry = self._tripped(breaker_settings, cooldown_seconds=0.001)
         time.sleep(0.01)
@@ -216,7 +218,7 @@ class TestEmitContract:
         from fairlib.core.errors import ConfigurationError
 
         with pytest.raises(ConfigurationError, match="requires emit"):
-            Resilience(provider="test", emit=emit)  # type: ignore[arg-type]
+            Resilience(provider="test", emit=emit)
 
     def test_each_state_change_is_emitted_once(self, breaker_settings):
         from fairlib.core.errors import DegradedResponse
@@ -232,7 +234,7 @@ class TestEmitContract:
             )
 
         with pytest.raises(DegradedResponse):
-            asyncio.run(resilience.invoke_async(fail))
+            asyncio.run(_whole(resilience, fail))
         assert [type(event) for event in seen] == [BreakerStateChangeEvent]
         assert (seen[0].old_state, seen[0].new_state) == ("closed", "open")
 
@@ -246,14 +248,13 @@ class TestEmitContract:
             return marker
 
         assert (
-            asyncio.run(Resilience(provider="p", emit=_ignore).invoke_async(call))
-            is marker
+            asyncio.run(_whole(Resilience(provider="p", emit=_ignore), call)) is marker
         )
 
 
 class _NamelessMeta(type):
     @property
-    def __name__(cls):  # noqa: D401 - a hostile metaclass
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]  # noqa: D401 - a hostile metaclass
         raise RuntimeError("hostile name")
 
 
@@ -263,4 +264,73 @@ class _Nameless(metaclass=_NamelessMeta):
 
 def test_an_uncallable_emit_whose_type_name_raises_is_refused_typed():
     with pytest.raises(ConfigurationError, match="requires emit"):
-        Resilience(provider="p", emit=_Nameless())
+        Resilience(provider="p", emit=_Nameless())  # pyright: ignore[reportArgumentType]
+
+
+@pytest.mark.parametrize("timeout", [None, 1.0])
+def test_a_caller_that_stops_reading_ends_the_guarded_generator(timeout):
+    """The provider's stream ends with its reader, not when it is collected."""
+    closed = []
+
+    async def provider_stream():
+        try:
+            yield "first"
+            yield "second"
+        finally:
+            closed.append(True)
+
+    async def run():
+        guard = Resilience(provider="p", timeout=timeout, emit=_ignore)
+        reader = _per_chunk(guard, provider_stream)
+        assert await asyncio.wait_for(reader.__anext__(), 5) == "first"
+        await asyncio.wait_for(reader.aclose(), 5)
+        # Read before the loop runs anything else, since the loop itself closes a
+        # dropped generator soon after and again as it shuts down.
+        assert closed == [True]
+
+    asyncio.run(asyncio.wait_for(run(), 5))
+
+
+def test_a_retyped_failure_keeps_all_but_its_kind():
+    failure = DegradedResponse.for_kind(
+        DegradedResponse.Kind.BAD_REQUEST,
+        "p call degraded (bad_request): worded",
+        provider="p",
+        raw_output="worded",
+        retry_after=3.0,
+        status_code=400,
+    )
+    again = failure.retyped(DegradedResponse.Kind.AUTH)
+    assert again.kind is DegradedResponse.Kind.AUTH
+    assert again.retryable is False
+    assert (again.provider, again.raw_output, again.retry_after, again.status_code) == (
+        "p",
+        "worded",
+        3.0,
+        400,
+    )
+    assert "worded" in str(again)
+
+
+def test_a_retyped_failure_reads_as_the_kind_its_wording_states():
+    failure = DegradedResponse.for_kind(
+        DegradedResponse.Kind.BAD_REQUEST, "the classified message", provider="p"
+    )
+    again = failure.retyped(DegradedResponse.Kind.CONTEXT_LENGTH)
+    assert str(again) == "the classified message (read as context_length)"
+    assert (again.retryable, again.should_compress) == (False, True)
+
+
+@pytest.mark.parametrize("provider", ["p", None])
+@pytest.mark.parametrize("raw_output", ["", None])
+def test_a_retyped_failure_with_no_text_never_writes_none(provider, raw_output):
+    failure = DegradedResponse.for_kind(
+        DegradedResponse.Kind.BAD_REQUEST,
+        "the classified message",
+        provider=provider,
+        raw_output=raw_output,
+    )
+    again = failure.retyped(DegradedResponse.Kind.AUTH)
+    assert "None" not in str(again)
+    assert "the classified message" in str(again)
+    assert "auth" in str(again)

@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/modules/planning/test_render_system_prompt.py
 """render_system_prompt: the one-call transparency view of the full prompt.
 
 The builder holds only application content; this method shows everything
@@ -9,16 +9,19 @@ reassemble the prompt from code and content by hand.
 
 import pytest
 
-from fairlib.core.interfaces.planner import ReplyFormat
-from fairlib.core.interfaces.tools import (
-    AbstractTool,
+from fairlib.conformance.partners import ScriptedAdapter
+from fairlib.core.chat_model import ChatModel
+from fairlib.core.interfaces.tools import AbstractTool
+from fairlib.core.message import Message
+from fairlib.core.tool_registry import ToolRegistry
+from fairlib.core.types import (
     SideEffect,
     StringInput,
     TextResult,
+    ToolCallContext,
     ToolOutput,
 )
-from fairlib.modules.action.tools.registry import ToolRegistry
-from fairlib.modules.planning.react_planner import ReActPlanner
+from fairlib.modules.planning.react_planner import ReActPlanner, ReplyFormat
 
 
 class _EchoTool(AbstractTool):
@@ -28,7 +31,9 @@ class _EchoTool(AbstractTool):
     output_schema = TextResult
     side_effect = SideEffect.READ_ONLY
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:
+    async def acall(
+        self, tool_input: StringInput, context: ToolCallContext
+    ) -> ToolOutput:
         return TextResult(result=tool_input.input)
 
 
@@ -43,7 +48,11 @@ def test_render_contains_app_content_mandatory_rules_and_catalog():
     registry.register_tool(_EchoTool())
     builder = PromptBuilder()
     builder.role_definition = RoleDefinition("An app-supplied test role.")
-    planner = ReActPlanner(llm=None, tool_registry=registry, prompt_builder=builder)
+    planner = ReActPlanner(
+        llm=ChatModel(ScriptedAdapter([])),
+        tool_registry=registry,
+        prompt_builder=builder,
+    )
 
     rendered = planner.render_system_prompt()
 
@@ -61,7 +70,7 @@ def test_render_of_bare_planner_is_contract_and_catalog_only():
     # time line, no examples, no workflow text.
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
-    planner = ReActPlanner(llm=None, tool_registry=registry)
+    planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
 
     rendered = planner.render_system_prompt()
 
@@ -77,15 +86,15 @@ def test_render_of_bare_planner_is_contract_and_catalog_only():
 def test_render_matches_what_plan_sends():
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
-    planner = ReActPlanner(llm=None, tool_registry=registry)
+    planner = ReActPlanner(llm=ChatModel(ScriptedAdapter([])), tool_registry=registry)
 
     rendered = planner.render_system_prompt()
-    system_msg = planner._prepare_and_build_messages([], "hi")[0]
+    system_msg = planner._prepare_and_build_messages([], Message.user("hi"))[0]
 
     # With the time line off by default the view and the sent prompt are the
     # same bytes, whole.
     assert system_msg.role == "system"
-    assert rendered == system_msg.content
+    assert rendered == system_msg.text
 
 
 def _rendered(**settings) -> str:
@@ -93,7 +102,7 @@ def _rendered(**settings) -> str:
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
     return ReActPlanner(
-        llm=None, tool_registry=registry, **settings
+        llm=ChatModel(ScriptedAdapter([])), tool_registry=registry, **settings
     ).render_system_prompt()
 
 
@@ -168,17 +177,17 @@ def test_react_states_the_first_and_last_character_rule_once():
 
 
 def test_a_constrained_key_value_call_states_the_rule_once():
-    from tests.modules.planning.scripted_model import SchemaReplyModel
+    from tests.modules.planning.scripted_model import schema_reply_model
 
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
     planner = ReActPlanner(
-        llm=SchemaReplyModel("{}"),
+        llm=schema_reply_model("{}"),
         tool_registry=registry,
         reply_format=ReplyFormat.KEY_VALUE,
     )
     assert planner._call_path().constrained
-    rendered = planner._prepare_and_build_messages([], "hi")[0].content
+    rendered = planner._prepare_and_build_messages([], Message.user("hi"))[0].text
     _assert_states_the_rule_once(rendered)
 
 
@@ -226,7 +235,11 @@ def test_the_json_rules_are_one_text_for_every_count(count):
         assert (
             lines.count(
                 f"A turn holds at most {count} actions. An input can use only results "
-                "you have already seen in an observation."
+                "you have already seen in an observation. Calls that do not need each "
+                "other's results go in the same turn. For example, two such calls in "
+                'one turn: {"thought": "[your reasoning]", "actions": [{"tool_name": '
+                '"[a tool]", "tool_input": [its input]}, {"tool_name": "[another '
+                'tool]", "tool_input": [its input]}]}'
             )
             == 1
         )

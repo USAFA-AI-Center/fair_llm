@@ -1,4 +1,4 @@
-# <NOT_REVIEWED>
+# tests/core/test_tool_observations.py
 """What a tool failure shows the model when its bounded run reached a bound."""
 
 from fairlib.core.errors import ResourceExhaustedError
@@ -14,7 +14,7 @@ def test_the_observation_prints_the_partial_output():
         stdout="the partial answer",
         stderr="a warning line",
     )
-    text = error.render_observation()
+    text = error.failure_text()
     assert "the partial answer" in text
     assert "a warning line" in text
     assert "the partial answer" not in str(error)
@@ -51,3 +51,12 @@ def test_the_repeated_call_note_quotes_a_tool_name_as_an_observation_does():
     assert not any(char in quoted for char in '"<>')
     assert len(quoted) < len(name)
     assert observation_text(name, "ok").startswith(f'<observation tool="{quoted}">')
+
+
+def test_a_withheld_result_says_the_call_ran_and_its_result_is_withheld():
+    from fairlib.core.tool_observations import withheld_tool_observation
+
+    assert withheld_tool_observation("read_file") == (
+        "The call to tool 'read_file' ran, but its result is withheld: it holds "
+        "text the security screen does not allow."
+    )

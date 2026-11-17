@@ -1,4 +1,4 @@
-# <REVIEWED_APPROVED>
+# demos/reliability/demo_action_verifier.py
 """
 An action verifier checks the file an edit left on disk.
 
@@ -20,8 +20,8 @@ Teaches:
         one the agent was built with
     - VerificationContext and VerificationResult: the call's typed output
         (here an EditResult) in, approve or reject out
-    - ActionVerificationEvent: each verification and the feedback the agent
-        reads
+    - ActionVerificationEvent: each decision the verifier returns and the
+        feedback the agent reads
     - ActionVerificationError: raised when the verifier itself raises; the
         run ends at once, and the cause is on __cause__
 
@@ -33,8 +33,8 @@ You will see:
 
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
-    - Hardware: a GPU with about 30 GB
-    - Model: qwen25-14b; set FAIR_LLM_DEMO_MODEL to override
+    - Hardware: two GPUs, about 60 GB in total
+    - Model: qwen3-coder-30b; set FAIR_LLM_DEMO_MODEL to override
 
 Run:
     python demos/reliability/demo_action_verifier.py
@@ -52,6 +52,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from fairlib import (
     ActionVerificationError,
     ActionVerificationEvent,
+    ChatModel,
     EditFileTool,
     EditResult,
     HuggingFaceAdapter,
@@ -65,12 +66,10 @@ from fairlib import (
     ToolRegistry,
     VerificationContext,
     VerificationResult,
-    WorkingMemory,
+    WindowCompactor,
 )
 
-# Default matches demos/file_tools/demo_write_run_fix.py, which also edits files;
-# override with FAIR_LLM_DEMO_MODEL.
-MODEL_NAME = os.environ.get("FAIR_LLM_DEMO_MODEL", "qwen25-14b")
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "qwen3-coder-30b")
 
 # The settings file the demo writes for the agent to change.
 SETTINGS = {
@@ -181,15 +180,14 @@ def _on_verification(event: ActionVerificationEvent) -> None:
     print(f"  [verify] {event.tool_name} {status}")
     if not event.passed:
         # On a rejection the agent reads this feedback appended to the
-        # observation. A verifier that raises fires the event too, with the
-        # error's text as feedback, and then the run ends.
+        # observation.
         print(f"    feedback: {event.feedback}")
 
 
 async def main() -> None:
     print(f"Loading local model {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 1024, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 1024}
     )
 
     with tempfile.TemporaryDirectory(prefix="service_settings_") as tmp:
@@ -215,7 +213,7 @@ async def main() -> None:
             llm=llm,
             planner=planner,
             tool_executor=ToolExecutor(tool_registry),
-            memory=WorkingMemory(max_size=30),
+            compactor=WindowCompactor(30),
             max_steps=12,
             action_verifier=check.verify,  # here we pass the callable verifying all tool outputs
         )
@@ -245,7 +243,7 @@ async def main() -> None:
         # The same request on a fresh settings.json, with a verifier passed
         # to arun. It replaces check.verify for this run only.
         write_settings(folder)
-        agent.memory.clear()
+        await agent.session_log.reset()
         print(f"\nYou: {QUESTION}   (verified by check.verify_unguarded)")
         try:
             answer = await agent.arun(QUESTION, action_verifier=check.verify_unguarded)

@@ -1,4 +1,3 @@
-<!-- <NOT_REVIEWED> -->
 # Security policy
 
 fair-llm (imported as `fairlib`) is an agent framework that runs tools, model
@@ -59,7 +58,7 @@ In scope: the fairlib package as published, including
   and `IsolationLevel.ISOLATED`), including reading, writing or executing
   outside the paths a tool is granted;
 - bypassing a capability grant or the egress allowlist of
-  `BasicSecurityManager` when a `CapabilityBag` or an allowlist is configured;
+  `SecurityManager` when a `CapabilityBag` or an allowlist is configured;
 - path traversal in the rooted file tools;
 - an API key or secret reaching a place fairlib documents it does not reach
   (an isolated child, a log line, a trace, an event);

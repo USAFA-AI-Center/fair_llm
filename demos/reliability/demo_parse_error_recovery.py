@@ -1,14 +1,15 @@
-# <NOT_REVIEWED>
+# demos/reliability/demo_parse_error_recovery.py
 """
 A reply that breaks the planner's format is corrected and retried, until the attempts run out.
 
 Overview:
     The planner asks the model for a reply in a fixed format and reads it
     strictly. When a reply breaks that format, the planner raises
-    PlannerParseError and the agent does not give up: it sends the model a
-    correction that carries the parse error's own wording, then runs the
-    planner again. max_parse_attempts bounds how many consecutive replies may
-    fail; past it, arun raises the PlannerParseError to your code.
+    PlannerParseError and the agent does not give up: the error's message
+    states the reply block the format requires and is the correction the
+    model reads after a one-line frame, and the agent runs the planner
+    again. max_parse_attempts bounds how many consecutive replies may fail;
+    past it, arun raises the PlannerParseError to your code.
 
     A small model asked to explain photosynthesis breaks the key-value
     format on its own: it answers in one plain sentence, with none of the
@@ -28,10 +29,10 @@ Teaches:
         in the key-value format and a reply that breaks it is refused
     - PlannerParseErrorEvent: one per failed reply, with attempt (1 on the
         first consecutive failure, 2 on the second), will_retry (True when
-        the agent will correct and run the planner again), raw_output and
-        missing_labels
-    - the correction: a user turn carrying the parse error's wording and
-        CORRECTION_MARKER_KEY in its metadata, kept in memory
+        the agent will correct and run the planner again) and raw_output
+    - the correction: a user turn holding the agent's frame and the parse
+        error's message, with Provenance.CORRECTION as its provenance, kept
+        in the session log
     - SimpleAgent(max_parse_attempts=...): None reads
         agent.max_parse_attempts (2 in settings.yml); max_steps sits above
         it, because a retry needs a step left
@@ -47,7 +48,8 @@ You will see:
 Prerequisites:
     - Packages: pip install "fair-llm[local]"
     - Hardware: a GPU with about 4 GB
-    - Model: Qwen/Qwen2.5-1.5B-Instruct, small enough to break the reply
+    - Model: Qwen/Qwen2.5-1.5B-Instruct (set FAIR_LLM_DEMO_MODEL to override),
+        small enough to break the reply
         format on its own
 
 Run:
@@ -55,25 +57,26 @@ Run:
 """
 
 import asyncio
+import os
 
 from fairlib import (
-    CORRECTION_MARKER_KEY,
+    ChatModel,
     HuggingFaceAdapter,
     PlannerParseError,
     PlannerParseErrorEvent,
+    Provenance,
     ReActPlanner,
     ReplyFormat,
     SimpleAgent,
     ToolExecutor,
     ToolRegistry,
-    WorkingMemory,
 )
 
-MODEL_NAME = "Qwen/Qwen2.5-1.5B-Instruct"
+MODEL_NAME = os.getenv("FAIR_LLM_DEMO_MODEL", "Qwen/Qwen2.5-1.5B-Instruct")
 QUESTION = "Explain photosynthesis in one sentence."
 
 
-def build_agent(llm: HuggingFaceAdapter, max_parse_attempts: int | None) -> SimpleAgent:
+def build_agent(llm: ChatModel, max_parse_attempts: int | None) -> SimpleAgent:
     """An agent whose planner reads key-value replies on the text path."""
     registry = ToolRegistry()
     agent = SimpleAgent(
@@ -87,7 +90,6 @@ def build_agent(llm: HuggingFaceAdapter, max_parse_attempts: int | None) -> Simp
             constrained_decoding=False,
         ),
         tool_executor=ToolExecutor(registry),
-        memory=WorkingMemory(),
         max_steps=4,
         max_parse_attempts=max_parse_attempts,
     )
@@ -98,7 +100,6 @@ def build_agent(llm: HuggingFaceAdapter, max_parse_attempts: int | None) -> Simp
 def show_parse_error(event: PlannerParseErrorEvent) -> None:
     """Print a reply the planner could not read, with the agent's decision."""
     print(f"\n  [parse error] attempt {event.attempt}, will_retry={event.will_retry}")
-    print(f"  missing lines: {', '.join(event.missing_labels)}")
     print("  the reply:")
     for line in (event.raw_output or "").splitlines():
         print(f"    | {line}")
@@ -106,18 +107,18 @@ def show_parse_error(event: PlannerParseErrorEvent) -> None:
 
 async def main() -> None:
     print(f"Loading {MODEL_NAME}...")
-    llm = HuggingFaceAdapter(
-        MODEL_NAME, options={"max_tokens": 256, "do_sample": False}
+    llm = ChatModel(
+        HuggingFaceAdapter(MODEL_NAME, do_sample=False), options={"max_tokens": 256}
     )
 
     print("\nRun 1, with the default max_parse_attempts of 2")
     print(f"You: {QUESTION}")
     agent = build_agent(llm, max_parse_attempts=None)
     answer = await agent.arun(QUESTION)
-    for message in agent.memory.stored_history():
-        if message.metadata.get(CORRECTION_MARKER_KEY):
+    for message in agent.transcript.messages:
+        if message.provenance is Provenance.CORRECTION:
             print("\n  [correction] the turn the model read before its retry:")
-            for line in str(message.content).splitlines():
+            for line in str(message.text).splitlines():
                 print(f"    | {line}")
     print(f"\nAgent: {answer}")
 
