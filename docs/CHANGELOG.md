@@ -8,6 +8,8 @@ project follows Semantic Versioning 2.0.0 as
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-17
+
 ### Added
 - `JobRunner.run(agent, *, goal_key="goal", until_empty=False)` keeps a worker going: it runs jobs one after another, each as `run_one` runs it. When no job is pending it waits `limits.orchestration.poll_seconds` (new, default 1.0, must be > 0, read when the runner is built) and looks again; with `until_empty=True` it returns instead. A cancel leaves the job in hand claimed until its lease runs out. `demos/persistence/demo_orchestration_layer.py` is rewritten around it: an instructor queues five cadet answers and two workers grade them with `run(agent, until_empty=True)`, then the grades are read back with `queue.list_jobs()`.
 - `FailedCall` (`fairlib.core.types`, exported from `fairlib`), a frozen value type naming one failed tool call of a worker run: `tool_name`, `kind` (`ToolInvocationError.Kind`) and `retryable`.
@@ -4880,6 +4882,16 @@ project follows Semantic Versioning 2.0.0 as
   `fairlib.modules.action.tools.builtin_tools.weather`), a simulated forecast tool. Migration: a simulated tool belongs
   to the application, written as its own `AbstractTool` with its own input and output schemas, as
   `demos/reliability/demo_lifecycle_hooks.py` does with its `WeatherLookupTool`.
+- **Breaking:** `AbstractSecurityManager` (`fairlib.core.interfaces.security`) and `BasicSecurityManager`
+  (`fairlib.modules.security.basic_security_manager`) are removed. `SecurityManager` is the one security manager, a
+  concrete class fairlib owns, built on the workspace its runs go to. Migration: replace `BasicSecurityManager(...)` with
+  `SecurityManager(LocalWorkspace(), ...)` or `SecurityManager.from_settings(settings, LocalWorkspace())`. A subclass that
+  carried its own policy becomes an `Authorizer` passed as `authorizers=` or an `InputScreen` passed as `input_screen=`,
+  and one that ran commands its own way implements `AbstractWorkspace`.
+- **Breaking:** `OrchestrationLimits` (`fairlib.core.interfaces.orchestration`) and the `limits=` keyword of `WorkQueue`
+  and `JobRunner` are removed. Both read `claim_lease_seconds`, `poll_seconds`, `max_attempts`, `base_backoff_seconds`
+  and `max_backoff_seconds` from the `limits.orchestration` settings section when built. Migration: set those keys in
+  `settings.yml` or a settings overlay instead of passing `limits=OrchestrationLimits(...)`.
 
 ## [0.6.4] - 2026-09-23
 

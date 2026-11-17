@@ -36,9 +36,9 @@ Follow these steps to get your first agent running.
 
 ### 2\. Installation
 
-> **Install warning:** This framework is published on PyPI as **`fair-llm`** (hyphen), imported in Python as **`fairlib`**. The unrelated PyPI package **`fairlib`** (0.1.0) is a different project. Always pin the correct distribution, e.g. `fair-llm==0.6.4` in `requirements.txt` or `constraints.txt`, and verify with `pip show fair-llm` before debugging import errors.
+> **Install warning:** This framework is published on PyPI as **`fair-llm`** (hyphen), imported in Python as **`fairlib`**. The unrelated PyPI package **`fairlib`** (0.1.0) is a different project. Always pin the correct distribution, e.g. `fair-llm==1.0.0` in `requirements.txt` or `constraints.txt`, and verify with `pip show fair-llm` before debugging import errors.
 
-**Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework; pin `fair-llm==0.6.4` in `constraints.txt` to avoid the footgun.
+**Package name vs import name:** install with `pip install fair-llm` (hyphen). Import in Python as `import fairlib`. The unrelated PyPI package `fairlib` (0.1.0) is not this framework; pin `fair-llm==1.0.0` in `constraints.txt` to avoid the footgun.
 
 Use a virtual environment.
 
