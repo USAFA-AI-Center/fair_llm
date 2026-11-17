@@ -1,8 +1,7 @@
 # Pre-existing pip-audit findings on the uv.lock-resolved [all,test] export.
 # Review by: the per-id expires= date. Do not permanently suppress NEW IDs without a reason.
 # Reason: PRE-EXISTING locked baseline; each id is held by a locked version whose upgrade
-# is its own change (torch stays on its CUDA 12 line; protobuf and pyasn1 as transitive
-# locks; chromadb with no fix).
+# is its own change (torch stays on its CUDA 12 line; chromadb with no fix).
 # Format: ID  # package==version  expires=YYYY-MM-DD
 # pip_audit_baseline.py refuses an entry with no expires= date or one whose date has
 # passed, so every suppression is re-reviewed or removed by its date.
@@ -11,10 +10,4 @@ CVE-2026-45831  # chromadb==1.5.9  expires=2026-12-29
 CVE-2026-45833  # chromadb==1.5.9  expires=2026-12-29
 PYSEC-2025-194  # torch==2.10.0  expires=2026-12-29
 PYSEC-2026-139  # torch==2.10.0  expires=2026-12-29
-PYSEC-2026-1805  # protobuf==5.29.5  expires=2026-12-29
-PYSEC-2026-1810  # pyasn1==0.6.1  expires=2026-12-29
-PYSEC-2026-2263  # pyasn1==0.6.1  expires=2026-12-29
 PYSEC-2026-311  # chromadb==1.5.9  expires=2026-12-29
-PYSEC-2026-3455  # pyasn1==0.6.1  expires=2026-12-29
-PYSEC-2026-3456  # pyasn1==0.6.1  expires=2026-12-29
-PYSEC-2026-3457  # pyasn1==0.6.1  expires=2026-12-29

@@ -4615,6 +4615,7 @@ project follows Semantic Versioning 2.0.0 as
 - `exact_isinstance` lets a `RecursionError` through, so `read_only_containers` and `plain_containers` refuse a value that holds itself or nests too deep at every stack depth on every Python.
 - A silent `SystemError` in an isolated child reads as the memory status when the child still has no room left under its memory bound as the failure is read, on every Python.
 - A tool input schema reads alike across the declared pydantic range: from pydantic 2.14 a `Deque` field is accepted and a `NamedTuple`, `OrderedDict` or `Counter` field is refused, as they are below it.
+- `uv.lock` clears the pip-audit findings that have a fixed release: pillow 13.0.0, filelock 4.2.11, protobuf 7.36.2, pyasn1 0.6.5, opentelemetry 1.45.2, certifi 2026.10.23, msgpack 1.2.4, oauthlib 4.0.1, setuptools 84.2.1 (the build backend) and uv 0.13.9. `requirements.txt` and `build-constraints.txt` are regenerated from it. The audit ignore list keeps only the torch ids (torch stays on its CUDA 12 line) and the chromadb ids (no fixed release).
 - Importing `fairlib.modules.security.sandbox_selftest` imports neither ctypes nor the confinement module, so it opens no libffi descriptor, and its `report_environment` states the access mode, name count and permission bits of each regular file the child holds.
 
 ### Removed
