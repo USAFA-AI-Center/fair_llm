@@ -77,7 +77,7 @@ from fairlib.modules.agent.worker_tool import WorkerAgentTool, WorkerSubtaskInpu
 from fairlib.modules.memory.compactors import WindowCompactor
 from fairlib.modules.planning.react_planner import ReActPlanner
 from tests.core.log_view import BLOCKS
-from tests.fake_adapter import FakeAdapter, fake_capabilities, media_bytes
+from tests.fake_adapter import FakeAdapter, Reply, fake_capabilities, media_bytes
 from tests.media_tool import PNG, Snapshot
 from tests.tool_context import call_context
 
@@ -675,13 +675,13 @@ async def _approve(text: str) -> Verdict:
 
 
 def _react_agent(
-    replies: List[str], tool: Optional[AbstractTool] = None, **capabilities
+    replies: Sequence[Reply], tool: Optional[AbstractTool] = None, **capabilities
 ) -> tuple:
     """A ReActPlanner agent over a FakeAdapter, and the adapter that records requests."""
     registry = ToolRegistry()
     registry.register_tool(tool or _EchoTool())
     adapter = FakeAdapter(
-        replies,  # pyright: ignore[reportArgumentType]
+        list(replies),
         capabilities=fake_capabilities(streaming=False, **capabilities),
     )
     model = ChatModel(adapter)
@@ -815,7 +815,7 @@ def _rendering_agent(plans: Sequence[_Plan], **options) -> tuple:
     registry = ToolRegistry()
     registry.register_tool(_EchoTool())
     adapter = FakeAdapter(
-        ["reply"] * 8,  # pyright: ignore[reportArgumentType]
+        "reply",
         capabilities=fake_capabilities(
             streaming=False, input_media=frozenset({"image/png"})
         ),
