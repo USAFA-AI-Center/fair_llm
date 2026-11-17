@@ -8,7 +8,7 @@ __pycache__/
 
 # Claude
 .claude
-CLAUDE.md
+CLAUDE.local.md
 FUTURE_IDEAS.txt
 
 # Local pinned gitleaks/actionlint from make install-security-cli
