@@ -41,8 +41,10 @@ rules:
       - pattern: pickle.loads(...)
     paths:
       exclude:
-        # Round-trips a Message the test itself pickled a line earlier.
+        # Each round-trips a value the test itself pickled on the same line.
         - tests/core/test_message.py
+        - tests/core/test_message_blocks.py
+        - tests/core/test_message_provenance.py
 
   - id: fairlib.subprocess-shell-true
     languages: [python]
