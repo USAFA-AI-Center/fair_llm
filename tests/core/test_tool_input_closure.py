@@ -379,17 +379,17 @@ class _Grammar:
             elif spec.keys == "any":
                 spec.key_type = Any
             elif spec.keys == "str_enum":
-                spec.key_type = enum.Enum(  # type: ignore[misc]
+                spec.key_type = enum.Enum(
                     self.fresh("SE"),
                     [(value, value) for value in spec.domain],
                     type=str,
                 )
             elif spec.keys == "int_enum":
-                spec.key_type = enum.IntEnum(  # type: ignore[misc]
+                spec.key_type = enum.IntEnum(
                     self.fresh("IE"), [(f"K{value}", value) for value in spec.domain]
                 )
             else:
-                spec.key_type = Literal.__getitem__(tuple(spec.domain))  # type: ignore[attr-defined]
+                spec.key_type = Literal.__getitem__(tuple(spec.domain))  # pyright: ignore[reportAttributeAccessIssue]
         return spec.key_type
 
     def build(self, spec: _Spec, parent: str = "ignore") -> Any:
@@ -399,39 +399,39 @@ class _Grammar:
         if kind == "any":
             return Any
         if kind in ("list", "dict_str", "dict_int"):
-            inner = self.build(spec.inner, parent)  # type: ignore[arg-type]
+            inner = self.build(spec.inner, parent)  # pyright: ignore[reportArgumentType]
             if kind == "list":
-                built: Any = List[inner]  # type: ignore[valid-type]
+                built: Any = List[inner]
             else:
-                built = Dict[self.key_type(spec), inner]  # type: ignore[misc]
+                built = Dict[self.key_type(spec), inner]
             return Annotated[built, AfterValidator(_same)] if spec.after else built
         if kind == "tuple":
             parts = tuple(self.build(item, parent) for item in spec.items)
-            return Tuple[parts]  # type: ignore[valid-type]
+            return Tuple[parts]
         if kind == "tuple_var":
-            return Tuple[self.build(spec.inner, parent), ...]  # type: ignore[arg-type,misc]
+            return Tuple[self.build(spec.inner, parent), ...]  # pyright: ignore[reportArgumentType]
         if kind == "deque":
-            return Deque[self.build(spec.inner, parent)]  # type: ignore[arg-type,misc]
+            return Deque[self.build(spec.inner, parent)]  # pyright: ignore[reportArgumentType]
         if kind == "set":
-            member = self.build(spec.inner, parent)  # type: ignore[arg-type]
-            return Set[member] if self.rng.random() < 0.5 else FrozenSet[member]  # type: ignore[valid-type]
+            member = self.build(spec.inner, parent)  # pyright: ignore[reportArgumentType]
+            return Set[member] if self.rng.random() < 0.5 else FrozenSet[member]
         if kind == "optional":
-            return TypingOptional[self.build(spec.inner, parent)]  # type: ignore[arg-type,misc]
+            return TypingOptional[self.build(spec.inner, parent)]  # pyright: ignore[reportArgumentType]
         if kind in ("root_list", "root_dict"):
             # A root model validates its root under its own (default) config.
-            inner = self.build(spec.inner, "ignore")  # type: ignore[arg-type]
-            shape = List[inner] if kind == "root_list" else Dict[str, inner]  # type: ignore[valid-type]
-            return type(self.fresh("Root"), (RootModel[shape],), {})  # type: ignore[valid-type]
+            inner = self.build(spec.inner, "ignore")  # pyright: ignore[reportArgumentType]
+            shape = List[inner] if kind == "root_list" else Dict[str, inner]
+            return type(self.fresh("Root"), (RootModel[shape],), {})
         if kind in ("union", "tagged"):
-            members = Union[tuple(self.build(item, parent) for item in spec.items)]  # type: ignore[valid-type]
+            members = Union[tuple(self.build(item, parent) for item in spec.items)]
             if spec.mode == "left_to_right":
                 return Annotated[members, Field(union_mode="left_to_right")]
             return members
         if kind == "discriminated":
             members = tuple(self.build(item, parent) for item in spec.items)
-            return Annotated[Union[members], Field(discriminator="tag")]  # type: ignore[valid-type]
+            return Annotated[Union[members], Field(discriminator="tag")]
         if kind == "json":
-            return Json[self.build(spec.inner, parent)]  # type: ignore[arg-type,misc]
+            return Json[self.build(spec.inner, parent)]  # pyright: ignore[reportArgumentType]
         if kind == "recursive":
             return _RecursiveDeclared if self.has_allow else _Recursive
         if kind == "frozen":
@@ -470,7 +470,7 @@ class _Grammar:
                     ... if field.required else None, alias=field.alias
                 )
             if spec.tags:
-                annotations["tag"] = Literal.__getitem__(tuple(spec.tags))  # type: ignore[attr-defined]
+                annotations["tag"] = Literal.__getitem__(tuple(spec.tags))  # pyright: ignore[reportAttributeAccessIssue]
             if spec.extras is not None:
                 annotations["__pydantic_extra__"] = Dict[
                     str, self.build(spec.extras, "ignore")
@@ -478,7 +478,7 @@ class _Grammar:
             if spec.after:
                 namespace["after_check"] = model_validator(mode="after")(_same_model)
             namespace["__annotations__"] = annotations
-            namespace["model_config"] = ConfigDict(extra=extra)  # type: ignore[typeddict-item]
+            namespace["model_config"] = ConfigDict(extra=extra)  # pyright: ignore[reportArgumentType]
             return type(self.fresh("M"), (BaseModel,), namespace)
         if spec.kind == "typeddict":
             typed_fields = {}
@@ -487,9 +487,9 @@ class _Grammar:
                 typed_fields[field.name] = (
                     annotation if field.required else NotRequired[annotation]
                 )
-            typed = TypedDict(self.fresh("TD"), typed_fields)  # type: ignore[misc]
+            typed = TypedDict(self.fresh("TD"), typed_fields)  # pyright: ignore[reportArgumentType]
             if extra is not None:
-                typed.__pydantic_config__ = ConfigDict(extra=extra)  # type: ignore[attr-defined]
+                typed.__pydantic_config__ = ConfigDict(extra=extra)  # pyright: ignore[reportArgumentType, reportAttributeAccessIssue]
             return typed
         ordered = sorted(spec.fields, key=lambda f: not f.required)
         if spec.kind == "dataclass":
@@ -507,7 +507,7 @@ class _Grammar:
                 ],
             )
             if extra is not None:
-                made.__pydantic_config__ = ConfigDict(extra=extra)  # type: ignore[attr-defined]
+                made.__pydantic_config__ = ConfigDict(extra=extra)  # pyright: ignore[reportArgumentType]
             return made
         made = dataclasses.make_dataclass(
             self.fresh("PD"),
@@ -522,7 +522,7 @@ class _Grammar:
                 for f in ordered
             ],
         )
-        return pydantic_dataclass(made, config=ConfigDict(extra=extra))  # type: ignore[arg-type]
+        return pydantic_dataclass(made, config=ConfigDict(extra=extra))  # pyright: ignore[reportArgumentType]
 
     # Values.
 
@@ -548,7 +548,7 @@ class _Grammar:
             return given
         if kind in ("list", "tuple_var", "deque", "root_list"):
             items = [
-                self.value(spec.inner, slots, path + (str(index),), parent, in_json)  # type: ignore[arg-type]
+                self.value(spec.inner, slots, path + (str(index),), parent, in_json)  # pyright: ignore[reportArgumentType]
                 for index in range(rng.randint(0, 2))
             ]
             if kind == "tuple_var" and rng.random() < 0.5:
@@ -567,7 +567,7 @@ class _Grammar:
             for index in range(rng.randint(0, 2)):
                 member = {
                     f.name: index * 10 + rng.randint(0, 9)
-                    for f in spec.inner.fields  # type: ignore[union-attr]
+                    for f in spec.inner.fields  # pyright: ignore[reportOptionalMemberAccess]
                 }
                 slots.append((member, "closed", path + (str(index),), None, in_json))
                 members.append(member)
@@ -593,11 +593,11 @@ class _Grammar:
         if kind == "optional":
             if rng.random() < 0.3:
                 return None
-            return self.value(spec.inner, slots, path, parent, in_json)  # type: ignore[arg-type]
+            return self.value(spec.inner, slots, path, parent, in_json)  # pyright: ignore[reportArgumentType]
         if kind in ("union", "tagged", "discriminated"):
             return self.value(rng.choice(spec.items), slots, path, parent, in_json)
         if kind == "json":
-            return _JsonText(self.value(spec.inner, slots, path, parent, True))  # type: ignore[arg-type]
+            return _JsonText(self.value(spec.inner, slots, path, parent, True))  # pyright: ignore[reportArgumentType]
         if kind == "recursive":
             given = {"name": "r"}
             if rng.random() < 0.5:
@@ -1025,7 +1025,7 @@ class _InstrumentedHolder(BaseModel):
 
     def __getattr__(self, name: str) -> Any:
         _record("ITER:_InstrumentedHolder.__getattr__")
-        return super().__getattr__(name)  # type: ignore[misc]
+        return super().__getattr__(name)  # pyright: ignore[reportAttributeAccessIssue]
 
     def model_dump(self, *args: Any, **kwargs: Any) -> Any:
         _record("ITER:_InstrumentedHolder.model_dump")
@@ -1310,7 +1310,7 @@ def _mixin_member(kind: str, inner: Any) -> Any:
         "it": lambda: ([inner],),
         "gi": lambda: ([inner],),
     }[kind]()
-    made: type[enum.Enum] = enum.Enum(_enum_name("E" + kind), {"A": held}, type=base)  # type: ignore[call-overload]
+    made: type[enum.Enum] = enum.Enum(_enum_name("E" + kind), {"A": held}, type=base)  # pyright: ignore[reportAssignmentType]
     return made["A"]
 
 
@@ -1322,7 +1322,7 @@ def _dataclass_member(inner: Any) -> Any:
 
 
 def _plain_member(inner: Any) -> Any:
-    return enum.Enum(_enum_name("EP"), {"A": [inner]}).A  # type: ignore[call-overload]
+    return enum.Enum(_enum_name("EP"), {"A": [inner]}).A  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def _root_holding_itself(inner: Any) -> Any:
@@ -1376,18 +1376,18 @@ def _deep(inner: Any) -> Any:
 
 def _text_with_attribute(inner: Any) -> Any:
     text = _Text("t")
-    text.s = inner  # type: ignore[attr-defined]
+    text.s = inner  # pyright: ignore[reportAttributeAccessIssue]
     return text
 
 
 def _number_with_attribute(inner: Any) -> Any:
     number = _Number(1)
-    number.s = inner  # type: ignore[attr-defined]
+    number.s = inner  # pyright: ignore[reportAttributeAccessIssue]
     return number
 
 
 def _enum_key(inner: Any) -> Any:
-    made: type[enum.Enum] = enum.Enum(_enum_name("EK"), {"A": (inner,)}, type=tuple)  # type: ignore[call-overload]
+    made: type[enum.Enum] = enum.Enum(_enum_name("EK"), {"A": (inner,)}, type=tuple)  # pyright: ignore[reportAssignmentType]
     return {made["A"]: 1}
 
 

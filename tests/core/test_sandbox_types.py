@@ -624,7 +624,7 @@ class TestNamedInSettings:
 
     def test_a_name_that_is_not_a_str_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="tool name"):
-            ComputeBounds.named_in_settings(7)  # type: ignore[arg-type]
+            ComputeBounds.named_in_settings(7)  # pyright: ignore[reportArgumentType]
 
 
 def _dispatch(bounds: ComputeBounds) -> Any:
@@ -730,15 +730,15 @@ class TestForTool:
     @pytest.mark.parametrize("bad", ["bounded", 1, True])
     def test_a_declaration_that_is_not_a_level_is_refused(self, bad: object) -> None:
         with pytest.raises(ConfigurationError, match="isolation"):
-            ComputeBounds.for_tool("plain", bad)  # type: ignore[arg-type]
+            ComputeBounds.for_tool("plain", bad)  # pyright: ignore[reportArgumentType]
 
     def test_a_ceiling_that_is_not_bounds_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="ceiling"):
-            ComputeBounds.for_tool("plain", None, ceiling={"wall_seconds": 1})  # type: ignore[arg-type]
+            ComputeBounds.for_tool("plain", None, ceiling={"wall_seconds": 1})  # pyright: ignore[reportArgumentType]
 
     def test_a_named_value_that_is_not_bounds_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="named for tool"):
-            ComputeBounds.for_tool("plain", None, named={"plain": {"wall_seconds": 1}})  # type: ignore[dict-item]
+            ComputeBounds.for_tool("plain", None, named={"plain": {"wall_seconds": 1}})  # pyright: ignore[reportArgumentType]
 
 
 class TestNamedEntryShape:
@@ -791,9 +791,9 @@ class TestBoundedDispatch:
         assert dispatch.bounds == ComputeBounds(wall_seconds=2)
         assert dispatch.required is IsolationLevel.BOUNDED
         with pytest.raises(dataclasses.FrozenInstanceError):
-            dispatch.required = IsolationLevel.ISOLATED  # type: ignore[misc]
+            dispatch.required = IsolationLevel.ISOLATED  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(TypeError):
-            BoundedDispatch(ComputeBounds(), IsolationLevel.BOUNDED)  # type: ignore[misc]
+            BoundedDispatch(ComputeBounds(), IsolationLevel.BOUNDED)  # pyright: ignore[reportCallIssue]
 
     def test_equal_dispatches_compare_and_hash_alike(self) -> None:
         from fairlib.core.sandbox import BoundedDispatch
@@ -814,14 +814,14 @@ class TestBoundedDispatch:
         from fairlib.core.sandbox import BoundedDispatch
 
         with pytest.raises(ConfigurationError, match="bounds"):
-            BoundedDispatch(bounds=bad, required=IsolationLevel.BOUNDED)  # type: ignore[arg-type]
+            BoundedDispatch(bounds=bad, required=IsolationLevel.BOUNDED)  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize("bad", [None, "bounded", 1])
     def test_a_required_level_that_is_not_a_level_is_refused(self, bad: object) -> None:
         from fairlib.core.sandbox import BoundedDispatch
 
         with pytest.raises(ConfigurationError, match="required"):
-            BoundedDispatch(bounds=ComputeBounds(), required=bad)  # type: ignore[arg-type]
+            BoundedDispatch(bounds=ComputeBounds(), required=bad)  # pyright: ignore[reportArgumentType]
 
     def test_exported_from_the_package(self) -> None:
         import fairlib
@@ -934,7 +934,7 @@ class TestDeniedGrant:
         assert denied.grant_kind is GrantKind.PATH
         assert denied.resource == "/srv/secret"
         with pytest.raises(dataclasses.FrozenInstanceError):
-            denied.resource = "/elsewhere"  # type: ignore[misc]
+            denied.resource = "/elsewhere"  # pyright: ignore[reportAttributeAccessIssue]
 
     @pytest.mark.parametrize(
         ("grant_kind", "resource"),
@@ -946,7 +946,7 @@ class TestDeniedGrant:
         from fairlib.core.sandbox import DeniedGrant
 
         with pytest.raises(ConfigurationError, match="grant_kind"):
-            DeniedGrant(grant_kind=grant_kind, resource=resource)  # type: ignore[arg-type]
+            DeniedGrant(grant_kind=grant_kind, resource=resource)  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize("resource", [None, 3, b"/srv"])
     def test_a_resource_that_is_not_text_is_refused(self, resource: object) -> None:
@@ -954,7 +954,7 @@ class TestDeniedGrant:
         from fairlib.core.sandbox import DeniedGrant
 
         with pytest.raises(ConfigurationError, match="resource"):
-            DeniedGrant(grant_kind=GrantKind.PATH, resource=resource)  # type: ignore[arg-type]
+            DeniedGrant(grant_kind=GrantKind.PATH, resource=resource)  # pyright: ignore[reportArgumentType]
 
     def test_a_raise_carries_a_denial_only_with_the_capability_denied_kind(
         self,
@@ -978,7 +978,7 @@ class TestDeniedGrant:
 
         denied = DeniedGrant(grant_kind=GrantKind.PATH, resource="/srv")
         with pytest.raises(TypeError):
-            RaisedInChild("E", "t", "capability_denied", denied)  # type: ignore[misc]
+            RaisedInChild("E", "t", "capability_denied", denied)  # pyright: ignore[reportCallIssue]
 
     def test_a_denial_that_is_not_a_denied_grant_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="DeniedGrant"):
@@ -986,7 +986,7 @@ class TestDeniedGrant:
                 "E",
                 "t",
                 "capability_denied",
-                denied={"grant_kind": "path", "resource": "/srv"},  # type: ignore[arg-type]
+                denied={"grant_kind": "path", "resource": "/srv"},  # pyright: ignore[reportArgumentType]
             )
 
     def test_it_is_exported_from_the_package(self) -> None:
@@ -1093,7 +1093,7 @@ class TestArtifacts:
         given["other.txt"] = b"late"
         assert dict(result.artifacts) == {"plot.png": b"\x89PNG"}
         with pytest.raises(TypeError):
-            result.artifacts["x"] = b"y"  # type: ignore[index]
+            result.artifacts["x"] = b"y"  # pyright: ignore[reportIndexIssue]
 
     def test_a_raised_result_may_carry_artifacts(self) -> None:
         raised = RaisedInChild(type_name="ValueError", text="boom")
@@ -1175,7 +1175,7 @@ class TestTheFieldTablesAreReadOnly:
 
         for table in (sandbox._BOUND_FIELD_KINDS, sandbox._KIND_TEXT):
             with pytest.raises(TypeError):
-                table["extra"] = "bytes"  # type: ignore[index]
+                table["extra"] = "bytes"  # pyright: ignore[reportIndexIssue]
 
 
 class TestANamedEntryThatIsNotANumber:
@@ -1211,7 +1211,7 @@ def test_path_grants_refuse_a_relative_or_nul_path_and_resolve_links(
             PathGrants(read=(bad,))
     for wrong in ([str(tmp_path)], (Path(tmp_path),)):
         with pytest.raises(ConfigurationError):
-            PathGrants(write=wrong)  # type: ignore[arg-type]
+            PathGrants(write=wrong)  # pyright: ignore[reportArgumentType]
 
 
 def _exec_result(**overrides: Any) -> Any:
@@ -1240,7 +1240,7 @@ class TestTheExecValues:
         assert isolation.fairlib_inside is True
         assert Isolation(levels=frozenset(), fairlib_inside=False).levels == frozenset()
         with pytest.raises(dataclasses.FrozenInstanceError):
-            isolation.fairlib_inside = False  # type: ignore[misc]
+            isolation.fairlib_inside = False  # pyright: ignore[reportAttributeAccessIssue]
 
     @pytest.mark.parametrize(
         "levels", [{"bounded"}, frozenset({"bounded"}), ("bounded",), None]
@@ -1267,7 +1267,7 @@ class TestTheExecValues:
         assert value.stdout_cap is None
         assert value.paths == PathGrants()
         with pytest.raises(dataclasses.FrozenInstanceError):
-            value.programs = ("sh",)  # type: ignore[misc]
+            value.programs = ("sh",)  # pyright: ignore[reportAttributeAccessIssue]
 
     @pytest.mark.parametrize("field_name", ["programs", "code_modules"])
     @pytest.mark.parametrize("names", [["sh"], "sh", ("",), (3,), None])
@@ -1293,7 +1293,7 @@ class TestTheExecValues:
         from fairlib.core.sandbox import ExecConfinement
 
         with pytest.raises(ConfigurationError, match="paths"):
-            ExecConfinement(paths={"read": ()})  # type: ignore[arg-type]
+            ExecConfinement(paths={"read": ()})  # pyright: ignore[reportArgumentType]
 
     def test_a_result_holds_what_was_given(self) -> None:
         result = _exec_result(
@@ -1308,7 +1308,7 @@ class TestTheExecValues:
         assert result.duration_seconds == 1.0
         assert type(result.duration_seconds) is float
         with pytest.raises(dataclasses.FrozenInstanceError):
-            result.stdout = b""  # type: ignore[misc]
+            result.stdout = b""
 
     def test_a_wall_clock_has_no_exit_code_and_nothing_else_lacks_one(self) -> None:
         assert _exec_result(exit_code=None, timed_out=True).timed_out is True

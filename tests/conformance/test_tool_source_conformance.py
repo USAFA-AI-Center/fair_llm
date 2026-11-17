@@ -135,7 +135,7 @@ def test_make_must_return_a_tool_source() -> None:
 @pytest.mark.parametrize("bad_id", ["", "  ", 7, None])
 def test_an_id_that_is_not_a_name_fails(bad_id: object) -> None:
     class _BadId(_Good):
-        id = bad_id  # type: ignore[assignment]
+        id = bad_id
 
     report = _check(_BadId)
     assert _status(report, "declares_an_id") is CheckStatus.FAILED
@@ -143,7 +143,7 @@ def test_an_id_that_is_not_a_name_fails(bad_id: object) -> None:
 
 def test_a_tools_that_is_not_async_fails() -> None:
     class _Sync(_Good):
-        def tools(self, context: ToolSourceContext) -> Any:  # type: ignore[override]
+        def tools(self, context: ToolSourceContext) -> Any:
             return self._held
 
     report = _check(_Sync)

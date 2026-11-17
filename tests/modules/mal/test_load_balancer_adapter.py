@@ -164,7 +164,7 @@ class TestConstructor:
         with pytest.raises(ConfigurationError, match="keys must be str"):
             ChatModel(
                 LoadBalancerAdapter("10.0.0.1", "m"),
-                options={5: 1, "bogus": 1},  # type: ignore[dict-item]
+                options={5: 1, "bogus": 1},  # pyright: ignore[reportArgumentType]
             )
 
     def test_custom_port(self):

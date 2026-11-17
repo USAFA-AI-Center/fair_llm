@@ -1323,14 +1323,14 @@ def _bad() -> _Sub:
 def test_a_container_mixin_member_holding_an_unvalidated_instance_is_refused(
     mixin, held, annotation
 ):
-    member = enum.Enum("_Mixed", {"A": held()}, type=mixin).A  # type: ignore[call-overload]
+    member = enum.Enum("_Mixed", {"A": held()}, type=mixin).A
     assert "Input should be a valid integer" in str(
         _refused(_field(annotation), {"f": member})
     )
 
 
 def test_a_container_mixin_member_in_an_any_field_arrives_as_its_json_shape():
-    member = enum.Enum("_Mixed", {"A": (_bad(),)}, type=tuple).A  # type: ignore[call-overload]
+    member = enum.Enum("_Mixed", {"A": (_bad(),)}, type=tuple).A
     assert _validated(_field(Any), {"f": member}).f == [{"x": "bad"}]
 
 
@@ -1348,7 +1348,7 @@ class _IndexMixin:
 
 @pytest.mark.parametrize("mixin", [_IterMixin, _IndexMixin], ids=["iter", "getitem"])
 def test_an_iteration_mixin_member_is_refused_by_its_type(mixin):
-    member = enum.Enum("_Iterating", {"A": ()}, type=mixin).A  # type: ignore[call-overload]
+    member = enum.Enum("_Iterating", {"A": ()}, type=mixin).A
     _CALLS.clear()
     assert "is not a JSON container" in str(_refused(_field(Any), {"f": member}))
     assert _CALLS == []
@@ -1420,7 +1420,7 @@ def _frozen_bad() -> _FrozenSub:
         (lambda: {_frozen_bad(): 1}, "a _FrozenSub dict key is not a JSON key"),  # pyright: ignore[reportUnhashable]
         (lambda: {(_frozen_bad(),): 1}, "a tuple dict key is not a JSON key"),
         (
-            lambda: {enum.Enum("_Keyed", {"A": (1,)}, type=tuple).A: 1},  # type: ignore[call-overload]
+            lambda: {enum.Enum("_Keyed", {"A": (1,)}, type=tuple).A: 1},
             "dict key is not a JSON key",
         ),
     ],
@@ -1490,7 +1490,7 @@ def test_a_plain_enum_member_whose_value_is_not_a_scalar_is_read_as_that_value(
         if isinstance(held, list)
         else {key: factory() for key, factory in held.items()}
     )
-    member = enum.Enum("_Plain", {"A": value}).A  # type: ignore[call-overload]
+    member = enum.Enum("_Plain", {"A": value}).A
     error = _refused(_field(annotation), {"f": member})
     assert "Input should be" in str(error)
 

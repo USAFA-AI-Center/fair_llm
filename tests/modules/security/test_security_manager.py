@@ -29,7 +29,7 @@ def test_a_passed_input_screen_is_held_read_only():
     mgr = SecurityManager(LocalWorkspace(), input_screen=_flags_forbidden)
     assert mgr.input_screen is _flags_forbidden
     with pytest.raises(AttributeError):
-        mgr.input_screen = None  # type: ignore[misc]
+        mgr.input_screen = None  # pyright: ignore[reportAttributeAccessIssue]
     assert mgr.input_screen is _flags_forbidden
 
 
@@ -791,7 +791,7 @@ class _DeclaringTool(AbstractTool):
 
     def __init__(self, name: str, isolation: object) -> None:
         self.name = name
-        self.isolation = isolation  # type: ignore[assignment]
+        self.isolation = isolation  # pyright: ignore[reportAttributeAccessIssue]
 
     async def acall(self, tool_input: Any, context: Any) -> TextResult:
         return TextResult(result="")
@@ -854,7 +854,7 @@ class TestComputeBoundsFor:
         from fairlib.core.errors import ConfigurationError
 
         with pytest.raises(ConfigurationError, match="compute_bounds"):
-            SecurityManager(LocalWorkspace(), compute_bounds=bad)  # type: ignore[arg-type]
+            SecurityManager(LocalWorkspace(), compute_bounds=bad)  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize("bad", [["t"], {"t": {"wall_seconds": 1}}, {3: None}])
     def test_a_named_map_that_is_not_bounds_is_refused_at_construction(
@@ -863,7 +863,7 @@ class TestComputeBoundsFor:
         from fairlib.core.errors import ConfigurationError
 
         with pytest.raises(ConfigurationError, match="bounded_tools"):
-            SecurityManager(LocalWorkspace(), bounded_tools=bad)  # type: ignore[arg-type]
+            SecurityManager(LocalWorkspace(), bounded_tools=bad)  # pyright: ignore[reportArgumentType]
 
     def test_a_clone_with_a_bag_answers_a_bounded_dispatch(self) -> None:
         from fairlib.core.capability_bag import CapabilityBag

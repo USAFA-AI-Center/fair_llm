@@ -26,7 +26,7 @@ from tests.fake_adapter import FakeAdapter, Reply
 
 
 def _user(text: str, importance: str = "normal") -> Commit:
-    return Commit("user", Message.user(text, importance=importance))  # type: ignore[arg-type]
+    return Commit("user", Message.user(text, importance=importance))  # pyright: ignore[reportArgumentType]
 
 
 def _answer(text: str) -> Commit:

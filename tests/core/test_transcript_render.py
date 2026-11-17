@@ -101,7 +101,7 @@ class TestTheView:
     @pytest.mark.asyncio
     async def test_a_view_is_of_a_session_log(self) -> None:
         with pytest.raises(ConfigurationError, match="SessionLog"):
-            TranscriptView(object(), TEXT)  # type: ignore[arg-type]
+            TranscriptView(object(), TEXT)  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.asyncio
     async def test_a_view_over_what_is_no_planner_is_refused_typed(
@@ -111,7 +111,7 @@ class TestTheView:
             ConfigurationError,
             match="TranscriptView takes an AbstractPlanner; got object",
         ):
-            TranscriptView(await _one_call(), object())  # type: ignore[arg-type]
+            TranscriptView(await _one_call(), object())  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.asyncio
     async def test_a_step_and_its_observation_render_through_the_planner(

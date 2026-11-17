@@ -449,7 +449,7 @@ async def test_a_lookup_that_is_not_async_is_refused_typed() -> None:
         await CitationVerifier().verify(
             "See [S1].",
             context,
-            lookup=lookup,  # type: ignore[arg-type]
+            lookup=lookup,  # pyright: ignore[reportArgumentType]
         )
 
 

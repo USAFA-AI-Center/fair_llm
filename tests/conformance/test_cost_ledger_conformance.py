@@ -56,7 +56,7 @@ def _detail(report: ConformanceReport, row: str) -> str:
 class _SyncSpent(MinimalCostLedger):
     """spent is a plain function, so a caller has nothing to await."""
 
-    def spent(self, day):  # type: ignore[override]
+    def spent(self, day):  # pyright: ignore[reportIncompatibleMethodOverride]
         with self._lock:
             return self._days.get(day, 0.0)
 
@@ -554,7 +554,7 @@ def test_a_make_unavailable_that_cannot_be_called_is_refused_when_the_case_is_bu
     None
 ):
     with pytest.raises(ConfigurationError, match="make_unavailable"):
-        CostLedgerCase(make=MinimalCostLedger, make_unavailable="not callable")  # type: ignore[arg-type]
+        CostLedgerCase(make=MinimalCostLedger, make_unavailable="not callable")  # pyright: ignore[reportArgumentType]
 
 
 def test_a_make_unavailable_that_makes_no_ledger_fails_its_row() -> None:
@@ -651,7 +651,7 @@ async def _a_nan_for_a_usage_with_nothing_on_it(usage: Usage) -> float:
 
 
 async def _reads_a_count_it_was_not_given(usage: Usage) -> float:
-    return usage.prompt_tokens * 1e-6  # type: ignore[operator]
+    return usage.prompt_tokens * 1e-6  # pyright: ignore[reportOptionalOperand]
 
 
 async def _a_nan_for_a_usage_with_no_model(usage: Usage) -> float:
@@ -659,7 +659,7 @@ async def _a_nan_for_a_usage_with_no_model(usage: Usage) -> float:
 
 
 async def _an_int_price(usage: Usage) -> float:
-    return 1  # type: ignore[return-value]
+    return 1
 
 
 def _a_sync_price(usage: Usage) -> float:
@@ -749,4 +749,4 @@ def test_a_case_model_that_names_nothing_is_refused_when_the_case_is_built(
     model: Optional[object],
 ) -> None:
     with pytest.raises(ConfigurationError, match="PricingCase.model"):
-        PricingCase(make=lambda: minimal_pricing, model=model)  # type: ignore[arg-type]
+        PricingCase(make=lambda: minimal_pricing, model=model)  # pyright: ignore[reportArgumentType]

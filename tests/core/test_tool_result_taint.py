@@ -114,7 +114,7 @@ def test_a_result_built_by_hand_reads_untrusted() -> None:
 class _ClaimsATaint:
     """A value whose __class__ claims Taint; its real type is its own."""
 
-    __class__ = Taint  # type: ignore[assignment]
+    __class__ = Taint  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]
 
 
 @pytest.mark.parametrize(
@@ -128,7 +128,7 @@ def test_a_result_whose_taint_is_not_a_taint_is_refused(taint: object) -> None:
             True,
             SideEffect.READ_ONLY,
             output=TextResult(result="ok"),
-            taint=taint,  # type: ignore[arg-type]
+            taint=taint,  # pyright: ignore[reportArgumentType]
         )
 
 
@@ -238,7 +238,7 @@ def test_effective_taint_inside_a_dispatch_is_no_weaker_than_the_dispatch(
 def test_effective_taint_refuses_a_value_that_is_not_a_taint() -> None:
     executor = ToolExecutor(ToolRegistry())
     with pytest.raises(ConfigurationError, match="taint"):
-        executor.effective_taint("clean")  # type: ignore[arg-type]
+        executor.effective_taint("clean")  # pyright: ignore[reportArgumentType]
 
 
 # A bounded run whose backend answers below the level it was asked for

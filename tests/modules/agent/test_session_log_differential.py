@@ -935,7 +935,7 @@ class _Cell:
             self.record_plan(index, list(messages), text)
             return await original(messages, request, **kwargs)
 
-        planner.aplan = recording  # type: ignore[method-assign]
+        planner.aplan = recording
         agent = SimpleAgent(
             self.model,
             planner,
@@ -1162,7 +1162,7 @@ async def _planner_edits_its_list(c: _Cell) -> None:
             del messages[0]
         return result
 
-    agent.planner.aplan = editing  # type: ignore[method-assign]
+    agent.planner.aplan = editing
     await _filler(c, 3, "T")
 
 

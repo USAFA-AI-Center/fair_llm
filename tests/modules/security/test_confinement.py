@@ -776,9 +776,9 @@ class TestSyscallTables:
 
     def test_tables_are_read_only(self) -> None:
         with pytest.raises(TypeError):
-            X86.numbers["socket"] = 1  # type: ignore[index]
+            X86.numbers["socket"] = 1  # pyright: ignore[reportIndexIssue]
         with pytest.raises(dataclasses.FrozenInstanceError):
-            X86.verified = False  # type: ignore[misc]
+            X86.verified = False  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestSeccompProgram:
@@ -1208,7 +1208,7 @@ def _layout(prefix: str, **overrides: object) -> InterpreterLayout:
         "sys_path": (),
     }
     values.update(overrides)
-    return InterpreterLayout(**values)  # type: ignore[arg-type]
+    return InterpreterLayout(**values)  # pyright: ignore[reportArgumentType]
 
 
 def _inside(path: str, root: str) -> bool:
@@ -1402,7 +1402,7 @@ class TestRuleSet:
         rules = build_rule_set(str(tmp_path), _layout("/opt/py"))
         assert isinstance(rules, RuleSet)
         with pytest.raises(dataclasses.FrozenInstanceError):
-            rules.read_dirs = ()  # type: ignore[misc]
+            rules.read_dirs = ()  # pyright: ignore[reportAttributeAccessIssue]
         for group in (rules.read_dirs, rules.list_dirs, rules.read_files):
             assert list(group) == sorted(set(group))
 

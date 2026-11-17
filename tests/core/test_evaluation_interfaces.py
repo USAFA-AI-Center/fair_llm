@@ -44,10 +44,10 @@ def test_fixtures_take_a_path(tmp_path: Path) -> None:
 
 def test_a_task_is_keyword_only_and_frozen() -> None:
     with pytest.raises(TypeError):
-        TaskSpec("T01", "p", _always)  # type: ignore[misc]
+        TaskSpec("T01", "p", _always)  # pyright: ignore[reportCallIssue]
     task = TaskSpec(task_id="T01", prompt="p", check=_always)
     with pytest.raises(dataclasses.FrozenInstanceError):
-        task.prompt = "other"  # type: ignore[misc]
+        task.prompt = "other"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 @pytest.mark.parametrize(
@@ -56,17 +56,17 @@ def test_a_task_is_keyword_only_and_frozen() -> None:
 )
 def test_a_task_id_that_is_not_a_plain_name_is_refused(task_id: object) -> None:
     with pytest.raises(ConfigurationError, match="task_id"):
-        TaskSpec(task_id=task_id, prompt="p", check=_always)  # type: ignore[arg-type]
+        TaskSpec(task_id=task_id, prompt="p", check=_always)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_prompt_that_is_not_text_is_refused() -> None:
     with pytest.raises(ConfigurationError, match="prompt"):
-        TaskSpec(task_id="T01", prompt=b"p", check=_always)  # type: ignore[arg-type]
+        TaskSpec(task_id="T01", prompt=b"p", check=_always)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_checker_that_cannot_be_called_is_refused() -> None:
     with pytest.raises(ConfigurationError, match="check"):
-        TaskSpec(task_id="T01", prompt="p", check="49")  # type: ignore[arg-type]
+        TaskSpec(task_id="T01", prompt="p", check="49")  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize(
@@ -76,13 +76,13 @@ def test_a_checker_that_cannot_be_called_is_refused() -> None:
 )
 def test_tools_that_are_not_a_sequence_of_names_are_refused(tools: object) -> None:
     with pytest.raises(ConfigurationError, match="tools"):
-        TaskSpec(task_id="T01", prompt="p", check=_always, tools=tools)  # type: ignore[arg-type]
+        TaskSpec(task_id="T01", prompt="p", check=_always, tools=tools)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize("fixtures", ["fixtures", b"fixtures", 0])
 def test_fixtures_that_are_not_a_path_are_refused(fixtures: object) -> None:
     with pytest.raises(ConfigurationError, match="fixtures"):
-        TaskSpec(task_id="T01", prompt="p", check=_always, fixtures=fixtures)  # type: ignore[arg-type]
+        TaskSpec(task_id="T01", prompt="p", check=_always, fixtures=fixtures)  # pyright: ignore[reportArgumentType]
 
 
 class _Text(str):
@@ -113,7 +113,7 @@ class _Shifting(Sequence[str]):
     def __len__(self) -> int:
         return 1
 
-    def __getitem__(self, index):  # type: ignore[override]
+    def __getitem__(self, index):  # pyright: ignore[reportIncompatibleMethodOverride]
         if index:
             raise IndexError(index)
         self.reads += 1
@@ -133,7 +133,7 @@ def test_tools_that_are_one_str_are_refused_as_not_a_sequence() -> None:
 
 def test_a_tool_name_that_is_not_a_str_is_refused_by_its_position() -> None:
     with pytest.raises(ConfigurationError, match="item 1 is int"):
-        TaskSpec(task_id="T01", prompt="p", check=_always, tools=("read_file", 3))  # type: ignore[arg-type]
+        TaskSpec(task_id="T01", prompt="p", check=_always, tools=("read_file", 3))  # pyright: ignore[reportArgumentType]
 
 
 def test_a_task_id_that_is_not_a_plain_name_is_echoed_bounded() -> None:
@@ -173,13 +173,13 @@ def test_a_check_result_needs_only_whether_it_passed() -> None:
     assert result.score is None
     assert result.reason == ""
     with pytest.raises(dataclasses.FrozenInstanceError):
-        result.passed = False  # type: ignore[misc]
+        result.passed = False  # pyright: ignore[reportAttributeAccessIssue]
 
 
 @pytest.mark.parametrize("passed", [1, 0, "yes", None, 1.0])
 def test_a_passed_that_is_not_a_bool_is_refused(passed: object) -> None:
     with pytest.raises(ConfigurationError, match="passed"):
-        CheckResult(passed=passed)  # type: ignore[arg-type]
+        CheckResult(passed=passed)  # pyright: ignore[reportArgumentType]
 
 
 class _FloatLike(float):
@@ -201,18 +201,18 @@ class _FloatLike(float):
 )
 def test_a_score_that_is_not_a_finite_float_is_refused(score: object) -> None:
     with pytest.raises(ConfigurationError, match="score"):
-        CheckResult(passed=True, score=score)  # type: ignore[arg-type]
+        CheckResult(passed=True, score=score)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize("score", [None, 0.0, -1.5, 0.75])
 def test_a_finite_float_score_or_none_is_kept(score: object) -> None:
-    assert CheckResult(passed=True, score=score).score == score  # type: ignore[arg-type]
+    assert CheckResult(passed=True, score=score).score == score  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize("reason", [None, 7, b"why"])
 def test_a_reason_that_is_not_text_is_refused(reason: object) -> None:
     with pytest.raises(ConfigurationError, match="reason"):
-        CheckResult(passed=True, reason=reason)  # type: ignore[arg-type]
+        CheckResult(passed=True, reason=reason)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_check_context_is_frozen_and_holds_the_answer_workspace_and_trace(
@@ -224,7 +224,7 @@ def test_a_check_context_is_frozen_and_holds_the_answer_workspace_and_trace(
     context = CheckContext(answer="a", workspace=tmp_path, trace=trace)
     assert (context.answer, context.workspace, context.trace) == ("a", tmp_path, trace)
     with pytest.raises(dataclasses.FrozenInstanceError):
-        context.answer = "b"  # type: ignore[misc]
+        context.answer = "b"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_the_callable_contracts_are_aliases_the_interfaces_define() -> None:

@@ -125,7 +125,7 @@ def test_a_stall_past_the_per_chunk_deadline_after_usage_charges_it():
     llm = _scripted([_text("par"), _partial(_PARTIAL)], "stall")
     budget, ends, records, outcome = _consume(llm)
     assert outcome is not None
-    assert outcome.kind is DegradedResponse.Kind.TIMEOUT  # type: ignore[attr-defined]
+    assert outcome.kind is DegradedResponse.Kind.TIMEOUT
     assert budget.session_spent_usd == pytest.approx(_PARTIAL_USD)
     assert budget.reserved_usd == 0.0
     assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
@@ -207,7 +207,7 @@ def test_a_cancelled_stream_after_partial_usage_is_charged_it():
 def test_the_invocation_event_and_the_failure_both_carry_the_charge():
     llm = _scripted([_text("par"), _partial(_PARTIAL)], "raise")
     _, ends, records, outcome = _consume(llm)
-    assert outcome.usage == _PARTIAL  # type: ignore[union-attr]
+    assert outcome.usage == _PARTIAL
     assert [(e.finish_reason, r.usage) for e, r in zip(ends, records, strict=True)] == [
         (StreamFinishReason.DEGRADED, _PARTIAL)
     ]

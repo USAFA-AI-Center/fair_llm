@@ -107,7 +107,7 @@ class TestTheContract:
     def test_arun_is_the_one_abstract_member(self) -> None:
         assert AbstractAgent.__abstractmethods__ == frozenset({"arun"})
         with pytest.raises(TypeError):
-            AbstractAgent()  # type: ignore[abstract]
+            AbstractAgent()  # pyright: ignore[reportAbstractUsage]
 
     @pytest.mark.parametrize(
         "name",
@@ -318,7 +318,7 @@ class TestTheRecorderRunsAnAgent:
     @pytest.mark.parametrize("bus", [None, "not a bus", MagicMock(spec=AgentEventBus)])
     def test_it_refuses_anything_but_a_bus_when_it_is_built(self, bus: object) -> None:
         with pytest.raises(ConfigurationError, match="AgentEventBus"):
-            TraceRecorder(bus)  # type: ignore[arg-type]  # the wrong type is the point
+            TraceRecorder(bus)  # pyright: ignore[reportArgumentType]  # the wrong type is the point
 
     @pytest.mark.parametrize("events", [None, AgentEventBus()], ids=["none", "other"])
     @pytest.mark.asyncio
@@ -727,7 +727,7 @@ class TestSimpleAgentOnTheContract:
             seen.append(dict(current_generation_options()))
             return "ok"
 
-        agent._arun_in_run = body  # type: ignore[method-assign]
+        agent._arun_in_run = body
         await agent.arun("go", generation_options={"max_tokens": 7})
         assert seen == [{"max_tokens": 7}]
         assert current_generation_options() == {}

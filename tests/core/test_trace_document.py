@@ -406,7 +406,7 @@ def test_an_event_record_value_of_the_wrong_type_is_refused(key, value):
 
 def test_a_document_that_is_not_an_object_is_refused():
     with pytest.raises(ConfigurationError, match="JSON object"):
-        AgentRunTrace.from_dict([])  # type: ignore[arg-type]
+        AgentRunTrace.from_dict([])  # pyright: ignore[reportArgumentType]
 
 
 def test_a_document_holding_a_value_json_does_not_have_is_refused():

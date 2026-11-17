@@ -395,7 +395,7 @@ class TestItReadsTheDeclarations:
     def test_a_class_level_that_is_a_property_is_refused(self) -> None:
         class Computed(_Tool):
             @property
-            def exec_isolation(self) -> Any:  # type: ignore[override]
+            def exec_isolation(self) -> Any:
                 return ISOLATED
 
         backend = _Backend()
@@ -406,7 +406,7 @@ class TestItReadsTheDeclarations:
     def test_a_path_grants_of_the_wrong_kind_is_refused(self) -> None:
         backend = _Backend()
         tool = _Tool()
-        tool.path_grants = {"read": ()}  # type: ignore[assignment]
+        tool.path_grants = {"read": ()}  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(ConfigurationError, match="path_grants"):
             _run(ManagedWorkspace(backend, tool).exec(["ruff"]))
         assert backend.calls == []
@@ -826,7 +826,7 @@ class TestTheBounds:
     def test_limits_of_the_wrong_kind_is_refused(self) -> None:
         backend = _Backend()
         with pytest.raises(ConfigurationError, match="limits"):
-            _run(ManagedWorkspace(backend, _Tool()).exec(["a"], limits=5))  # type: ignore[arg-type]
+            _run(ManagedWorkspace(backend, _Tool()).exec(["a"], limits=5))  # pyright: ignore[reportArgumentType]
         assert backend.calls == []
 
     def test_bounds_that_cannot_be_enforced_are_refused_with_no_event(self) -> None:
@@ -1394,7 +1394,7 @@ class TestTheBackendsIsolation:
         class Wrong(_Backend):
             @property
             def isolation(self) -> Isolation:
-                return "isolated"  # type: ignore[return-value]
+                return "isolated"  # pyright: ignore[reportReturnType]
 
         with pytest.raises(ConfigurationError, match="Isolation"):
             ManagedWorkspace(Wrong(), _Tool()).isolation
@@ -1646,14 +1646,14 @@ class TestADriverWithNoTool:
 
     def test_a_level_of_the_wrong_kind_is_refused_typed(self) -> None:
         backend = _Backend()
-        driver = ManagedWorkspace(backend, None, required="isolated")  # type: ignore[arg-type]
+        driver = ManagedWorkspace(backend, None, required="isolated")  # pyright: ignore[reportArgumentType]
         with pytest.raises(ConfigurationError, match="IsolationLevel"):
             _run(driver.run_entry_point(_ECHO, {}))
         assert backend.calls == []
 
     def test_a_tool_name_of_the_wrong_kind_is_refused_typed(self) -> None:
         backend = _Backend()
-        driver = _no_tool(backend, tool_name=3)  # type: ignore[arg-type]
+        driver = _no_tool(backend, tool_name=3)  # pyright: ignore[reportArgumentType]
         with pytest.raises(ConfigurationError, match="tool_name"):
             _run(driver.run_entry_point(_ECHO, {}))
         assert backend.calls == []
@@ -1752,7 +1752,7 @@ class TestNamedRunBounds:
         bus, seen = _events()
         driver = _no_tool(_Backend(), events=bus)
         with pytest.raises(ConfigurationError, match="ComputeBounds"):
-            _run(driver.run_entry_point(_ECHO, {}, limits=3))  # type: ignore[arg-type]
+            _run(driver.run_entry_point(_ECHO, {}, limits=3))  # pyright: ignore[reportArgumentType]
         assert seen == []
 
     def test_there_is_one_clamp_so_the_output_bound_stays_the_bound(self) -> None:

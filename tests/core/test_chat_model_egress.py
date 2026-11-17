@@ -62,13 +62,13 @@ class _ClassLiar:
     """An object that claims to be a tuple."""
 
     @property
-    def __class__(self) -> type:  # type: ignore[override]
+    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
         return tuple
 
 
 def test_every_adapter_must_state_its_egress() -> None:
     with pytest.raises(TypeError, match="network_egress"):
-        _NoEgressStated()  # type: ignore[abstract]
+        _NoEgressStated()  # pyright: ignore[reportAbstractUsage]
 
 
 def test_the_scripted_partner_contacts_nothing() -> None:

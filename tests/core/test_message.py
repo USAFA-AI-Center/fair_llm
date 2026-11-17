@@ -883,9 +883,9 @@ def test_tool_calls_entries_are_read_only():
     message = _assistant(_call())
     (stored,) = call_blocks(message)
     with pytest.raises(dataclasses.FrozenInstanceError):
-        stored.id = "other"  # type: ignore[misc]
+        stored.id = "other"  # pyright: ignore[reportAttributeAccessIssue]
     with pytest.raises(TypeError):
-        stored.arguments["x"] = 2  # type: ignore[index]
+        stored.arguments["x"] = 2  # pyright: ignore[reportIndexIssue]
     assert stored == ToolCallBlock("c1", "calc", {"x": 1})
 
 

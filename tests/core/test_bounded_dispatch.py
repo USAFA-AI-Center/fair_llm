@@ -37,11 +37,11 @@ def _reported(level: object, value: object = 7) -> object:
     from fairlib.core.sandbox import BoundedResult
 
     return BoundedResult(
-        value=value,  # type: ignore[arg-type]
+        value=value,  # pyright: ignore[reportArgumentType]
         raised=None,
         stderr="",
         truncated=frozenset(),
-        isolation=level,  # type: ignore[arg-type]
+        isolation=level,  # pyright: ignore[reportArgumentType]
         exit_status=0,
         duration_seconds=0.1,
     )
@@ -157,7 +157,7 @@ def _raising(error: type[Exception]) -> property:
 
 
 def _answer() -> BoundedResult:
-    return _reported(IsolationLevel.BOUNDED, {"result": "ok"})  # type: ignore[return-value]
+    return _reported(IsolationLevel.BOUNDED, {"result": "ok"})  # pyright: ignore[reportReturnType]
 
 
 def test_a_tool_holding_no_name_is_refused_by_the_dispatch_policy() -> None:
@@ -171,7 +171,7 @@ def test_a_tool_holding_no_name_is_refused_by_the_dispatch_policy() -> None:
 
 def test_a_name_of_the_wrong_type_is_refused_typed() -> None:
     tool = _Echo()
-    tool.name = 7  # type: ignore[assignment]
+    tool.name = 7  # pyright: ignore[reportAttributeAccessIssue]
     with pytest.raises(ConfigurationError, match="A tool's name must be a str.*int"):
         tool_name_of(tool)
 
@@ -179,7 +179,7 @@ def test_a_name_of_the_wrong_type_is_refused_typed() -> None:
 class _ClaimsALevel:
     """A declaration whose __class__ claims IsolationLevel; its real type is its own."""
 
-    __class__ = IsolationLevel  # type: ignore[assignment]
+    __class__ = IsolationLevel  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]
 
 
 @pytest.mark.parametrize(
@@ -267,7 +267,7 @@ def test_a_named_run_refused_as_its_entry_is_named_reached_no_child() -> None:
         asyncio.run(
             asyncio.wait_for(
                 manager.arun_bounded(
-                    _UnnamedEntry(),  # type: ignore[arg-type]
+                    _UnnamedEntry(),  # pyright: ignore[reportArgumentType]
                     {},
                     required=IsolationLevel.BOUNDED,
                 ),

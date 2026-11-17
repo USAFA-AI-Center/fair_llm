@@ -225,7 +225,7 @@ class _Size(enum.Enum):
 )
 def test_a_map_keyed_by_anything_but_plain_text_or_an_integer_is_refused(key_type):
     class _Map(BaseModel):
-        m: Dict[key_type, int]  # type: ignore[valid-type]
+        m: Dict[key_type, int]  # pyright: ignore[reportInvalidTypeForm]
 
     assert "_Map.m is a map whose keys are not plain text or integers" in (
         _refusal(_Map)
@@ -252,7 +252,7 @@ def test_a_map_keyed_by_a_literal_of_integers_is_refused():
 )
 def test_a_map_whose_keys_validation_matches_or_rewrites_is_refused(key_type):
     class _Map(BaseModel):
-        m: Dict[key_type, int]  # type: ignore[valid-type]
+        m: Dict[key_type, int]  # pyright: ignore[reportInvalidTypeForm]
 
     assert "_Map.m is a map whose keys validation matches by a pattern or rewrites" in (
         _refusal(_Map)
@@ -282,7 +282,7 @@ def test_a_text_map_under_a_config_that_rewrites_text_is_refused(config):
 @pytest.mark.parametrize("key_type", [str, _Color, Literal["a", "b"]])
 def test_a_map_keyed_by_text_takes_any_key(key_type):
     class _Map(BaseModel):
-        m: Dict[key_type, int]  # type: ignore[valid-type]
+        m: Dict[key_type, int]  # pyright: ignore[reportInvalidTypeForm]
 
     names = input_json_schema(_Map)["properties"]["m"].get("propertyNames", {})
     assert "pattern" not in names
@@ -486,7 +486,7 @@ class _B(BaseModel):
 
 
 class _Unions(BaseModel):
-    tagged: Annotated[Union[_A, _B], Field(discriminator="kind")] = None  # type: ignore[assignment]
+    tagged: Annotated[Union[_A, _B], Field(discriminator="kind")] = None  # pyright: ignore[reportAssignmentType]
     plain: Union[_A, _B, None] = None
 
 
@@ -615,7 +615,7 @@ class _OwnJsonSchema(BaseModel):
     x: int
 
     @classmethod
-    def __get_pydantic_json_schema__(cls, core_schema, handler):  # type: ignore[no-untyped-def]
+    def __get_pydantic_json_schema__(cls, core_schema, handler):
         return handler(core_schema)
 
 
@@ -630,7 +630,7 @@ class _AliasedConfig(TypedDict):
 def _named(name: str, **fields: object) -> type[BaseModel]:
     from pydantic import create_model
 
-    return create_model(name, **fields)  # type: ignore[call-overload]
+    return create_model(name, **fields)  # pyright: ignore[reportArgumentType, reportCallIssue]
 
 
 def _tag_of(value: object) -> str:
@@ -850,7 +850,7 @@ def test_an_object_where_the_schema_takes_a_scalar_is_refused_at_its_field(
     assert ".k'" not in message
 
 
-def _generated():  # type: ignore[no-untyped-def]
+def _generated():
     yield {"x": 1}
 
 
@@ -970,7 +970,7 @@ def test_a_schema_that_declares_every_level_registers_with_its_declared_config()
         a: int
 
     class _ClosedConfig(TypedDict):
-        __pydantic_config__ = ConfigDict(extra="forbid")  # type: ignore[misc]
+        __pydantic_config__ = ConfigDict(extra="forbid")  # pyright: ignore[reportGeneralTypeIssues]
         b: int
 
     class _Declared(BaseModel):
@@ -985,7 +985,7 @@ def test_a_schema_that_declares_every_level_registers_with_its_declared_config()
     for name in ("_ClosedData", "_ClosedConfig", "_ClosedSub"):
         assert schema["$defs"][name]["additionalProperties"] is False
     given = {"data": {"a": 1}, "config": {"b": 2}, "sub": {"x": 1}, "other": 3}
-    assert validate_tool_input(_Declared, given, tool_name="shaped").other == 3  # type: ignore[attr-defined]
+    assert validate_tool_input(_Declared, given, tool_name="shaped").other == 3  # pyright: ignore[reportAttributeAccessIssue]
     assert "'sub.junk'" in _verdict(_Declared, {**given, "sub": {"x": 1, "junk": 2}})
 
 
@@ -1176,7 +1176,7 @@ def test_a_literal_of_a_mixin_member_registers_and_validates_json(member, text):
     )
     assert input_json_schema(schema)
     model = validate_tool_input(schema, '{"v": ' + text + "}", tool_name="mixin")
-    assert model.v == member  # type: ignore[attr-defined]
+    assert model.v == member  # pyright: ignore[reportAttributeAccessIssue]
 
 
 # UnlistedKeysInput: the input model of a tool that declared keys the model

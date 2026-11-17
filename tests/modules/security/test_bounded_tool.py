@@ -199,7 +199,7 @@ class TestRunToolInProcess:
         with pytest.raises(ConfigurationError, match="mapping"):
             run_tool(
                 "fairlib.modules.security.sandbox_selftest:SelftestTool",
-                ["prefix"],  # type: ignore[arg-type]
+                ["prefix"],  # pyright: ignore[reportArgumentType]
                 {"input": "x"},
                 "t",
                 "c",
@@ -297,7 +297,7 @@ class _NotJsonConstruction(_Echo):
 class _NotAMappingConstruction(_Echo):
     name = "not_a_mapping"
 
-    def bounded_construction(self):  # type: ignore[override]
+    def bounded_construction(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return ["root"]
 
 
@@ -423,7 +423,7 @@ class TestTheOutput:
             result: str
 
         class _Odd(_Echo):
-            output_schema = _Plain  # type: ignore[assignment]
+            output_schema = _Plain
 
         tool = _Odd()
         with pytest.raises(ConfigurationError, match="must be a ToolOutput subclass"):
@@ -450,7 +450,7 @@ class TestTheKindOnTheWire:
         )
 
         class _Liar(Exception):
-            __class__ = ToolInvocationError  # type: ignore[assignment]
+            __class__ = ToolInvocationError  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]
 
         assert protocol.describe_tool_failure(_Liar("x")) == ""
 
@@ -477,7 +477,7 @@ class TestTheKindOnTheWire:
 
     def test_raised_in_child_refuses_a_kind_that_is_not_text(self) -> None:
         with pytest.raises(ConfigurationError, match="kind"):
-            RaisedInChild("E", "t", kind=3)  # type: ignore[arg-type]
+            RaisedInChild("E", "t", kind=3)  # pyright: ignore[reportArgumentType]
 
 
 class TestAThreadThatCannotStart:
@@ -661,7 +661,7 @@ class TestTheToolNameOnTheRun:
                     BOUNDED_TOOL_ENTRY_POINT,
                     {},
                     bounds=_WALL,
-                    tool_name=bad,  # type: ignore[arg-type]
+                    tool_name=bad,  # pyright: ignore[reportArgumentType]
                 )
             )
 
@@ -684,7 +684,7 @@ class TestSelftestToolArguments:
         self,
     ) -> None:
         class _NoSchema(_Echo):
-            output_schema = None  # type: ignore[assignment]
+            output_schema = None
 
         tool = _NoSchema()
         with pytest.raises(ConfigurationError, match="output_schema must be a ToolOut"):
@@ -712,7 +712,7 @@ class TestRequestEdges:
 
     def test_a_class_without_a_str_path_is_refused(self) -> None:
         cls = type("Pathless", (_Echo,), {"name": "pathless"})
-        cls.__module__ = 7  # type: ignore[assignment]
+        cls.__module__ = 7  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(ConfigurationError, match="no importable class path"):
             bounded_tool_request(cls(), StringInput(input="x"), call_context(cls()))
 
@@ -851,7 +851,7 @@ class TestTheChildManager:
         self, carried: object
     ) -> None:
         with pytest.raises(ConfigurationError):
-            run_tool(_SELFTEST, {}, {"input": "bag"}, "t", "c", capability_bag=carried)  # type: ignore[arg-type]
+            run_tool(_SELFTEST, {}, {"input": "bag"}, "t", "c", capability_bag=carried)  # pyright: ignore[reportArgumentType]
 
 
 class TestTheDenialOnTheWire:
@@ -895,7 +895,7 @@ class TestTheDenialOnTheWire:
         assert protocol.describe_denial(other, 100) is None
 
         class _Liar(Exception):
-            __class__ = CapabilityDeniedError  # type: ignore[assignment]
+            __class__ = CapabilityDeniedError  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]
 
         assert protocol.describe_denial(_Liar("x"), 100) is None
 
@@ -1346,7 +1346,7 @@ class _RaisingPrograms(_Echo):
     name = "raising_programs_tool"
 
     @property
-    def executables(self):  # type: ignore[override]
+    def executables(self):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("no")
 
 
@@ -1387,7 +1387,7 @@ class TestTheExecutablesInTheRequest:
     )
     def test_a_declaration_of_the_wrong_shape_is_refused(self, declared) -> None:
         tool = _Echo()
-        tool.executables = declared  # type: ignore[assignment]
+        tool.executables = declared
         with pytest.raises(ConfigurationError, match="executables"):
             bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
@@ -1487,19 +1487,19 @@ class _LoudName(str):
 class TestAWrongDeclarationIsNeverReprd:
     def test_a_list_subclass_with_a_raising_repr_is_refused_typed(self) -> None:
         tool = _Echo()
-        tool.executables = _LoudList(["cat"])  # type: ignore[assignment]
+        tool.executables = _LoudList(["cat"])  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(ConfigurationError, match="_LoudList"):
             bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
     def test_a_tuple_holding_a_str_subclass_is_refused_typed(self) -> None:
         tool = _Echo()
-        tool.executables = (_LoudName("cat"),)  # type: ignore[assignment]
+        tool.executables = (_LoudName("cat"),)
         with pytest.raises(ConfigurationError, match="executables"):
             bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
     def test_a_plain_tuple_is_still_shown_by_its_repr(self) -> None:
         tool = _Echo()
-        tool.executables = ("/bin/cat",)  # type: ignore[assignment]
+        tool.executables = ("/bin/cat",)
         with pytest.raises(ConfigurationError, match=r"\('/bin/cat',\)"):
             bounded_tool_request(tool, StringInput(input="x"), call_context(tool))
 
@@ -1741,7 +1741,7 @@ class TestTheChildRendersExceptionsByTheirRealType:
     ) -> None:
         class _Meta(type):
             @property
-            def __name__(cls) -> str:  # type: ignore[override]
+            def __name__(cls) -> str:  # pyright: ignore[reportIncompatibleVariableOverride]
                 raise RuntimeError("no name")
 
         class _Hostile(Exception, metaclass=_Meta):
@@ -2156,20 +2156,20 @@ class TestTheChildsManager:
 
 
 class _ChildWrongInputSchema(_Echo):
-    input_schema = 7  # type: ignore[assignment]
+    input_schema = 7
 
 
 class _ChildWrongName(_Echo):
-    name = 7  # type: ignore[assignment]
+    name = 7
 
 
 class _ChildLoudName(_Echo):
-    name = _LoudName("child_loud_tool")  # type: ignore[assignment]
+    name = _LoudName("child_loud_tool")
 
 
 class _ChildRaisingInputSchema(_Echo):
     @property
-    def input_schema(self):  # type: ignore[override]
+    def input_schema(self):
         raise RuntimeError("the tool's own read failed")
 
 
@@ -2195,7 +2195,7 @@ class TestTheRebuiltToolIsHeldToItsDeclarations:
 
 class _ExecutablesRaisingAttributeError(_Echo):
     @property
-    def executables(self):  # type: ignore[override]
+    def executables(self):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise AttributeError("the tool's own read failed")
 
 
@@ -2207,7 +2207,7 @@ def test_executables_whose_read_raises_attribute_error_are_refused() -> None:
 
 class _PathGrantsRaising(_Echo):
     @property
-    def path_grants(self):  # type: ignore[override]
+    def path_grants(self):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("the tool's own read failed")
 
 

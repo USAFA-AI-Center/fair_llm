@@ -250,7 +250,7 @@ def test_a_refused_route_reads_a_fairlib_error_by_its_text_alone():
 def test_a_route_is_a_frozen_value():
     route = ToolRoute(ToolRouteKind.IN_PROCESS)
     with pytest.raises(Exception):
-        route.reason = "changed"  # type: ignore[misc]
+        route.reason = "changed"  # pyright: ignore[reportAttributeAccessIssue]
     assert route.reason == ""
 
 

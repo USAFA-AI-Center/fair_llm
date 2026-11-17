@@ -194,7 +194,7 @@ class TestTheValue:
     def test_no_field_has_a_default(self, field: str) -> None:
         held = {item.name: item for item in fields(ToolCallContext)}
         with pytest.raises(TypeError):
-            ToolCallContext(  # type: ignore[call-arg]
+            ToolCallContext(
                 **{name: "x" for name in held if name != field}  # pyright: ignore[reportArgumentType]
             )
 
@@ -206,7 +206,7 @@ class TestTheValue:
         self,
     ) -> None:
         class _OldSignature(_Holder):
-            async def acall(self, tool_input: StringInput) -> ToolOutput:  # type: ignore[override]
+            async def acall(self, tool_input: StringInput) -> ToolOutput:  # pyright: ignore[reportIncompatibleMethodOverride]
                 return TextResult(result=tool_input.input)
 
         with pytest.raises(ConfigurationError) as refused:
@@ -561,8 +561,8 @@ class TestTheBoundedRoute:
         )
         request = bounded_tool_request(tool, model, call_context(tool, "r", "c"))
         assert (request["run_id"], request["call_id"]) == ("r", "c")
-        assert request["tool_input"]["run_id"] == "field-run"  # type: ignore[index,call-overload]
-        assert request["tool_input"]["call_id"] == "field-call"  # type: ignore[index,call-overload]
+        assert request["tool_input"]["run_id"] == "field-run"  # pyright: ignore[reportArgumentType, reportCallIssue, reportIndexIssue, reportOptionalSubscript]
+        assert request["tool_input"]["call_id"] == "field-call"  # pyright: ignore[reportArgumentType, reportCallIssue, reportIndexIssue, reportOptionalSubscript]
 
     @pytest.mark.parametrize(
         ("run_id", "call_id"),
@@ -573,8 +573,8 @@ class TestTheBoundedRoute:
     ) -> None:
         tool = SelftestTool()
         context = ToolCallContext(
-            run_id,  # type: ignore[arg-type]
-            call_id,  # type: ignore[arg-type]
+            run_id,  # pyright: ignore[reportArgumentType]
+            call_id,  # pyright: ignore[reportArgumentType]
             ManagedWorkspace(None, tool),
             None,
             Taint.UNKNOWN,
@@ -596,7 +596,7 @@ class TestTheBoundedRoute:
 
     def test_run_tool_hands_the_body_the_ids_and_a_driver_with_no_backend(self) -> None:
         value = run_tool(_SELFTEST, {}, {"input": "context"}, "r", "c")
-        assert json.loads(value["result"]) == {  # type: ignore[index,call-overload,arg-type]
+        assert json.loads(value["result"]) == {  # pyright: ignore[reportArgumentType, reportCallIssue, reportIndexIssue, reportOptionalSubscript]
             "run_id": "r",
             "call_id": "c",
             "workspace": "ManagedWorkspace",

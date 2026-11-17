@@ -633,7 +633,7 @@ def test_unknown_tool_refusal_on_an_empty_registry_says_none_are_registered() ->
 
 
 class _InterruptingRegistry(ToolRegistry):
-    def get_by_name(self, name):  # type: ignore[override]
+    def get_by_name(self, name):
         raise KeyboardInterrupt
 
 
@@ -722,7 +722,7 @@ class _ClaimingReturnTool(AbstractTool):
     async def acall(
         self, tool_input: StringInput, context: ToolCallContext
     ) -> ToolOutput:
-        return _ClaimsToBeTextResult()  # type: ignore[return-value]
+        return _ClaimsToBeTextResult()  # pyright: ignore[reportReturnType]
 
 
 def test_a_result_claiming_a_tool_output_class_is_refused_by_its_real_type() -> None:
@@ -803,7 +803,7 @@ class _ReturnsTool(AbstractTool):
     async def acall(
         self, tool_input: StringInput, context: ToolCallContext
     ) -> ToolOutput:
-        return self.result  # type: ignore[return-value]
+        return self.result  # pyright: ignore[reportReturnType]
 
 
 def test_a_tool_output_that_is_not_the_declared_schema_is_refused() -> None:
@@ -870,12 +870,12 @@ def test_a_tool_output_is_held_to_the_declared_schema_by_its_real_type() -> None
 
 
 class _NoOutputSchemaTool(_ReturnsTool):
-    output_schema = None  # type: ignore[assignment]
+    output_schema = None
 
 
 class _OutputSchemaReadRefused(_ReturnsTool):
     @property
-    def output_schema(self) -> type[ToolOutput]:  # type: ignore[override]
+    def output_schema(self) -> type[ToolOutput]:
         raise ValueError("output_schema read refused")
 
 

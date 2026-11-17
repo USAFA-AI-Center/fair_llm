@@ -167,7 +167,7 @@ async def test_agent_batch_applies_synthetic_when_observation_is_none(
     )
     broken_result = ToolCallResult(
         tool_name="calc",
-        observation=None,  # type: ignore[arg-type]
+        observation=None,  # pyright: ignore[reportArgumentType]
         succeeded=True,
         side_effect=SideEffect.READ_ONLY,
         output=TextResult(result=""),

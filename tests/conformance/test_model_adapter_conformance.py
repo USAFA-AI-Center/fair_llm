@@ -429,7 +429,7 @@ class _RefusesThePlainSchema(_Wide):
 
 
 class _OptionNamesNotAFrozenset(_Wide):
-    provider_option_names = {"wide_mode"}  # type: ignore[assignment]
+    provider_option_names = {"wide_mode"}
     provider_option_aliases = {}
 
 
@@ -2292,9 +2292,9 @@ def test_a_script_step_that_is_a_tuple_plays_in_order_and_may_raise() -> None:
 
 def test_a_script_step_of_any_other_kind_is_refused() -> None:
     with pytest.raises(ConfigurationError):
-        ScriptedAdapter([7])  # type: ignore[list-item]
+        ScriptedAdapter([7])  # pyright: ignore[reportArgumentType]
     with pytest.raises(ConfigurationError):
-        ScriptedAdapter([("not an event",)])  # type: ignore[list-item]
+        ScriptedAdapter([("not an event",)])
 
 
 def test_a_text_reply_still_splits_into_deltas_with_a_usage() -> None:

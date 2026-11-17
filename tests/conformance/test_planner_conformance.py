@@ -155,7 +155,7 @@ def test_a_reply_the_planner_reads_is_not_an_unreadable_one() -> None:
 @pytest.mark.parametrize("value", [7, b"bytes", ["a"]])
 def test_the_case_refuses_an_unreadable_reply_that_is_not_text(value: object) -> None:
     with pytest.raises(ConfigurationError, match="unreadable_reply"):
-        PlannerCase(make=MinimalPlanner, unreadable_reply=value)  # type: ignore[arg-type]
+        PlannerCase(make=MinimalPlanner, unreadable_reply=value)  # pyright: ignore[reportArgumentType]
 
 
 def test_make_must_return_a_planner() -> None:
@@ -179,14 +179,14 @@ def _least() -> Any:
 
 
 class _NeedsADict(MinimalPlanner):
-    model_needs = {"tool_calling": False}  # type: ignore[assignment]
+    model_needs = {"tool_calling": False}
 
 
 class _NeedsChange(MinimalPlanner):
     _reads = 0
 
     @property
-    def model_needs(self) -> ModelNeeds:  # type: ignore[override]
+    def model_needs(self) -> ModelNeeds:
         type(self)._reads += 1
         return ModelNeeds(
             generation_options=frozenset({"temperature"})
@@ -220,7 +220,7 @@ class _BoolActions(MinimalPlanner):
 
 
 class _SyncPlan(MinimalPlanner):
-    def aplan(self, messages, request, *, step, generation_options):  # type: ignore[override]
+    def aplan(self, messages, request, *, step, generation_options):  # pyright: ignore[reportIncompatibleMethodOverride]
         return FinalAnswer("done")
 
 
@@ -411,7 +411,7 @@ class _CopiesDegraded(MinimalPlanner):
 
 
 class _BindReturnsSelf(MinimalPlanner):
-    def bind_event_bus(self, bus):  # type: ignore[override]
+    def bind_event_bus(self, bus):  # pyright: ignore[reportIncompatibleMethodOverride]
         return self
 
 
@@ -496,7 +496,7 @@ class _OneFilter(MinimalPlanner):
 class _FilterOnce(MinimalPlanner):
     _asked = False
 
-    def stream_filter(self) -> Optional[MinimalStreamFilter]:  # type: ignore[override]
+    def stream_filter(self) -> Optional[MinimalStreamFilter]:  # pyright: ignore[reportIncompatibleMethodOverride]
         asked, self._asked = self._asked, True
         return None if asked else MinimalStreamFilter()
 

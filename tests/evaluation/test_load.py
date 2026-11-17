@@ -1072,7 +1072,7 @@ def test_a_reply_without_usage_charged_the_reserve_floor_is_owed_what_it_spent()
     "final",
     [
         Usage(prompt_tokens=-3, completion_tokens=5),
-        Usage(prompt_tokens="2", completion_tokens=5),  # type: ignore[arg-type]
+        Usage(prompt_tokens="2", completion_tokens=5),  # pyright: ignore[reportArgumentType]
         Usage(prompt_tokens=-3),
         Usage(prompt_tokens=0, completion_tokens=0),
     ],

@@ -579,13 +579,13 @@ def _int_site(site: str, value: object, tmp_path, monkeypatch) -> None:
     from fairlib.modules.memory.compactors import SummarizingCompactor
 
     if site == "write_tool_max_bytes":
-        WriteFileTool(tmp_path, max_bytes=value)  # type: ignore[arg-type]
+        WriteFileTool(tmp_path, max_bytes=value)  # pyright: ignore[reportArgumentType]
     elif site == "executor_max_observation_chars":
-        ToolExecutor(ToolRegistry(), max_observation_chars=value)  # type: ignore[arg-type]
+        ToolExecutor(ToolRegistry(), max_observation_chars=value)  # pyright: ignore[reportArgumentType]
     elif site in ("observation_snip_chars", "max_summary_chars"):
         SummarizingCompactor(ChatModel(ScriptedAdapter([])), **{site: value})  # pyright: ignore[reportArgumentType]
     elif site == "budget_estimated_completion_tokens":
-        CostBudget(estimated_completion_tokens=value)  # type: ignore[arg-type]
+        CostBudget(estimated_completion_tokens=value)  # pyright: ignore[reportArgumentType]
     elif site == "budget_from_settings":
         import fairlib.core.config as config_mod
 
@@ -624,7 +624,7 @@ class _RaisingRepr:
 
 class _NamelessMeta(type):
     @property
-    def __name__(cls):  # type: ignore[override]
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("hostile __name__")
 
 
@@ -662,7 +662,7 @@ def test_object_text_survives_a_type_whose_name_raises() -> None:
 class _Spoofed:
     """An object whose __class__ claims a type it is not."""
 
-    @property  # type: ignore[misc]
+    @property
     def __class__(self):  # noqa: D401  # pyright: ignore[reportIncompatibleMethodOverride]
         return ChatModel
 
@@ -706,14 +706,14 @@ def _refusals() -> Iterator[tuple[object, str]]:
         [],
         events=None,
         source=StreamSource.PLANNER,
-        stream_filter=object(),  # type: ignore[arg-type]
+        stream_filter=object(),  # pyright: ignore[reportArgumentType]
     )
     yield (
         lambda: ChatModel(object()),  # pyright: ignore[reportArgumentType]
         "ChatModel takes an AbstractModelAdapter; got object.",
     )
     yield (
-        lambda: SecurityManager(LocalWorkspace(), input_channel=object()),  # type: ignore[arg-type]
+        lambda: SecurityManager(LocalWorkspace(), input_channel=object()),  # pyright: ignore[reportArgumentType]
         "SecurityManager.input_channel takes an InputChannel; got object. None is accepted.",
     )
     yield (
@@ -737,5 +737,5 @@ def _refusals() -> Iterator[tuple[object, str]]:
 def test_an_argument_of_another_type_is_refused_in_the_checked_words() -> None:
     for build, words in _refusals():
         with pytest.raises(ConfigurationError) as refused:
-            build()  # type: ignore[operator]
+            build()  # pyright: ignore[reportCallIssue]
         assert str(refused.value) == words

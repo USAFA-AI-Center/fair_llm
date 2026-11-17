@@ -276,11 +276,11 @@ class TestConstruction:
     @pytest.mark.parametrize("value", [object(), "adapter", None, ChatModel])
     def test_anything_but_an_adapter_is_refused(self, value: object) -> None:
         with pytest.raises(ConfigurationError, match="AbstractModelAdapter"):
-            ChatModel(value)  # type: ignore[arg-type]
+            ChatModel(value)  # pyright: ignore[reportArgumentType]
 
     def test_capture_must_be_a_bool(self) -> None:
         with pytest.raises(ConfigurationError, match="capture_rendered_prompt"):
-            ChatModel(ScriptedAdapter(["x"]), capture_rendered_prompt=1)  # type: ignore[arg-type]
+            ChatModel(ScriptedAdapter(["x"]), capture_rendered_prompt=1)  # pyright: ignore[reportArgumentType]
 
     def test_the_declarations_come_from_the_adapter(self) -> None:
         adapter = _Yields()
@@ -795,7 +795,7 @@ class TestCapture:
     def test_off_by_default_the_request_says_so_and_nothing_is_rendered(self) -> None:
         bound = _Bound(_hello())
         asyncio.run(bound.model.ainvoke(CONVERSATION))
-        assert bound.adapter.requests[0].capture is False  # type: ignore[attr-defined]
+        assert bound.adapter.requests[0].capture is False  # pyright: ignore[reportAttributeAccessIssue]
         assert bound.requests[0].rendered is None
 
     def test_on_the_request_says_so_and_rendered_prompt_supplies_the_text(self) -> None:
@@ -814,7 +814,7 @@ class TestCapture:
         adapter = _hello()
         model = ChatModel(adapter, capture_rendered_prompt=True)
         asyncio.run(model.ainvoke(CONVERSATION))
-        assert adapter.requests[0].capture is False  # type: ignore[attr-defined]
+        assert adapter.requests[0].capture is False
 
     def test_on_a_bus_bound_after_a_call_asks_for_the_text_on_the_next(self) -> None:
         adapter = _hello()
@@ -825,10 +825,7 @@ class TestCapture:
         asyncio.run(model.ainvoke(CONVERSATION))
         model.unbind_event_bus(bus)
         asyncio.run(model.ainvoke(CONVERSATION))
-        assert [
-            request.capture
-            for request in adapter.requests  # type: ignore[attr-defined]
-        ] == [False, True, False]
+        assert [request.capture for request in adapter.requests] == [False, True, False]
 
     def test_a_rendered_prompt_never_reaches_a_stream_chunk(self) -> None:
         adapter = _Yields(
@@ -943,7 +940,7 @@ class TestTypedFailure:
     def test_a_class_property_cannot_pass_a_raw_exception_as_typed(self) -> None:
         class _Liar(Exception):
             @property
-            def __class__(self):  # type: ignore[override]
+            def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
                 return FairlibError
 
         with pytest.raises(AdapterError):
@@ -1489,13 +1486,13 @@ class TestValueTypes:
 
     def test_they_are_frozen(self) -> None:
         with pytest.raises(dataclasses.FrozenInstanceError):
-            TextDelta("x").text = "y"  # type: ignore[misc]
+            TextDelta("x").text = "y"  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(dataclasses.FrozenInstanceError):
-            UsageDelta(SO_FAR).usage = USAGE  # type: ignore[misc]
+            UsageDelta(SO_FAR).usage = USAGE  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(dataclasses.FrozenInstanceError):
-            ToolSpec("add", "Adds.", {}).name = "sub"  # type: ignore[misc]
+            ToolSpec("add", "Adds.", {}).name = "sub"  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(dataclasses.FrozenInstanceError):
-            ModelRequest(()).capture = True  # type: ignore[misc]
+            ModelRequest(()).capture = True  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_a_request_holds_a_snapshot_it_cannot_lose(self) -> None:
         messages = [Message.user("a")]
@@ -1506,7 +1503,7 @@ class TestValueTypes:
         assert len(request.messages) == 1
         assert request.options == {"temperature": 1}
         with pytest.raises(TypeError):
-            request.options["temperature"] = 3  # type: ignore[index]
+            request.options["temperature"] = 3  # pyright: ignore[reportIndexIssue]
 
     def test_a_tool_spec_holds_a_read_only_copy_of_its_schema(self) -> None:
         schema = {"type": "object", "properties": {"a": {"type": "integer"}}}
@@ -1514,9 +1511,9 @@ class TestValueTypes:
         schema["properties"]["a"]["type"] = "string"
         assert spec.input_schema["properties"]["a"]["type"] == "integer"
         with pytest.raises(TypeError):
-            spec.input_schema["type"] = "array"  # type: ignore[index]
+            spec.input_schema["type"] = "array"  # pyright: ignore[reportIndexIssue]
         with pytest.raises(TypeError):
-            spec.input_schema["properties"]["b"] = {}  # type: ignore[index]
+            spec.input_schema["properties"]["b"] = {}
         assert plain_data(spec.input_schema) == {
             "type": "object",
             "properties": {"a": {"type": "integer"}},
@@ -1699,7 +1696,7 @@ class TestScriptedAdapter:
 
     def test_a_reply_that_is_neither_text_nor_a_message_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="ScriptedAdapter"):
-            ScriptedAdapter([1])  # type: ignore[list-item]
+            ScriptedAdapter([1])  # pyright: ignore[reportArgumentType]
 
     def test_a_reply_that_only_claims_to_be_text_is_refused(self) -> None:
         class _Claims:
@@ -1708,7 +1705,7 @@ class TestScriptedAdapter:
                 return str
 
         with pytest.raises(ConfigurationError, match="ScriptedAdapter"):
-            ScriptedAdapter([_Claims()])  # type: ignore[list-item]
+            ScriptedAdapter([_Claims()])  # pyright: ignore[reportArgumentType]
 
 
 class TestCheckedChatModel:
@@ -1819,7 +1816,7 @@ class TestRefusedWithoutTheAdapter:
         with pytest.raises(
             ConfigurationError, match="ScriptedAdapter options.*mapping"
         ):
-            ChatModel(ScriptedAdapter(["x"]), options=[])  # type: ignore[arg-type]
+            ChatModel(ScriptedAdapter(["x"]), options=[])  # pyright: ignore[reportArgumentType]
 
     def test_a_call_only_option_of_no_json_value_is_named_as_per_call(self) -> None:
         with pytest.raises(ConfigurationError, match="per-call"):

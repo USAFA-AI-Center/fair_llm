@@ -330,7 +330,7 @@ def _render(logger_name: str, msg, *args, **kwargs) -> str:
     logger = get_logger(logger_name)
     records: list[logging.LogRecord] = []
     handler = logging.Handler()
-    handler.emit = records.append  # type: ignore[method-assign]
+    handler.emit = records.append  # pyright: ignore[reportAttributeAccessIssue]
     logger.addHandler(handler)
     logger.propagate = False
     try:
@@ -446,7 +446,7 @@ def test_raising_mapping_arg_is_untouched_when_safe_logs_is_off():
 
 class _NamelessMeta(type):
     @property
-    def __name__(cls):  # type: ignore[override]
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("hostile __name__")
 
 
@@ -468,7 +468,7 @@ def test_on_never_raises_out_of_the_log_call_for_a_hostile_type_name(
 
 class _NamelessMappingMeta(type(Mapping)):
     @property
-    def __name__(cls):  # type: ignore[override]
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("hostile __name__")
 
 

@@ -706,7 +706,7 @@ def test_a_security_manager_outside_the_interface_is_refused_typed() -> None:
         build_worker_manager(
             llm,
             [leaf],
-            security_manager=_DuckSecurityManager(),  # type: ignore[arg-type]
+            security_manager=_DuckSecurityManager(),  # pyright: ignore[reportArgumentType]
         )
     assert "SecurityManager" in str(info.value)
     assert leaf.parent_bag is None
@@ -717,7 +717,7 @@ def _leaf_tool(llm: ChatModel, **kwargs: object) -> WorkerAgentTool:
         _worker_with(llm, _ExternalProbeTool()),
         name="leaf",
         description="Leaf.",
-        **kwargs,  # type: ignore[arg-type]
+        **kwargs,  # pyright: ignore[reportArgumentType]
     )
 
 
@@ -803,7 +803,7 @@ class _RecordingWorker(AbstractAgent):
     def __init__(self) -> None:
         self.runs: List[str] = []
 
-    async def arun(self, user_input: object, **kwargs: object) -> str:  # type: ignore[override]
+    async def arun(self, user_input: object, **kwargs: object) -> str:
         self.runs.append(str(user_input))
         return "ran"
 
@@ -994,7 +994,7 @@ class _FailingWorker(AbstractAgent):
     def __init__(self) -> None:
         self.bound: List[object] = []
 
-    async def arun(self, user_input: object, **kwargs: object) -> str:  # type: ignore[override]
+    async def arun(self, user_input: object, **kwargs: object) -> str:
         self.bound.append(current_security_manager())
         raise RuntimeError("worker failed")
 

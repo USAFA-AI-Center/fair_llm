@@ -147,7 +147,7 @@ def test_an_id_that_is_not_a_name_fails_the_id_row(bad_id: object) -> None:
     class _BadId(_Good):
         @property
         def id(self) -> str:
-            return bad_id  # type: ignore[return-value]
+            return bad_id  # pyright: ignore[reportReturnType]
 
     run = [] if bad_id == "  " else ["runs_with_partners"]
     assert _failed(_check(_BadId)) == ["id_is_a_stable_name", *run]
@@ -155,7 +155,7 @@ def test_an_id_that_is_not_a_name_fails_the_id_row(bad_id: object) -> None:
 
 def test_a_sync_provide_fails_the_awaitable_row_and_the_run() -> None:
     class _Sync(_Good):
-        def provide(self, view: TranscriptView, request: Optional[Message]) -> Any:  # type: ignore[override]
+        def provide(self, view: TranscriptView, request: Optional[Message]) -> Any:
             return [Message.user("sync")]
 
     report = _check(_Sync)

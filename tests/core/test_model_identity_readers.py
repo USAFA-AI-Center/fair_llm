@@ -38,7 +38,7 @@ def _plain(description: Any, attribute: Optional[str] = None) -> ChatModel:
     """A model: its description, and a model_name attribute when given one."""
     model = ChatModel(_Described(description))
     if attribute is not None:
-        model.model_name = attribute  # type: ignore[attr-defined]
+        model.model_name = attribute  # pyright: ignore[reportAttributeAccessIssue]
     return model
 
 
@@ -81,7 +81,7 @@ def test_an_empty_name_is_refused_typed() -> None:
 
 def _worker_tool(llm: Any) -> WorkerAgentTool:
     tool = WorkerAgentTool.__new__(WorkerAgentTool)
-    tool.worker = _Worker(llm)  # type: ignore[assignment]
+    tool.worker = _Worker(llm)  # pyright: ignore[reportAttributeAccessIssue]
     tool.name = "helper"
     return tool
 

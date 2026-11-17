@@ -667,7 +667,7 @@ class TestEmptyGrantsInABagBuiltDirectly:
 
     def test_a_member_that_is_not_text_is_named_by_its_type(self) -> None:
         with pytest.raises(ConfigurationError, match="holds a int"):
-            CapabilityBag(tools=frozenset({3}))  # type: ignore[arg-type]
+            CapabilityBag(tools=frozenset({3}))  # pyright: ignore[reportArgumentType]
 
 
 class _UntaggedTool(AbstractTool):
@@ -759,7 +759,7 @@ def test_for_tools_refuses_a_tool_with_no_name_typed() -> None:
 
 def test_for_tools_refuses_a_tool_whose_name_is_not_a_name() -> None:
     class _NumberNamedTool(_UntaggedTool):
-        name = 7  # type: ignore[assignment]
+        name = 7
 
     with pytest.raises(ConfigurationError, match="_NumberNamedTool name"):
         CapabilityBag.for_tools([_NumberNamedTool()])

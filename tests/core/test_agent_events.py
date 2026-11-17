@@ -134,6 +134,6 @@ def test_simple_agent_refuses_a_non_bus_before_anything_binds():
     llm = ChatModel(ScriptedAdapter([]))
     planner = _planner()
     with pytest.raises(ConfigurationError, match="AgentEventBus"):
-        SimpleAgent(llm, planner, events="bus")  # type: ignore[arg-type]
+        SimpleAgent(llm, planner, events="bus")  # pyright: ignore[reportArgumentType]
     assert isinstance(planner.bind_event_bus, MagicMock)
     planner.bind_event_bus.assert_not_called()

@@ -515,7 +515,7 @@ def test_simple_agent_refuses_an_executor_that_is_not_a_tool_executor() -> None:
         SimpleAgent(
             model,
             ReActPlanner(llm=model, tool_registry=ToolRegistry(), stream=False),
-            tool_executor=_Duck(),  # type: ignore[arg-type]
+            tool_executor=_Duck(),  # pyright: ignore[reportArgumentType]
         )
 
 

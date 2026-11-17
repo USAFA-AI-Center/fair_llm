@@ -324,8 +324,8 @@ def test_an_adapter_driving_its_own_model_under_one_budget_is_two_calls_and_two_
         charges.append(reserved_usd)
         await real_consume(reserved_usd, usage)
 
-    budget.reserve_before_model = reserve  # type: ignore[method-assign]
-    budget.consume_reservation = consume  # type: ignore[method-assign]
+    budget.reserve_before_model = reserve
+    budget.consume_reservation = consume
     outer = _delegating_stream_model(_model_with_usage("hello"), None)
     with cost_budget_scope(budget):
         assert _consume(outer).usage == _USAGE

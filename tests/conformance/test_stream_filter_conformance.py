@@ -168,13 +168,13 @@ def test_make_must_return_a_fresh_filter_each_time() -> None:
 class _FinishGivesNone(MinimalStreamFilter):
     def finish(self) -> str:
         super().finish()
-        return None  # type: ignore[return-value]
+        return None  # pyright: ignore[reportReturnType]
 
 
 class _AsyncFeed(AbstractStreamFilter):
     """Its feed is a coroutine function, where the contract's feed is synchronous."""
 
-    async def feed(self, delta: str) -> str:  # type: ignore[override]
+    async def feed(self, delta: str) -> str:  # pyright: ignore[reportIncompatibleMethodOverride]
         return delta
 
     def finish(self) -> str:

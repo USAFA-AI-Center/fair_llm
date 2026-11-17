@@ -213,7 +213,7 @@ def test_the_root_is_required():
 
 def test_wall_seconds_is_required(case):
     with pytest.raises(TypeError, match="wall_seconds"):
-        RunPythonTool(case)  # type: ignore[call-arg]
+        RunPythonTool(case)  # pyright: ignore[reportCallIssue]
 
 
 @pytest.mark.parametrize("wall", [0, 0.0, -1, -0.5, math.nan, math.inf, True, "5"])

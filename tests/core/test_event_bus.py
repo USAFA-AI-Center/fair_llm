@@ -180,7 +180,7 @@ class TestSubscriberIsolation:
 
         def mutating_subscriber(event):
             seen_payloads.append(event.payload)
-            event.payload = "TAMPERED"  # type: ignore[misc]
+            event.payload = "TAMPERED"
 
         def later_subscriber(event):
             seen_payloads.append(event.payload)
@@ -282,18 +282,18 @@ class TestEmitOnlyAcceptsFairlibEvents:
     def test_emit_non_fairlib_event_raises_event_bus_error(self):
         bus = AgentEventBus()
         with pytest.raises(EventBusError):
-            bus.emit("not an event")  # type: ignore[arg-type]
+            bus.emit("not an event")  # pyright: ignore[reportArgumentType]
         with pytest.raises(EventBusError):
-            bus.emit(42)  # type: ignore[arg-type]
+            bus.emit(42)  # pyright: ignore[reportArgumentType]
         with pytest.raises(EventBusError):
-            bus.emit(Message.user("not an event either"))  # type: ignore[arg-type]
+            bus.emit(Message.user("not an event either"))  # pyright: ignore[reportArgumentType]
 
     def test_subscribe_non_event_type_raises_event_bus_error(self):
         bus = AgentEventBus()
         with pytest.raises(EventBusError):
-            bus.subscribe(str, lambda e: None)  # type: ignore[arg-type]
+            bus.subscribe(str, lambda e: None)  # pyright: ignore[reportArgumentType]
         with pytest.raises(EventBusError):
-            bus.subscribe(_SampleEvent(payload="instance, not type"), lambda e: None)  # type: ignore[arg-type]
+            bus.subscribe(_SampleEvent(payload="instance, not type"), lambda e: None)  # pyright: ignore[reportArgumentType]
 
     def test_event_bus_error_is_fairlib_error(self):
         # Bus misuse is catchable through the framework's one base class.
@@ -550,7 +550,7 @@ class TestSubscribeRefusals:
         bus = AgentEventBus()
 
         with pytest.raises(EventBusError):
-            bus.subscribe("FairlibEvent", lambda e: None)  # type: ignore[arg-type]
+            bus.subscribe("FairlibEvent", lambda e: None)  # pyright: ignore[reportArgumentType]
 
 
 _TOOL_CALL = ToolCallPreEvent(
@@ -632,7 +632,7 @@ class TestAnEventSubclassesFairlibEventDirectly:
         event = _Adopted(payload="p")
 
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.payload = "q"  # type: ignore[misc]
+            event.payload = "q"  # pyright: ignore[reportAttributeAccessIssue]
         assert [field.name for field in dataclasses.fields(event)] == ["payload"]
 
     def test_a_slotted_dataclass_event_is_accepted(self):

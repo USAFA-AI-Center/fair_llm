@@ -467,7 +467,7 @@ def test_a_call_that_fails_before_its_request_event_gets_one_record(
             DegradedResponse.Kind.CONTEXT_LENGTH, "too long", provider="fake"
         )
 
-    adapter.prepare = refuses  # type: ignore[method-assign]
+    adapter.prepare = refuses  # pyright: ignore[reportAttributeAccessIssue]
     _run(ChatModel(adapter), [task_by_id("T01")], tmp_path)
     calls = _lines(cell_directory(tmp_path, "scripted") / "calls.jsonl")
     assert len(calls) == 1
@@ -628,7 +628,7 @@ def test_a_cell_path_component_that_is_not_text_is_refused_typed(
     tmp_path: Path,
 ) -> None:
     with pytest.raises(ConfigurationError, match="label must be a plain name"):
-        cell_directory(tmp_path, 7)  # type: ignore[arg-type]
+        cell_directory(tmp_path, 7)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize(
@@ -662,7 +662,7 @@ def test_the_planner_table_is_read_only() -> None:
     from fairlib.evaluation.composition import PLANNERS
 
     with pytest.raises(TypeError):
-        PLANNERS["extra"] = object()  # type: ignore[index]
+        PLANNERS["extra"] = object()  # pyright: ignore[reportIndexIssue]
 
 
 def _grid_agent(
@@ -746,8 +746,8 @@ def test_a_routes_document_may_set_the_llm_section(
 class _LyingError(Exception):
     """An error whose __class__ claims DegradedResponse; its real type is not."""
 
-    @property  # type: ignore[misc]
-    def __class__(self):  # type: ignore[override]
+    @property
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return DegradedResponse
 
 
@@ -1453,7 +1453,7 @@ class _TrackingBus(AgentEventBus):
         super().__init__()
         self.live: set = set()
 
-    def subscribe(self, event_type, callback):  # type: ignore[override]
+    def subscribe(self, event_type, callback):
         handle = super().subscribe(event_type, callback)
         self.live.add(handle)
         return handle
@@ -1492,7 +1492,7 @@ def test_a_bus_shared_by_every_agent_is_counted_once_per_task_and_left_clean(
 def test_a_builder_that_returns_no_agent_is_refused(tmp_path: Path) -> None:
     class NotAnAgent:
         async def __call__(self, task: TaskSpec, workspace: Path) -> AbstractAgent:
-            return object()  # type: ignore[return-value]
+            return object()  # pyright: ignore[reportReturnType]
 
     with pytest.raises(ConfigurationError, match="AbstractAgent; got object"):
         _run_with(NotAnAgent(), [_calc_task()], tmp_path)
@@ -1700,7 +1700,7 @@ class _BrokenUnsubscribeBus(AgentEventBus):
         self.broken = broken
         self.handles: List[object] = []
 
-    def subscribe(self, event_type, callback):  # type: ignore[override]
+    def subscribe(self, event_type, callback):
         handle = super().subscribe(event_type, callback)
         self.handles.append(handle)
         return handle
@@ -1788,7 +1788,7 @@ def test_an_out_dir_that_is_not_a_path_is_refused_typed(tmp_path: Path) -> None:
     builder = _RecordingBuilder()
     with pytest.raises(ConfigurationError, match="out_dir must be a str or"):
         asyncio.run(
-            arun_cell(builder, [_calc_task()], out_dir=7, label="scripted")  # type: ignore[arg-type]
+            arun_cell(builder, [_calc_task()], out_dir=7, label="scripted")  # pyright: ignore[reportArgumentType]
         )
     assert builder.seen == []
 
@@ -1831,7 +1831,7 @@ def test_a_typed_build_failure_propagates_as_it_is(
 class _AlwaysEqualAgent(_NoExecutorAgent):
     """An agent equal to every object and unhashable: only identity tells two apart."""
 
-    __hash__ = None  # type: ignore[assignment]
+    __hash__ = None  # pyright: ignore[reportAssignmentType]
 
     def __eq__(self, other: object) -> bool:
         return True
@@ -2107,7 +2107,7 @@ def test_a_checker_that_is_not_async_is_refused_typed(tmp_path: Path) -> None:
     def check(context: CheckContext) -> CheckResult:
         return CheckResult(passed=True)
 
-    task = TaskSpec(task_id="T01", prompt="anything", check=check)  # type: ignore[arg-type]
+    task = TaskSpec(task_id="T01", prompt="anything", check=check)  # pyright: ignore[reportArgumentType]
     cell = _run(scripted_chat_model([_final("49")]), [task], tmp_path)
     (row,) = _rows(cell)
     assert row["success"] is False
@@ -2126,7 +2126,7 @@ def test_a_builder_that_is_not_callable_is_refused_before_any_evidence(
     with pytest.raises(ConfigurationError, match="builder"):
         asyncio.run(
             arun_cell(
-                builder,  # type: ignore[arg-type]
+                builder,  # pyright: ignore[reportArgumentType]
                 [task_by_id("T01")],
                 out_dir=tmp_path,
                 label="refused",
@@ -2144,7 +2144,7 @@ def test_a_builder_that_is_not_async_is_refused_typed(tmp_path: Path) -> None:
     with pytest.raises(ConfigurationError, match="builder"):
         asyncio.run(
             arun_cell(
-                build,  # type: ignore[arg-type]
+                build,  # pyright: ignore[reportArgumentType]
                 [task_by_id("T01")],
                 out_dir=tmp_path,
                 label="sync",

@@ -420,7 +420,7 @@ class TestTheEntryPoint:
     def test_one_that_is_not_text_is_refused(self) -> None:
         backend = _Scripted(_answer(b""))
         with pytest.raises(SandboxWorkerError) as caught:
-            _await(_driver(backend).run_entry_point(3, {}))  # type: ignore[arg-type]
+            _await(_driver(backend).run_entry_point(3, {}))  # pyright: ignore[reportArgumentType]
         assert caught.value.kind is Kind.ENTRY_POINT
 
     def test_one_in_the_main_module_is_refused(self) -> None:

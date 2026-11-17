@@ -203,7 +203,7 @@ class EchoWorker(AbstractAgent):
         text = user_input.text if isinstance(user_input, Message) else user_input
         assert isinstance(text, str)
         if "explode" in text:
-            return 42  # type: ignore[return-value]
+            return 42  # pyright: ignore[reportReturnType]
         return f"worker says: {text}"
 
 

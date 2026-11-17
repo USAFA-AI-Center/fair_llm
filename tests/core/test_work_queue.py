@@ -106,7 +106,7 @@ def _lease_of(job: JobRecord) -> dict:
 
 def test_the_driver_refuses_a_store_that_is_not_a_job_store():
     with pytest.raises(ConfigurationError, match="AbstractJobStore"):
-        WorkQueue(object())  # type: ignore[arg-type]
+        WorkQueue(object())  # pyright: ignore[reportArgumentType]
 
 
 def test_every_member_but_the_bus_binding_is_a_coroutine():
@@ -191,7 +191,7 @@ async def test_generated_job_ids_differ(store):
 async def test_enqueue_refuses_a_payload_that_is_not_json_data(store, payload):
     queue = _queue(store)
     with pytest.raises(ConfigurationError):
-        await queue.enqueue(payload)  # type: ignore[arg-type]
+        await queue.enqueue(payload)
     assert await queue.list_jobs() == []
 
 
@@ -199,7 +199,7 @@ async def test_enqueue_refuses_a_payload_that_is_not_json_data(store, payload):
 @pytest.mark.parametrize("job_id", ["", 7])
 async def test_enqueue_refuses_a_job_id_that_is_not_a_non_empty_str(store, job_id):
     with pytest.raises(ConfigurationError):
-        await _queue(store).enqueue({"goal": "a"}, job_id=job_id)  # type: ignore[arg-type]
+        await _queue(store).enqueue({"goal": "a"}, job_id=job_id)
 
 
 @pytest.mark.asyncio
@@ -221,7 +221,7 @@ async def test_claim_refuses_a_worker_id_that_is_not_a_non_empty_str(store, work
     queue = _queue(store)
     await queue.enqueue({"goal": "a"})
     with pytest.raises(ConfigurationError):
-        await queue.claim(worker_id=worker)  # type: ignore[arg-type]
+        await queue.claim(worker_id=worker)
     assert (await queue.list_jobs())[0].status is JobStatus.PENDING
 
 
@@ -861,7 +861,7 @@ async def test_resume_refuses_what_it_cannot_answer(store):
         (job.job_id, [_yes(_ASK_TOO)]),
     ):
         with pytest.raises(ConfigurationError):
-            await queue.resume(job_id, responses)  # type: ignore[arg-type]
+            await queue.resume(job_id, responses)  # pyright: ignore[reportArgumentType]
     assert await queue.get(job.job_id) == waiting
     assert await queue.get(pending.job_id) == pending
 
@@ -952,7 +952,7 @@ async def test_the_claim_event_names_the_worker_and_attempt(store):
 @pytest.mark.asyncio
 async def test_bind_event_bus_refuses_what_is_not_a_bus(store):
     with pytest.raises(ConfigurationError):
-        _queue(store).bind_event_bus(object())  # type: ignore[arg-type]
+        _queue(store).bind_event_bus(object())  # pyright: ignore[reportArgumentType]
 
 
 class _RefusesEverySwap(MinimalJobStore):

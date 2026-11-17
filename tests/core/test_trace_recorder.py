@@ -207,7 +207,7 @@ class _HostileError(Exception):
 
 class _Meta(type):
     @property
-    def __name__(cls) -> str:  # type: ignore[override]
+    def __name__(cls) -> str:  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("no name for you")
 
 
@@ -268,7 +268,7 @@ def test_a_hostile_exception_on_an_event_does_not_break_the_trace(tmp_path):
 
 class _ClassLyingError(Exception):
     @property
-    def __class__(self):  # type: ignore[override]
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         raise RuntimeError("no class for you")
 
 

@@ -77,7 +77,7 @@ def test_an_unknown_condition_is_a_configuration_error() -> None:
 def test_a_condition_overlay_cannot_be_mutated_after_construction() -> None:
     condition = Condition("X", overlay={"llm.timeout": 30})
     with pytest.raises(TypeError):
-        condition.overlay["llm.timeout"] = 60  # type: ignore[index]
+        condition.overlay["llm.timeout"] = 60  # pyright: ignore[reportIndexIssue]
     assert hash(condition) == hash(Condition("X", overlay={"llm.timeout": 99}))
 
 

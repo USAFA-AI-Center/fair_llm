@@ -72,7 +72,7 @@ class _Fixed(Compactor):
 
 
 def _span(start: int, stop: int, *messages: Message, cause: str = "compaction"):
-    return _Fixed(lambda view: Compaction(start, stop, messages, cause))  # type: ignore[arg-type]
+    return _Fixed(lambda view: Compaction(start, stop, messages, cause))  # pyright: ignore[reportArgumentType]
 
 
 async def _bound_log() -> tuple:
@@ -115,7 +115,7 @@ class TestTheContract:
 
     def test_a_compaction_holds_a_span_of_groups_and_its_replacement(self) -> None:
         message = Message.user("x")
-        compaction = Compaction(1, 3, [message])  # type: ignore[arg-type]
+        compaction = Compaction(1, 3, [message])  # pyright: ignore[reportArgumentType]
         assert compaction.messages == (message,)
         assert compaction.messages[0] is message
         assert compaction.cause == "compaction"
@@ -135,11 +135,11 @@ class TestTheContract:
         self, start: object, stop: object, messages: object, cause: object
     ) -> None:
         with pytest.raises(ConfigurationError):
-            Compaction(start, stop, messages, cause)  # type: ignore[arg-type]
+            Compaction(start, stop, messages, cause)  # pyright: ignore[reportArgumentType]
 
     def test_a_compaction_refuses_the_retired_re_ground_cause(self) -> None:
         with pytest.raises(ConfigurationError, match="cause"):
-            Compaction(0, 1, (), "re-ground")  # type: ignore[arg-type]
+            Compaction(0, 1, (), "re-ground")  # pyright: ignore[reportArgumentType]
 
     def test_the_names_are_exported_from_the_root(self) -> None:
         assert fairlib.Compactor is Compactor
@@ -511,7 +511,7 @@ class TestAFailedCompaction:
             def id(self) -> str:
                 return "sync"
 
-            def compact(self, view):  # type: ignore[override]
+            def compact(self, view):  # pyright: ignore[reportIncompatibleMethodOverride]
                 return Compaction(1, 2)
 
         log, seen = await _bound_log()
@@ -522,7 +522,7 @@ class TestAFailedCompaction:
     async def test_what_is_not_a_compaction_records_nothing(self) -> None:
         log, seen = await _bound_log()
         await _three_steps(log)
-        failure = await self._refused(log, seen, _Fixed(lambda view: (1, 2)))  # type: ignore[arg-type,return-value]
+        failure = await self._refused(log, seen, _Fixed(lambda view: (1, 2)))  # pyright: ignore[reportArgumentType]
         assert failure.error_type == "ConfigurationError"
 
     @pytest.mark.asyncio
@@ -742,7 +742,7 @@ class TestWhatCompactRefusesToRun:
     async def test_a_compactor_that_is_not_one_is_refused(self) -> None:
         log = SessionLog()
         with pytest.raises(ConfigurationError, match="Compactor"):
-            await log.compact(object(), TranscriptView(log, BLOCKS))  # type: ignore[arg-type]
+            await log.compact(object(), TranscriptView(log, BLOCKS))  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.asyncio
     async def test_a_view_of_another_log_is_refused(self) -> None:
@@ -756,7 +756,7 @@ class TestWhatCompactRefusesToRun:
         log = SessionLog()
         with pytest.raises(ConfigurationError, match="id"):
             await log.compact(
-                _Fixed(lambda view: None, name),  # type: ignore[arg-type]
+                _Fixed(lambda view: None, name),  # pyright: ignore[reportArgumentType]
                 TranscriptView(log, BLOCKS),
             )
 
@@ -820,7 +820,7 @@ class TestTheFold:
         calls: List[int] = []
         real = session_log_module._fold_all
 
-        def counting(scope, planner):  # type: ignore[no-untyped-def]
+        def counting(scope, planner):
             calls.append(len(scope.items))
             return real(scope, planner)
 

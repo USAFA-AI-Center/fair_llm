@@ -470,7 +470,7 @@ def test_a_partial_output_whose_str_raises_reads_as_a_fixed_word() -> None:
         "cpu",
         bound=Bound.CPU,
         limit=1.0,
-        stdout=_Hostile(),  # type: ignore[arg-type]
+        stdout=_Hostile(),  # pyright: ignore[reportArgumentType]
         stderr="tail",
     )
     assert err.stdout == "<unrenderable _Hostile>"

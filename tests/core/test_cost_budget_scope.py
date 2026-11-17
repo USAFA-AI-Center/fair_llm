@@ -148,7 +148,7 @@ class TestTheScope:
     @pytest.mark.parametrize("wrong", ["budget", 1.0, object()])
     def test_what_is_not_a_budget_is_refused(self, wrong: object) -> None:
         with pytest.raises(ConfigurationError, match="CostBudget"):
-            with cost_budget_scope(wrong):  # type: ignore[arg-type]
+            with cost_budget_scope(wrong):  # pyright: ignore[reportArgumentType]
                 pytest.fail("the block runs under no refused budget")
 
     @pytest.mark.asyncio

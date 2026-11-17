@@ -83,12 +83,12 @@ def test_a_full_declaration_is_kept_as_given():
 def test_the_record_is_immutable():
     record = _record()
     with pytest.raises(FrozenInstanceError):
-        record.tool_calling = True  # type: ignore[misc]
+        record.tool_calling = True  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_every_field_but_input_media_is_required():
     with pytest.raises(TypeError):
-        ModelCapabilities(streaming=True, tool_calling=False)  # type: ignore[call-arg]
+        ModelCapabilities(streaming=True, tool_calling=False)  # pyright: ignore[reportCallIssue]
 
 
 def test_an_unknown_field_is_refused():
@@ -105,7 +105,7 @@ def test_a_flag_that_is_not_a_bool_is_refused(name, value):
 
 def test_tool_results_is_required():
     with pytest.raises(TypeError):
-        ModelCapabilities(  # type: ignore[call-arg]
+        ModelCapabilities(  # pyright: ignore[reportCallIssue]
             streaming=True,
             tool_calling=False,
             max_context_window=None,
@@ -337,7 +337,7 @@ class TestCheckedMessages:
             _checked(messages)
 
     def test_a_role_outside_the_vocabulary_is_refused(self):
-        messages = [_msg("user"), _msg("developer")]  # type: ignore[arg-type]
+        messages = [_msg("user"), _msg("developer")]
         with pytest.raises(ConfigurationError, match="refused message 1: its role"):
             _checked(messages)
 
@@ -454,7 +454,7 @@ def test_a_message_with_no_media_passes_the_media_gate():
 
 def test_max_stop_sequences_is_required():
     with pytest.raises(TypeError):
-        ModelCapabilities(  # type: ignore[call-arg]
+        ModelCapabilities(  # pyright: ignore[reportCallIssue]
             streaming=True,
             tool_calling=False,
             max_context_window=None,
@@ -686,7 +686,7 @@ def test_a_fairlib_error_from_a_content_read_passes_unchanged():
 
 def test_guaranteed_concurrent_calls_is_required():
     with pytest.raises(TypeError):
-        ModelCapabilities(  # type: ignore[call-arg]
+        ModelCapabilities(  # pyright: ignore[reportCallIssue]
             streaming=True,
             tool_calling=False,
             max_context_window=None,

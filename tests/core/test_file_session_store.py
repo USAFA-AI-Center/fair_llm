@@ -151,7 +151,7 @@ def _half_then_wait(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> An
         def write(self, data: Any) -> int:
             written = handle.write(data[: max(1, len(data) // 2)])
             handle.flush()
-            Path(_half_then_wait.ready).touch()  # type: ignore[attr-defined]
+            Path(_half_then_wait.ready).touch()  # pyright: ignore[reportFunctionMemberAccess]
             time.sleep(_CHILD_BOUND_S * 2)
             return written
 
@@ -170,7 +170,7 @@ def _half_then_wait(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> An
 
 def stall_mid_write(directory: str, session_id: str, ready: str) -> None:
     """The child the killed-writer test starts: it dies holding the lock, mid-write."""
-    _half_then_wait.ready = ready  # type: ignore[attr-defined]
+    _half_then_wait.ready = ready  # pyright: ignore[reportFunctionMemberAccess]
     store = FileSessionStore(directory)
     with mock.patch.object(io, "open", _half_then_wait):
         asyncio.run(

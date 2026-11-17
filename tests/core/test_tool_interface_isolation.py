@@ -106,7 +106,7 @@ def test_the_binding_takes_a_level_only(value: object) -> None:
     from fairlib.core.security_context import _bind_isolation, current_isolation
 
     with pytest.raises(ConfigurationError, match="IsolationLevel"):
-        _bind_isolation(value)  # type: ignore[arg-type]
+        _bind_isolation(value)  # pyright: ignore[reportArgumentType]
     assert current_isolation() is None
 
 

@@ -168,7 +168,7 @@ def test_declares_a_mutating_command_at_the_isolated_level(root):
 
 def test_the_old_security_argument_is_a_type_error(root):
     with pytest.raises(TypeError):
-        ShellTool(root, SecurityManager(LocalWorkspace()))  # type: ignore[misc]
+        ShellTool(root, SecurityManager(LocalWorkspace()))  # pyright: ignore[reportCallIssue]
 
 
 def test_a_root_naming_an_unknown_user_is_a_configuration_error():
@@ -221,7 +221,7 @@ def test_extra_programs_keep_sh_and_the_interpreter(root):
 )
 def test_executables_must_be_program_names(root, executables):
     with pytest.raises(ConfigurationError, match="executables"):
-        ShellTool(root, executables=executables)  # type: ignore[arg-type]
+        ShellTool(root, executables=executables)
 
 
 class _LoudList(list):
@@ -249,7 +249,7 @@ class _LoudName(str):
 )
 def test_a_malformed_declaration_is_never_reprd_unless_plain(root, executables, shown):
     with pytest.raises(ConfigurationError) as caught:
-        ShellTool(root, executables=executables)  # type: ignore[arg-type]
+        ShellTool(root, executables=executables)
     assert f"not {shown}." in str(caught.value)
 
 
@@ -847,7 +847,7 @@ def test_the_shell_declares_its_command_s_level_programs_and_root(root):
 
 def test_a_list_of_programs_is_refused(root):
     with pytest.raises(ConfigurationError, match="executables"):
-        ShellTool(root, executables=["ls"])  # type: ignore[arg-type]
+        ShellTool(root, executables=["ls"])  # pyright: ignore[reportArgumentType]
 
 
 def test_the_command_runs_as_sh_c_in_the_root_with_its_head_and_timeout(root):

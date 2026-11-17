@@ -151,7 +151,7 @@ def test_the_cooperate_row_names_its_largest_gap() -> None:
 class _SyncExists(MinimalSessionStore):
     """exists is a plain function, so a caller has nothing to await."""
 
-    def exists(self, session_id):  # type: ignore[override]
+    def exists(self, session_id):  # pyright: ignore[reportIncompatibleMethodOverride]
         return session_id in self._held
 
 

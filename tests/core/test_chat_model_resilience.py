@@ -372,7 +372,7 @@ class TestDeadlineOnAstream:
                 yield event
                 await asyncio.Event().wait()
 
-        adapter.generate = hangs_after_one  # type: ignore[method-assign]
+        adapter.generate = hangs_after_one
         model = ChatModel(adapter, timeout=SHORT)
         started = time.monotonic()
         chunks, failure = _astream(model)
@@ -909,7 +909,7 @@ class TestTheBreaker:
         async def read_one_chunk() -> None:
             stream = model.astream(list(HELLO))
             await stream.__anext__()
-            await stream.aclose()  # type: ignore[attr-defined]
+            await stream.aclose()
 
         asyncio.run(asyncio.wait_for(read_one_chunk(), BOUND))
         assert _ainvoke(model).text == "the reply"
@@ -1103,7 +1103,7 @@ class TestTheAdaptersIteratorIsClosed:
         async def run() -> None:
             stream = ChatModel(adapter).astream(list(HELLO))
             await stream.__anext__()
-            await stream.aclose()  # type: ignore[attr-defined]
+            await stream.aclose()
             assert adapter.closed == adapter.calls == 1
 
         asyncio.run(asyncio.wait_for(run(), BOUND))

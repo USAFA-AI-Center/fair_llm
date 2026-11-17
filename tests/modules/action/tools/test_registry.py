@@ -221,11 +221,11 @@ class _RootModelInput(RootModel[str]):
 
 
 class _RefusedSchemaTool(_NamedTool):
-    input_schema = _RootModelInput  # type: ignore[assignment]
+    input_schema = _RootModelInput
 
 
 class _MalformedEgressTool(_NamedTool):
-    network_egress = "example.com:443"  # type: ignore[assignment]
+    network_egress = "example.com:443"
 
 
 @pytest.mark.parametrize(
@@ -405,7 +405,7 @@ def test_register_tool_refuses_a_required_member_of_the_wrong_kind(member, value
 class _ClaimsALevel:
     """A value whose __class__ claims IsolationLevel; its real type is its own."""
 
-    __class__ = IsolationLevel  # type: ignore[assignment]
+    __class__ = IsolationLevel  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]
 
 
 @pytest.mark.parametrize(
@@ -464,12 +464,12 @@ class _ExecIsolatedClass(_DeclaresEverything):
 
 
 class _StringExecIsolationClass(_DeclaresEverything):
-    exec_isolation = "isolated"  # type: ignore[assignment]
+    exec_isolation = "isolated"  # pyright: ignore[reportAssignmentType]
 
 
 class _PropertyExecIsolation(_DeclaresEverything):
     @property
-    def exec_isolation(self) -> IsolationLevel:  # type: ignore[override]
+    def exec_isolation(self) -> IsolationLevel:  # pyright: ignore[reportIncompatibleVariableOverride]
         return IsolationLevel.ISOLATED
 
 
@@ -509,22 +509,22 @@ class _CleanOutputClass(_DeclaresEverything):
 
 
 class _StringOutputTaintClass(_DeclaresEverything):
-    output_taint = "clean"  # type: ignore[assignment]
+    output_taint = "clean"  # pyright: ignore[reportAssignmentType]
 
 
 class _ClaimsATaint:
     """A value whose __class__ claims Taint; its real type is its own."""
 
-    __class__ = Taint  # type: ignore[assignment]
+    __class__ = Taint  # pyright: ignore[reportAssignmentType, reportIncompatibleMethodOverride]
 
 
 class _ClaimedOutputTaintClass(_DeclaresEverything):
-    output_taint = _ClaimsATaint()  # type: ignore[assignment]
+    output_taint = _ClaimsATaint()  # pyright: ignore[reportAssignmentType]
 
 
 class _PropertyOutputTaint(_DeclaresEverything):
     @property
-    def output_taint(self) -> Taint:  # type: ignore[override]
+    def output_taint(self) -> Taint:  # pyright: ignore[reportIncompatibleVariableOverride]
         return Taint.CLEAN
 
 
@@ -578,7 +578,7 @@ def test_output_taint_of_reads_the_class_never_the_instance():
 
 class _IsolationReadRaises(_DeclaresEverything):
     @property
-    def isolation(self):  # type: ignore[override]
+    def isolation(self):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise OSError("no reading this")
 
 
@@ -620,7 +620,7 @@ def test_the_declaration_check_passes_a_complete_tool():
 
 class _DescriptionReadRefused(_DeclaresEverything):
     @property
-    def description(self) -> str:  # type: ignore[override]
+    def description(self) -> str:
         raise ValueError("description read refused")
 
 
@@ -641,8 +641,8 @@ def test_a_member_the_type_does_not_define_is_reported_missing(member):
 
 class _DescriptionReadRaisesAttributeError(_DeclaresEverything):
     @property
-    def description(self) -> str:  # type: ignore[override]
-        return self.no_such_field  # type: ignore[attr-defined]
+    def description(self) -> str:
+        return self.no_such_field  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_a_property_raising_attribute_error_is_a_read_that_raised():
@@ -669,7 +669,7 @@ def test_a_member_set_on_the_instance_is_held():
 
 def test_a_member_declared_none_is_named_by_its_value_not_missing():
     tool = _DeclaresEverything()
-    tool.description = None  # type: ignore[assignment]
+    tool.description = None  # pyright: ignore[reportAttributeAccessIssue]
     with pytest.raises(ConfigurationError, match="got NoneType") as caught:
         validate_tool_declarations(tool)
     assert "is missing" not in str(caught.value)
@@ -684,7 +684,7 @@ def test_an_empty_description_is_a_held_description():
 
 
 class _ReservedNameAndWrongSideEffect(_NamedTool):
-    side_effect = "read_only"  # type: ignore[assignment]
+    side_effect = "read_only"
 
 
 class _ReservedNameAndRefusedSchema(_RefusedSchemaTool):
@@ -692,7 +692,7 @@ class _ReservedNameAndRefusedSchema(_RefusedSchemaTool):
 
 
 class _RefusedSchemaAndMalformedEgress(_RefusedSchemaTool):
-    network_egress = "example.com:443"  # type: ignore[assignment]
+    network_egress = "example.com:443"
 
 
 class _ListsOneTool(ToolSource):

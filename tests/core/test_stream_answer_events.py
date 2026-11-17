@@ -77,7 +77,7 @@ class _Broken(AbstractStreamFilter):
             return ""
         if isinstance(self.failure, BaseException):
             raise self.failure
-        return self.failure  # type: ignore[return-value]
+        return self.failure  # pyright: ignore[reportReturnType]
 
     def feed(self, delta: str) -> str:
         return self._answer("feed")
@@ -165,7 +165,7 @@ def test_the_answer_text_is_published_as_the_filter_confirms_it() -> None:
     answers = [e for e in seen if isinstance(e, ModelStreamAnswerEvent)]
     start = seen[0]
     assert {(e.stream_id, e.source, e.step) for e in answers} == {
-        (start.stream_id, StreamSource.PLANNER, 3)  # type: ignore[attr-defined]
+        (start.stream_id, StreamSource.PLANNER, 3)  # pyright: ignore[reportAttributeAccessIssue]
     }
     assert stream_filter.fed == ["a", "bc", "d"]
     assert stream_filter.finished == 1
@@ -305,7 +305,7 @@ def test_a_stream_filter_that_is_not_a_filter_is_refused_before_the_call(
     with pytest.raises(ConfigurationError, match="AbstractStreamFilter.*ReplyFormat"):
         _consume(
             llm,
-            ReplyFormat.KEY_VALUE,  # type: ignore[arg-type]
+            ReplyFormat.KEY_VALUE,  # pyright: ignore[reportArgumentType]
             bus=AgentEventBus() if with_bus else None,
         )
     assert calls == []

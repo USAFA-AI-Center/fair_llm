@@ -197,7 +197,7 @@ def test_the_manager_holds_its_input_channel_and_a_derived_manager_shares_it() -
     assert manager.with_capability_bag(CapabilityBag()).input_channel is channel
     assert _manager().input_channel is None
     with pytest.raises(AttributeError):
-        manager.input_channel = None  # type: ignore[misc]
+        manager.input_channel = None  # pyright: ignore[reportAttributeAccessIssue]
 
 
 @pytest.mark.parametrize("channel", [object(), yes, "console"])
@@ -226,7 +226,7 @@ def test_a_run_refuses_a_resume_map_it_cannot_read_before_anything_starts(
     executor = _executor(_Probe())
 
     async def drive() -> None:
-        async with executor.run(resume=resume):  # type: ignore[arg-type]
+        async with executor.run(resume=resume):  # pyright: ignore[reportArgumentType]
             started.append("body")
 
     with pytest.raises(ConfigurationError):
@@ -305,7 +305,7 @@ def test_the_person_decides_the_call(
     assert result.succeeded is (kind == "allow")
     assert len(channel.requests) == asked and probe.inputs == ran
     [event] = seen
-    assert (event.kind, event.decided_by) == (kind, "person")  # type: ignore[attr-defined]
+    assert (event.kind, event.decided_by) == (kind, "person")  # pyright: ignore[reportAttributeAccessIssue]
     if kind == "deny":
         assert result.pause is None and result.error is not None
         assert result.error.kind is ToolInvocationError.Kind.REFUSED
@@ -325,7 +325,7 @@ def test_a_rewrite_by_the_person_goes_to_the_chain_again() -> None:
     seen = _recorded(bus, AuthorizationEvent)
     executor = _executor(probe, manager=_manager(input_channel=channel), bus=bus)
     [result] = _batch(executor, [_call("a")], authorizers=[asker])
-    assert [request.tool_input["text"] for request in asker.requests] == ["a", "b"]  # type: ignore[index]
+    assert [request.tool_input["text"] for request in asker.requests] == ["a", "b"]
     assert [request.tool_input for request in channel.requests] == [
         {"text": "a"},
         {"text": "b"},
@@ -334,8 +334,8 @@ def test_a_rewrite_by_the_person_goes_to_the_chain_again() -> None:
     assert result.succeeded and result.tool_input == {"text": "b"}
     assert result.observation.startswith("A person changed the arguments")
     [event] = seen
-    assert (event.kind, event.decided_by) == ("allow", "person")  # type: ignore[attr-defined]
-    assert event.arguments == {"text": "b"}  # type: ignore[attr-defined]
+    assert (event.kind, event.decided_by) == ("allow", "person")  # pyright: ignore[reportAttributeAccessIssue]
+    assert event.arguments == {"text": "b"}  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_a_rewrite_the_chain_allows_runs_with_no_second_question() -> None:
@@ -358,7 +358,7 @@ def test_a_rewrite_the_chain_allows_runs_with_no_second_question() -> None:
     assert result.succeeded and probe.inputs == ["b"]
     assert result.observation.startswith("A person changed the arguments")
     [event] = seen
-    assert (event.kind, event.decided_by) == ("allow", "person")  # type: ignore[attr-defined]
+    assert (event.kind, event.decided_by) == ("allow", "person")  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_a_persons_no_is_held_for_the_call_id_in_the_run() -> None:
@@ -384,8 +384,8 @@ def test_a_paused_ask_emits_an_ask_and_its_decision_names_the_call() -> None:
         _executor(_Probe(), bus=bus), [_call()], authorizers=[_asker("first")]
     )
     authorization, post = seen
-    assert (authorization.kind, authorization.decided_by) == ("ask", "first")  # type: ignore[attr-defined]
-    assert post.paused is True  # type: ignore[attr-defined]
+    assert (authorization.kind, authorization.decided_by) == ("ask", "first")  # pyright: ignore[reportAttributeAccessIssue]
+    assert post.paused is True  # pyright: ignore[reportAttributeAccessIssue]
     assert result.pause is not None and result.pause.decision is not None
 
 
@@ -561,7 +561,7 @@ def test_a_tools_input_required_settles_as_a_paused_result() -> None:
     assert (request.origin, request.tool_name) == ("tool", "asking")
     assert request.tool_input == {"text": "hi"} and pause.state == {"build": "hi"}
     [post] = posts
-    assert post.paused is True and post.succeeded is False  # type: ignore[attr-defined]
+    assert post.paused is True and post.succeeded is False  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class _PosingAsPolicy(_Asking):
@@ -589,8 +589,8 @@ class _Subclass(InputRequired):
     "raising",
     [
         lambda tool_input: InputRequired([]),
-        lambda tool_input: InputRequired(InputRequest(prompt="Bare?")),  # type: ignore[arg-type]
-        lambda tool_input: InputRequired(["Which region?"]),  # type: ignore[list-item]
+        lambda tool_input: InputRequired(InputRequest(prompt="Bare?")),  # pyright: ignore[reportArgumentType]
+        lambda tool_input: InputRequired(["Which region?"]),  # pyright: ignore[reportArgumentType]
         lambda tool_input: InputRequired([_REPEATED, _REPEATED]),
         lambda tool_input: InputRequired(
             [InputRequest(prompt="Where?")],
@@ -704,7 +704,7 @@ def test_a_recall_gets_the_responses_and_state_and_its_own_event_pair() -> None:
         "ToolCallPreEvent",
         "ToolCallPostEvent",
     ]
-    assert seen[1].paused is False  # type: ignore[attr-defined]
+    assert seen[1].paused is False  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_a_recorded_allow_is_used_without_the_chain() -> None:
@@ -722,7 +722,7 @@ def test_a_recorded_allow_is_used_without_the_chain() -> None:
     )
     assert result.succeeded and len(allower.requests) == 1
     [event] = seen
-    assert event.kind == "allow"  # type: ignore[attr-defined]
+    assert event.kind == "allow"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_a_resume_for_another_input_under_the_id_is_decided_again() -> None:
@@ -879,7 +879,7 @@ def test_a_call_that_settles_posts_paused_false() -> None:
     [result] = _batch(_executor(_Probe(), bus=bus), [_call()])
     assert result.pause is None and result.not_dispatched is False
     [post] = posts
-    assert post.paused is False  # type: ignore[attr-defined]
+    assert post.paused is False  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_an_unanswered_recorded_ask_waits_on_the_same_requests() -> None:

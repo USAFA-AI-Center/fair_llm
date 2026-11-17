@@ -118,25 +118,25 @@ def test_the_contract_is_abstract_on_tools_and_defaults_open_and_close() -> None
 def test_the_context_is_frozen() -> None:
     context = ToolSourceContext(run_id="r", step=2)
     with pytest.raises(AttributeError):
-        context.step = 3  # type: ignore[misc]
+        context.step = 3  # pyright: ignore[reportAttributeAccessIssue]
 
 
 @pytest.mark.parametrize("not_a_source", [object(), "mcp", ToolRegistry(), None])
 def test_add_source_refuses_what_is_not_a_tool_source(not_a_source: object) -> None:
     with pytest.raises(ConfigurationError, match="ToolSource"):
-        ToolRegistry().add_source(not_a_source)  # type: ignore[arg-type]
+        ToolRegistry().add_source(not_a_source)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize("bad_id", ["", "   ", None, 7])
 def test_add_source_refuses_an_id_that_is_not_a_name(bad_id: object) -> None:
     with pytest.raises(ConfigurationError, match="id"):
-        ToolRegistry().add_source(_Source(bad_id))  # type: ignore[arg-type]
+        ToolRegistry().add_source(_Source(bad_id))  # pyright: ignore[reportArgumentType]
 
 
 def test_add_source_refuses_an_id_read_that_raises() -> None:
     class _NoId(ToolSource):
         @property
-        def id(self) -> str:  # type: ignore[override]
+        def id(self) -> str:  # pyright: ignore[reportIncompatibleVariableOverride]
             raise RuntimeError("no id")
 
         async def tools(self, context: ToolSourceContext) -> Sequence[AbstractTool]:
@@ -414,13 +414,13 @@ async def test_an_answer_that_is_not_a_sequence_of_tools_is_refused(
 
 def _missing_description() -> AbstractTool:
     tool = _Tool("no_description")
-    tool.description = 7  # type: ignore[assignment]
+    tool.description = 7  # pyright: ignore[reportAttributeAccessIssue]
     return tool
 
 
 def _root_model_schema() -> AbstractTool:
     tool = _Tool("root_schema")
-    tool.input_schema = RootModel[str]  # type: ignore[assignment]
+    tool.input_schema = RootModel[str]
     return tool
 
 
@@ -942,7 +942,7 @@ async def test_an_async_start_is_awaited_with_no_warning() -> None:
 @pytest.mark.asyncio
 async def test_a_start_that_is_not_async_fails_the_run_naming_the_tool() -> None:
     class _Sync(_Tool):
-        def on_run_start(self, context: ToolRunContext) -> None:  # type: ignore[override]
+        def on_run_start(self, context: ToolRunContext) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
             return None
 
     registry = ToolRegistry()

@@ -825,7 +825,7 @@ class _Stating(FakeAdapter):
         super().__init__("x")
         self._egress = egress
 
-    def network_egress(self):  # type: ignore[no-untyped-def]
+    def network_egress(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return self._egress
 
 

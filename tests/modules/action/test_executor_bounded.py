@@ -73,7 +73,7 @@ class _AnswersOtherwise(TextResult):
     """An output schema whose own validation answers something that is no ToolOutput."""
 
     @classmethod
-    def model_validate(cls, obj: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+    def model_validate(cls, obj: Any, **kwargs: Any) -> Any:
         return {"not": "a ToolOutput"}
 
 
@@ -549,7 +549,7 @@ class TestPolicyAndReachEdges:
         compute(wall_seconds=5.0)
 
         class _OddManager(_RecordingManager):
-            def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+            def compute_bounds_for(self, tool, *, tool_name=None):
                 return answer
 
         manager = _OddManager(_result())
@@ -622,7 +622,7 @@ class TestTheRegistryKeyIsTheName:
             pass
 
         tool = _Declared()
-        tool.name = _Odd("declared_tool")  # type: ignore[assignment]
+        tool.name = _Odd("declared_tool")
         with pytest.raises(ConfigurationError, match="must be a str"):
             dispatch_bounds(tool)
         with pytest.raises(ConfigurationError, match="tool_name must be a str"):
@@ -648,7 +648,7 @@ class TestTheDispatchIsForwarded:
         )
 
         class _Answering(_RecordingManager):
-            def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+            def compute_bounds_for(self, tool, *, tool_name=None):
                 return answer
 
         manager = _Answering(_result())
@@ -674,14 +674,14 @@ class TestTheDispatchIsForwarded:
 class _AnswersNone(_RecordingManager):
     """An override that answers every dispatch with in-process."""
 
-    def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+    def compute_bounds_for(self, tool, *, tool_name=None):
         return None
 
 
 class _AnswersBounded(_RecordingManager):
     """An override that answers every dispatch with a BOUNDED child."""
 
-    def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+    def compute_bounds_for(self, tool, *, tool_name=None):
         return BoundedDispatch(
             bounds=ComputeBounds(wall_seconds=5), required=IsolationLevel.BOUNDED
         )
@@ -690,7 +690,7 @@ class _AnswersBounded(_RecordingManager):
 class _AnswersIsolated(_RecordingManager):
     """An override that answers every dispatch with an ISOLATED child."""
 
-    def compute_bounds_for(self, tool, *, tool_name=None):  # type: ignore[override]
+    def compute_bounds_for(self, tool, *, tool_name=None):
         return BoundedDispatch(bounds=ComputeBounds(), required=IsolationLevel.ISOLATED)
 
 
@@ -763,7 +763,7 @@ class TestTheDeclarationIsABackstop:
         self,
     ) -> None:
         tool = _Declared()
-        tool.isolation = "isolated"  # type: ignore[assignment]
+        tool.isolation = "isolated"  # pyright: ignore[reportAttributeAccessIssue]
         manager = _AnswersNone(_result())
         with pytest.raises(ConfigurationError, match="must be an IsolationLevel"):
             _executor(tool, manager)
@@ -894,7 +894,7 @@ class TestAnInstanceWeakerThanItsClass:
         self,
     ) -> None:
         tool = _Declared()
-        tool.isolation = "isolated"  # type: ignore[assignment]
+        tool.isolation = "isolated"  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(ConfigurationError) as info:
             _executor(tool, None)
         assert type(info.value) is ConfigurationError

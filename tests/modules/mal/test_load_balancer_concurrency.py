@@ -183,7 +183,7 @@ def stubs():
     built: List[_Stub] = []
 
     def build(**kwargs: object) -> _Stub:
-        stub = _Stub(**kwargs)  # type: ignore[arg-type]
+        stub = _Stub(**kwargs)  # pyright: ignore[reportArgumentType]
         built.append(stub)
         return stub
 
@@ -270,13 +270,13 @@ def test_every_call_is_sent_once_and_answered_with_its_own_reply(mode, stubs):
     call_ids = list(range(64))
     outcomes = within(10, lambda: _call_all(adapter, mode, call_ids))
     assert [_kind(o) for o in outcomes] == [f"reply {i}" for i in call_ids]
-    assert [o.usage for o in outcomes] == [  # type: ignore[union-attr]
+    assert [o.usage for o in outcomes] == [  # pyright: ignore[reportAttributeAccessIssue]
         Usage(
             prompt_tokens=_usage_of(i)["prompt_tokens"],
             completion_tokens=_usage_of(i)["completion_tokens"],
             model=MODEL,
-            done_reason=outcomes[i].usage.done_reason,  # type: ignore[union-attr]
-            raw_done_reason=outcomes[i].usage.raw_done_reason,  # type: ignore[union-attr]
+            done_reason=outcomes[i].usage.done_reason,  # pyright: ignore[reportAttributeAccessIssue]
+            raw_done_reason=outcomes[i].usage.raw_done_reason,  # pyright: ignore[reportAttributeAccessIssue]
         )
         for i in call_ids
     ]
@@ -359,7 +359,7 @@ def test_past_admission_every_call_is_answered_or_refused_typed(mode, stubs):
     kinds = [_kind(o) for o in outcomes]
     assert kinds == [f"reply {i}" for i in range(8)] + ["server_error"] * 24
     assert all(
-        o.status_code == 503 and o.retryable  # type: ignore[union-attr]
+        o.status_code == 503 and o.retryable  # pyright: ignore[reportAttributeAccessIssue]
         for o in outcomes[8:]
     )
 

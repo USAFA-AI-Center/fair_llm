@@ -42,7 +42,7 @@ def test_every_neutral_option_name_may_be_needed():
 def test_the_record_is_frozen_and_compares_by_value():
     needs = ModelNeeds(tool_calling=True)
     with pytest.raises(FrozenInstanceError):
-        needs.tool_calling = False  # type: ignore[misc]
+        needs.tool_calling = False  # pyright: ignore[reportAttributeAccessIssue]
     assert needs == ModelNeeds(tool_calling=True)
     assert hash(needs) == hash(ModelNeeds(tool_calling=True))
 
@@ -74,7 +74,7 @@ def test_an_option_name_that_is_not_a_str_is_refused():
 
 def test_an_unknown_field_is_refused_by_the_record():
     with pytest.raises(TypeError):
-        ModelNeeds(streaming=True)  # type: ignore[call-arg]
+        ModelNeeds(streaming=True)  # pyright: ignore[reportCallIssue]
 
 
 def test_the_record_is_a_root_name():

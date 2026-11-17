@@ -136,13 +136,13 @@ def test_a_goal_that_is_not_a_str_is_refused(field: str) -> None:
 
 class _RaisingProperty(MinimalAgent):
     @property
-    def llm(self) -> Any:  # type: ignore[override]
+    def llm(self) -> Any:  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("boom")
 
 
 class _FreshModel(MinimalAgent):
     @property
-    def llm(self) -> Any:  # type: ignore[override]
+    def llm(self) -> Any:  # pyright: ignore[reportIncompatibleVariableOverride]
         return ChatModel(ScriptedAdapter(["Hello."]))
 
 

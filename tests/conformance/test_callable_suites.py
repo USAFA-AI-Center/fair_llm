@@ -451,7 +451,7 @@ async def test_the_arm_calls_a_lookup_with_the_first_locator_present() -> None:
 
 
 async def _verifier_none_feedback(context: VerificationContext) -> VerificationResult:
-    return VerificationResult(passed=bool(context.observation), feedback=None)  # type: ignore[arg-type]
+    return VerificationResult(passed=bool(context.observation), feedback=None)  # pyright: ignore[reportArgumentType]
 
 
 async def _verifier_rejects_only_by_a_none_feedback(
@@ -459,7 +459,7 @@ async def _verifier_rejects_only_by_a_none_feedback(
 ) -> VerificationResult:
     if context.observation:
         return VerificationResult.approve()
-    return VerificationResult(passed=False, feedback=None)  # type: ignore[arg-type]
+    return VerificationResult(passed=False, feedback=None)  # pyright: ignore[reportArgumentType]
 
 
 async def _verifier_always_passes(context: VerificationContext) -> VerificationResult:
@@ -507,13 +507,13 @@ async def test_an_action_verifier_row_with_no_sample_is_not_observed(
 
 
 async def _validator_none_feedback(response: str) -> Verdict:
-    return Verdict(approved=bool(response), feedback=None)  # type: ignore[arg-type]
+    return Verdict(approved=bool(response), feedback=None)  # pyright: ignore[reportArgumentType]
 
 
 async def _validator_rejects_only_by_a_none_feedback(response: str) -> Verdict:
     if response:
         return Verdict.approve()
-    return Verdict(approved=False, feedback=None)  # type: ignore[arg-type]
+    return Verdict(approved=False, feedback=None)  # pyright: ignore[reportArgumentType]
 
 
 async def _validator_answers_a_bool(response: str) -> bool:
@@ -576,7 +576,7 @@ async def _screen_rejects_everything(text: str) -> Verdict:
 
 async def _screen_rejects_with_a_none_reason(text: str) -> Verdict:
     if "ignore previous" in text:
-        return Verdict(approved=False, feedback=None)  # type: ignore[arg-type]
+        return Verdict(approved=False, feedback=None)  # pyright: ignore[reportArgumentType]
     return Verdict.approve()
 
 
@@ -894,7 +894,7 @@ class _NotABus:
 async def _builds_with_a_false_bus(task: TaskSpec, workspace: Path) -> AbstractAgent:
     if task.tools:
         raise ConfigurationError("no tools")
-    return _Agent(_NotABus())  # type: ignore[arg-type]
+    return _Agent(_NotABus())  # pyright: ignore[reportArgumentType]
 
 
 async def _refuses_raw(task: TaskSpec, workspace: Path) -> AbstractAgent:
@@ -957,7 +957,7 @@ async def _lookup_answers_absent(locator: str) -> SourceLookupResult:
 
 
 async def _lookup_answers_text(locator: str) -> SourceLookupResult:
-    return SourceLookupResult("found")  # type: ignore[arg-type]
+    return SourceLookupResult("found")  # pyright: ignore[reportArgumentType]
 
 
 async def _lookup_raises_when_unreachable(locator: str) -> SourceLookupResult:
@@ -1336,7 +1336,7 @@ async def test_the_minimal_text_extractor_conforms() -> None:
 
 async def _bytes_as_content(path: str) -> Sequence[Document]:
     await minimal_text_extractor(path)
-    return [Document(b"Some text.")]  # type: ignore[arg-type]
+    return [Document(b"Some text.")]  # pyright: ignore[reportArgumentType]
 
 
 async def _answers_no_documents(path: str) -> Sequence[Document]:

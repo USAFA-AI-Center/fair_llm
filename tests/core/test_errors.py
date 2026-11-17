@@ -174,7 +174,7 @@ class TestValidatorError:
 
     def test_attempt_is_keyword_only(self):
         with pytest.raises(TypeError):
-            ValidatorError("validator raised", 1)  # type: ignore[misc]
+            ValidatorError("validator raised", 1)  # pyright: ignore[reportCallIssue]
 
 
 # --- Helpers for DegradedResponse.classify() tests: fake provider exceptions ----------------
@@ -263,7 +263,7 @@ class TestDegradedResponse:
 
     def test_policy_fields_are_keyword_only(self):
         with pytest.raises(TypeError):
-            DegradedResponse("x", DegradedResponse.Kind.AUTH)  # type: ignore[misc]
+            DegradedResponse("x", DegradedResponse.Kind.AUTH)  # pyright: ignore[reportCallIssue]
 
 
 class TestClassify:
@@ -962,9 +962,9 @@ def test_the_sandbox_worker_error_kind_is_checked_and_sets_retryability():
     assert SandboxWorkerError("boom").kind is Kind.UNKNOWN
     assert SandboxWorkerError("boom", kind=Kind.DIED).kind is Kind.DIED
     with pytest.raises(ConfigurationError, match="Kind member"):
-        SandboxWorkerError("boom", kind="died")  # type: ignore[arg-type]
+        SandboxWorkerError("boom", kind="died")  # pyright: ignore[reportArgumentType]
     with pytest.raises(TypeError):
-        SandboxWorkerError("boom", Kind.DIED)  # type: ignore[misc]
+        SandboxWorkerError("boom", Kind.DIED)  # pyright: ignore[reportCallIssue]
     retryable = {
         kind: ToolInvocationError.classify(
             SandboxWorkerError("boom", kind=kind), tool_name="t"

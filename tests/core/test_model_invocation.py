@@ -183,7 +183,7 @@ class TestIdentity:
             provider = "fake"
 
         with pytest.raises(ConfigurationError, match="ModelDescription"):
-            resolve_model_identity(_Duck)  # type: ignore[arg-type]
+            resolve_model_identity(_Duck)  # pyright: ignore[reportArgumentType]
 
     def test_a_describe_config_that_raises_a_raw_error_is_a_configuration_error(self):
         def _broken() -> ModelDescription:

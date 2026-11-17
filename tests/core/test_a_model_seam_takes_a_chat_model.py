@@ -83,14 +83,14 @@ async def _reloaded_team(llm: ChatModel, tmp_path: Path) -> SimpleAgent:
 
 
 def _set_planner_llm(value: object) -> None:
-    ReActPlanner(_model()).llm = value  # type: ignore[assignment]
+    ReActPlanner(_model()).llm = value  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class _HoldsModel(AbstractAgent):
     """The shortest agent that declares a model, of any kind, to a delegation."""
 
     def __init__(self, llm: object, events: AgentEventBus) -> None:
-        self.llm = llm  # type: ignore[assignment]
+        self.llm = llm  # pyright: ignore[reportAttributeAccessIssue]
         self.events = events
 
     async def arun(self, user_input: Any, *, resume: bool = False) -> str:
@@ -124,12 +124,12 @@ def _absent(tmp_path: Path) -> str:
 _SEAMS = {
     "SimpleAgent": _Seam(
         "SimpleAgent",
-        lambda value, _: SimpleAgent(value, _planner_for(value)),  # type: ignore[arg-type]
+        lambda value, _: SimpleAgent(value, _planner_for(value)),  # pyright: ignore[reportArgumentType]
         lambda llm, _: SimpleAgent(llm, ReActPlanner(llm)),
     ),
     "ReActPlanner": _Seam(
         "ReActPlanner",
-        lambda value, _: ReActPlanner(value),  # type: ignore[arg-type]
+        lambda value, _: ReActPlanner(value),  # pyright: ignore[reportArgumentType]
         lambda llm, _: ReActPlanner(llm),
     ),
     "ReActPlanner.llm": _Seam(
@@ -139,48 +139,48 @@ _SEAMS = {
     ),
     "SummarizingCompactor": _Seam(
         "SummarizingCompactor",
-        lambda value, _: SummarizingCompactor(value),  # type: ignore[arg-type]
+        lambda value, _: SummarizingCompactor(value),  # pyright: ignore[reportArgumentType]
         lambda llm, _: SummarizingCompactor(llm),
     ),
     "GradeEssayFromRubricTool": _Seam(
         "GradeEssayFromRubricTool",
-        lambda value, path: GradeEssayFromRubricTool(value, path),  # type: ignore[arg-type]
+        lambda value, path: GradeEssayFromRubricTool(value, path),  # pyright: ignore[reportArgumentType]
         lambda llm, path: GradeEssayFromRubricTool(llm, path),
     ),
     "GradeCodeFromRubricTool": _Seam(
         "GradeCodeFromRubricTool",
-        lambda value, path: GradeCodeFromRubricTool(value, path),  # type: ignore[arg-type]
+        lambda value, path: GradeCodeFromRubricTool(value, path),  # pyright: ignore[reportArgumentType]
         lambda llm, path: GradeCodeFromRubricTool(llm, path),
     ),
     "build_worker_manager": _Seam(
         "build_worker_manager",
-        lambda value, _: build_worker_manager(value, _worker_tools()),  # type: ignore[arg-type]
+        lambda value, _: build_worker_manager(value, _worker_tools()),  # pyright: ignore[reportArgumentType]
         lambda llm, _: build_worker_manager(llm, _worker_tools()),
     ),
     "run_load": _Seam(
         "run_load",
-        lambda value, _: run_load(value, _PROFILE),  # type: ignore[arg-type]
+        lambda value, _: run_load(value, _PROFILE),  # pyright: ignore[reportArgumentType]
         lambda llm, _: run_load(llm, _PROFILE),
     ),
     "grid_builder": _Seam(
         "grid_builder",
-        lambda value, _: grid_builder(value, "json_action"),  # type: ignore[arg-type]
+        lambda value, _: grid_builder(value, "json_action"),  # pyright: ignore[reportArgumentType]
         lambda llm, _: grid_builder(llm, "json_action"),
     ),
     "AgentFactory": _Seam(
         "AgentFactory",
-        lambda value, _: AgentFactory(value),  # type: ignore[arg-type]
+        lambda value, _: AgentFactory(value),  # pyright: ignore[reportArgumentType]
         lambda llm, _: AgentFactory(llm),
         takes_none=True,
     ),
     "load_agent": _Seam(
         "load_agent",
-        lambda value, path: load_agent(_absent(path), value),  # type: ignore[arg-type]
+        lambda value, path: load_agent(_absent(path), value),  # pyright: ignore[reportArgumentType]
         _reloaded_agent,
     ),
     "load_multi_agent": _Seam(
         "load_multi_agent",
-        lambda value, path: load_multi_agent(_absent(path), value),  # type: ignore[arg-type]
+        lambda value, path: load_multi_agent(_absent(path), value),  # pyright: ignore[reportArgumentType]
         _reloaded_team,
     ),
     "WorkerAgentTool": _Seam(
@@ -195,23 +195,23 @@ _SEAMS = {
     ),
     "CostBudget.estimate_call_usd": _Seam(
         "CostBudget",
-        lambda value, _: CostBudget().estimate_call_usd(value, _MESSAGES),  # type: ignore[arg-type]
+        lambda value, _: CostBudget().estimate_call_usd(value, _MESSAGES),  # pyright: ignore[reportArgumentType]
         lambda llm, _: CostBudget().estimate_call_usd(llm, _MESSAGES),
     ),
     "CostBudget.gate_before_model": _Seam(
         "CostBudget",
-        lambda value, _: CostBudget().gate_before_model(value, _MESSAGES),  # type: ignore[arg-type]
+        lambda value, _: CostBudget().gate_before_model(value, _MESSAGES),  # pyright: ignore[reportArgumentType]
         lambda llm, _: CostBudget().gate_before_model(llm, _MESSAGES),
     ),
     "CostBudget.reserve_before_model": _Seam(
         "CostBudget",
-        lambda value, _: CostBudget().reserve_before_model(value, _MESSAGES),  # type: ignore[arg-type]
+        lambda value, _: CostBudget().reserve_before_model(value, _MESSAGES),  # pyright: ignore[reportArgumentType]
         lambda llm, _: CostBudget().reserve_before_model(llm, _MESSAGES),
     ),
     "consume_model_stream": _Seam(
         "consume_model_stream",
         lambda value, _: consume_model_stream(
-            value,  # type: ignore[arg-type]
+            value,  # pyright: ignore[reportArgumentType]
             _MESSAGES,
             events=None,
             source=StreamSource.PLANNER,
@@ -244,7 +244,7 @@ class _ClaimsChatModel:
     """Says it is a ChatModel when asked through its __class__."""
 
     @property
-    def __class__(self) -> type:  # type: ignore[override]
+    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
         return ChatModel
 
 

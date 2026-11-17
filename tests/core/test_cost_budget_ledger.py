@@ -1077,9 +1077,9 @@ class TestABadPricing:
     @pytest.mark.parametrize(
         "usage",
         [
-            Usage(prompt_tokens="2"),  # type: ignore[arg-type]
-            Usage(prompt_tokens=2.0),  # type: ignore[arg-type]
-            Usage(completion_tokens=True),  # type: ignore[arg-type]
+            Usage(prompt_tokens="2"),  # pyright: ignore[reportArgumentType]
+            Usage(prompt_tokens=2.0),  # pyright: ignore[reportArgumentType]
+            Usage(completion_tokens=True),
             Usage(prompt_tokens=-3),
             Usage(prompt_tokens=-3, completion_tokens=5),
         ],
@@ -1105,7 +1105,7 @@ class TestABadPricing:
     async def test_a_reply_with_a_junk_usage_survives_on_the_floor_through_a_model(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        junk = Message.assistant("a reply", usage=Usage(prompt_tokens="2"))  # type: ignore[arg-type]
+        junk = Message.assistant("a reply", usage=Usage(prompt_tokens="2"))  # pyright: ignore[reportArgumentType]
         model = ChatModel(_Named(junk))
         ledger = _Ledger()
         budget = _budget(ledger)
@@ -1233,7 +1233,7 @@ class TestWiring:
                 return {}
 
         with pytest.raises(ConfigurationError, match="AbstractCostLedger"):
-            CostBudget(ledger=_Duck())  # type: ignore[arg-type]
+            CostBudget(ledger=_Duck())  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize("bad", [1.0, "rates", object()])
     def test_a_pricing_that_is_not_callable_is_refused(self, bad: Any) -> None:
@@ -1257,7 +1257,7 @@ class TestWiring:
     def test_rates_and_a_path_are_no_keywords(self) -> None:
         for retired in ({"rates": _RATES}, {"day_ledger_path": "x.json"}):
             with pytest.raises(TypeError):
-                CostBudget(**retired)  # type: ignore[arg-type]
+                CostBudget(**retired)  # pyright: ignore[reportArgumentType]
 
     def test_the_constructor_asks_the_ledger_nothing(self) -> None:
         ledger = _Ledger()
@@ -1292,7 +1292,7 @@ class TestWiring:
         self,
     ) -> None:
         class _Sync(_Ledger):
-            def reserve(self, day: str, usd: float, ceiling: float) -> Any:  # type: ignore[override]
+            def reserve(self, day: str, usd: float, ceiling: float) -> Any:
                 return usd
 
         budget = _budget(_Sync())
@@ -1857,7 +1857,7 @@ class TestCostUsd:
     async def test_a_count_that_is_no_count_is_the_floor(self) -> None:
         budget = _budget(_Ledger())
 
-        junk = Usage(prompt_tokens="many", completion_tokens=0)  # type: ignore[arg-type]
+        junk = Usage(prompt_tokens="many", completion_tokens=0)  # pyright: ignore[reportArgumentType]
         assert await _bounded(budget.cost_usd(junk, floor_usd=0.25)) == 0.25
 
     @pytest.mark.asyncio
@@ -2884,7 +2884,7 @@ def test_a_ceiling_that_is_no_finite_number_is_refused_typed(
     ceiling: str, bad: object
 ) -> None:
     with pytest.raises(ConfigurationError, match=ceiling):
-        CostBudget(**{ceiling: bad})  # type: ignore[arg-type]
+        CostBudget(**{ceiling: bad})  # pyright: ignore[reportArgumentType]
 
 
 def test_an_int_ceiling_is_a_ceiling() -> None:

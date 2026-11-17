@@ -32,7 +32,7 @@ class _DeclaringTool(AbstractTool):
     def __init__(self, name: str, side_effect: object) -> None:
         self.name = name
         self.description = f"declares {side_effect!r}"
-        self.side_effect = side_effect  # type: ignore[assignment]
+        self.side_effect = side_effect  # pyright: ignore[reportAttributeAccessIssue]
 
     async def acall(
         self, tool_input: StringInput, context: ToolCallContext
@@ -175,5 +175,5 @@ def test_a_catalog_entry_refuses_a_side_effect_that_is_not_a_member() -> None:
             "a",
             "[summary]",
             StringInput,
-            side_effect="read_only",  # type: ignore[arg-type]
+            side_effect="read_only",  # pyright: ignore[reportArgumentType]
         )

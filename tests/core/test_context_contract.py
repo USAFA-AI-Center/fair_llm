@@ -180,7 +180,7 @@ class TestTheEvent:
             run_id="run-1", step=0, attempt=1, provider_id="p", messages=()
         )
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.step = 1  # type: ignore[misc]
+            event.step = 1  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_a_trace_records_it(self):
         assert ContextContributedEvent in _TRACE_EVENT_TYPES

@@ -127,7 +127,7 @@ def test_a_channel_of_any_answer_conforms(answer: str) -> None:
 class _SyncRequest(InputChannel):
     """request is a plain function, so the executor has nothing to await."""
 
-    def request(self, request: InputRequest) -> Any:  # type: ignore[override]
+    def request(self, request: InputRequest) -> Any:
         return Unavailable()
 
 

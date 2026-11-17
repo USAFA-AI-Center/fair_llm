@@ -406,7 +406,7 @@ class _RecordingExecutor(ToolExecutor):
 
 def test_the_executor_is_a_required_argument() -> None:
     with pytest.raises(TypeError):
-        MCPServer()  # type: ignore[call-arg]
+        MCPServer()  # pyright: ignore[reportCallIssue]
 
 
 @pytest.mark.parametrize(
@@ -960,7 +960,7 @@ async def _observed_through_client(
     registry.register_tool(adapter)
     executor = ToolExecutor(registry)
     async with _serving(server) as session:
-        client.session = _Recording(session)  # type: ignore[assignment]
+        client.session = _Recording(session)  # pyright: ignore[reportAttributeAccessIssue]
         client._connected = True
         async with executor.run():
             (result,) = await executor.aexecute_batch(
@@ -1046,7 +1046,7 @@ async def test_the_client_reads_a_refusal_only_from_the_refused_mark(
             )
 
     client = MCPClient(MCPServerConfig(name="other", transport="stdio", command="x"))
-    client.session = FakeSession()  # type: ignore[assignment]
+    client.session = FakeSession()  # pyright: ignore[reportAttributeAccessIssue]
     client._connected = True
     with pytest.raises(ToolInvocationError) as info:
         await client.call_tool("x", {})

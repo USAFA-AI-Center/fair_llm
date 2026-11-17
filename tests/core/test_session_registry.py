@@ -228,7 +228,7 @@ class TestListSessions:
             ConfigurationError,
             match=r"^SessionRegistry\.list_sessions takes a SessionStatus; got str\. None is",
         ):
-            await registry.list_sessions(status="completed")  # type: ignore[arg-type]
+            await registry.list_sessions(status="completed")  # pyright: ignore[reportArgumentType]
 
 
 class TestOverAFileStore:

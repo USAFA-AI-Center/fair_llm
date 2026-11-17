@@ -1149,7 +1149,7 @@ class TestTheBagPathsTheWorkerNamesToTheRuleSet:
 
         worker = launcher._Launcher()
         worker.owns_group = True
-        worker._confinement = lambda: module  # type: ignore[method-assign]
+        worker._confinement = lambda: module  # pyright: ignore[reportAttributeAccessIssue]
         assert worker.isolate(parsed) == "stopped by the test"
         assert sorted(seen["bag_paths"]) == sorted(
             ["/g/read", "/g/read.txt", "/g/write", "/g/write.txt"]

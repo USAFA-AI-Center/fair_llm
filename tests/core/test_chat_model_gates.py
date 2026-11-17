@@ -846,7 +846,7 @@ class TestResponseSchema:
 
     def test_model_request_refuses_a_schema_that_is_no_mapping(self) -> None:
         with pytest.raises(ConfigurationError, match="response_schema"):
-            ModelRequest((), response_schema="object")  # type: ignore[arg-type]
+            ModelRequest((), response_schema="object")  # pyright: ignore[reportArgumentType]
 
 
 class TestDeclaredMedia:

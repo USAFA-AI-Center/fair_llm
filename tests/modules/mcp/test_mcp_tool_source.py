@@ -364,7 +364,7 @@ async def test_a_step_reads_no_server_and_keeps_its_objects(
         reads.append(1)
         return await original(self)
 
-    mcp_tool_source.MCPClient.list_tools = counted  # type: ignore[method-assign]
+    mcp_tool_source.MCPClient.list_tools = counted
     async with executor.run():
         first = await source.tools(_CONTEXT)
         await executor.refresh_tools(1)
@@ -389,7 +389,7 @@ async def test_a_cross_server_name_collision_keeps_the_first(
         adapter.name = "shared"
         return adapter
 
-    mcp_tool_source.MCPToolAdapter = collide  # type: ignore[assignment]
+    mcp_tool_source.MCPToolAdapter = collide
     try:
         with caplog.at_level(logging.WARNING, logger="fairlib.modules.mcp"):
             async with source:

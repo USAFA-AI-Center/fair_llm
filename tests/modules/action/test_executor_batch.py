@@ -264,7 +264,7 @@ async def test_side_effect_reassigned_after_registration_is_a_barrier():
         _InstrumentedTool("r3", SideEffect.READ_ONLY, tracker),
     ]
     ex = _executor(*tools, tracker=tracker)
-    reassigned.side_effect = "oops"  # type: ignore[assignment]
+    reassigned.side_effect = "oops"  # pyright: ignore[reportAttributeAccessIssue]
 
     results = await dispatch_batch(ex, _calls("r0", "r1", "m", "r2", "r3"))
 

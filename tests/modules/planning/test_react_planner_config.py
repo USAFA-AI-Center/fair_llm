@@ -219,7 +219,7 @@ def test_a_constrained_turn_is_stored_as_json_and_reparses(config, step):
 
 def _batch(thought: object, tool_input: object) -> ToolCallBatch:
     return ToolCallBatch(
-        thought=Thought(text=thought),  # type: ignore[arg-type]
+        thought=Thought(text=thought),  # pyright: ignore[reportArgumentType]
         actions=(Action(tool_name="tool_00", tool_input=tool_input),),
     )
 
@@ -309,8 +309,8 @@ def test_a_tool_batch_at_the_planners_count_is_stored_whole(config):
 @pytest.mark.parametrize(
     "step, what",
     [
-        (FinalAnswer(text=123), "text"),  # type: ignore[arg-type]
-        (FinalAnswer(text="x", thought=Thought(text=123)), "thought"),  # type: ignore[arg-type]
+        (FinalAnswer(text=123), "text"),  # pyright: ignore[reportArgumentType]
+        (FinalAnswer(text="x", thought=Thought(text=123)), "thought"),  # pyright: ignore[reportArgumentType]
     ],
 )
 def test_a_final_answer_whose_text_or_thought_is_not_a_str_is_refused(

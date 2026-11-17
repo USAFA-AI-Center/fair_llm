@@ -267,7 +267,7 @@ def test_the_root_is_required():
 
 def test_wall_seconds_is_required(case):
     with pytest.raises(TypeError, match="wall_seconds"):
-        CodeExecutionTool(case)  # type: ignore[call-arg]
+        CodeExecutionTool(case)  # pyright: ignore[reportCallIssue]
 
 
 @pytest.mark.parametrize("wall", [0, 0.0, -1, -0.5, math.nan, math.inf, True, "5"])
@@ -1126,7 +1126,7 @@ def _drive(tmp_path: Path, monkeypatch: Any, stub: _StubPytest) -> dict[str, Any
     import types
 
     module = types.ModuleType("pytest")
-    module.main = stub.main  # type: ignore[attr-defined]
+    module.main = stub.main  # pyright: ignore[reportAttributeAccessIssue]
     _confined(tmp_path, monkeypatch)
     monkeypatch.setitem(sys.modules, "pytest", module)
     return run_tests(**_arguments(GOOD_ADD, TESTS_ADD))

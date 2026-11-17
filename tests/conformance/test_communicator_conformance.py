@@ -59,7 +59,7 @@ def test_a_backend_that_delivers_equal_fields_passes() -> None:
 
 
 class _SyncMember(MinimalCommunicator):
-    def asend_message(self, recipient_agent_id, message):  # type: ignore[override]
+    def asend_message(self, recipient_agent_id, message):  # pyright: ignore[reportIncompatibleMethodOverride]
         if recipient_agent_id not in self._queues:
             raise ConfigurationError(f"{recipient_agent_id} is not registered")
         self._queues[recipient_agent_id].append(message)

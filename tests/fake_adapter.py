@@ -134,7 +134,7 @@ class FakeAdapter(AbstractModelAdapter):
         return replies
 
     async def generate(self, payload: object) -> AsyncIterator[ModelEvent]:
-        request, stream = payload  # type: ignore[misc]
+        request, stream = payload  # pyright: ignore[reportGeneralTypeIssues]
         self.requests.append(request)
         self.streamed.append(stream)
         reply = self._reply(request)

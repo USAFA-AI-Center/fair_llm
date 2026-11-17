@@ -1085,7 +1085,7 @@ class TestMCPToolSource:
                 return SimpleNamespace(tools=[tool])
 
         client = MCPClient(MCPServerConfig(name="srv", transport="sse", url="http://x"))
-        client.session = _Session()  # type: ignore[assignment]
+        client.session = _Session()  # pyright: ignore[reportAttributeAccessIssue]
         client._connected = True
         source = MCPToolSource(tool_prefix="mcp")
         source._clients["srv"] = client
@@ -1614,7 +1614,7 @@ async def test_call_tool_reads_a_block_as_text_or_media_by_its_real_type_only(cl
     from types import SimpleNamespace
 
     class Impostor:
-        __class__ = property(lambda self: getattr(mcp_types, claimed))  # type: ignore[assignment]
+        __class__ = property(lambda self: getattr(mcp_types, claimed))  # pyright: ignore[reportIncompatibleMethodOverride]
         text = {"not": "a string"}
         mimeType = "image/png"
         data = "aGk="

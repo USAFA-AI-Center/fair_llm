@@ -77,7 +77,7 @@ def _recalls(change: Callable[[Sequence[Message]], Any]) -> type:
 
 
 class _Sync(MinimalLongTermMemory):
-    def forget(self, metadata_filter: Mapping[str, Any]) -> Any:  # type: ignore[override]
+    def forget(self, metadata_filter: Mapping[str, Any]) -> Any:
         return 0
 
 

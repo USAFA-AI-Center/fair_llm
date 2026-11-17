@@ -745,7 +745,7 @@ class TestTheWorkerObjectInProcess:
         def defect() -> Any:
             raise RuntimeError("a defect of this file")
 
-        worker._read_request = defect  # type: ignore[method-assign]
+        worker._read_request = defect
         code = _run_on(worker, channel, monkeypatch)
         assert code == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
         (frame,) = channel.frames()
@@ -766,7 +766,7 @@ class TestTheWorkerObjectInProcess:
         def exhausted() -> Any:
             raise MemoryError
 
-        worker._read_request = exhausted  # type: ignore[method-assign]
+        worker._read_request = exhausted
         code = _run_on(worker, channel, monkeypatch)
         (frame,) = channel.frames()
         if armed:
@@ -2131,7 +2131,7 @@ class TestASystemErrorAtTheMemoryBound:
         def failed() -> Any:
             raise SystemError(_FRAME_FAILURE)
 
-        worker._read_request = failed  # type: ignore[method-assign]
+        worker._read_request = failed
         code = _run_on(worker, channel, monkeypatch)
         (frame,) = channel.frames()
         if reached:
@@ -2150,7 +2150,7 @@ class TestASystemErrorAtTheMemoryBound:
         def failed() -> Any:
             raise SystemError(_FRAME_FAILURE)
 
-        worker._read_request = failed  # type: ignore[method-assign]
+        worker._read_request = failed
         code = _run_on(worker, channel, monkeypatch)
         assert code == protocol.EXIT_CODES[protocol.STATUS_INTERNAL]
         (frame,) = channel.frames()

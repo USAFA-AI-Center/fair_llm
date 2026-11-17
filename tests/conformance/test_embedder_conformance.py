@@ -178,7 +178,7 @@ class _SyncMember(AbstractEmbedder):
     async def aembed_documents(self, texts):
         return [[1.0, 0.0] for _ in texts]
 
-    def aembed_query(self, text):  # type: ignore[override]
+    def aembed_query(self, text):  # pyright: ignore[reportIncompatibleMethodOverride]
         return [1.0, 0.0]
 
 

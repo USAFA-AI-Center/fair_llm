@@ -152,7 +152,7 @@ class _SyncAuthorize(Authorizer):
 
     name = "sync"
 
-    def authorize(self, request: AuthorizationRequest) -> Decision:  # type: ignore[override]
+    def authorize(self, request: AuthorizationRequest) -> Decision:  # pyright: ignore[reportIncompatibleMethodOverride]
         return Allow()
 
 

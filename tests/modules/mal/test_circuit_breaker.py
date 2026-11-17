@@ -595,9 +595,9 @@ async def test_stream_async_success_on_stop_iteration(breaker_settings):
 
 def test_resilience_requires_an_emit_target():
     with pytest.raises(TypeError):
-        Resilience(provider="p")  # type: ignore[call-arg]
+        Resilience(provider="p")  # pyright: ignore[reportCallIssue]
     with pytest.raises(ConfigurationError, match="requires emit"):
-        Resilience(provider="p", emit=None)  # type: ignore[arg-type]
+        Resilience(provider="p", emit=None)  # pyright: ignore[reportArgumentType]
 
 
 # Each adapter's failure counts at the ChatModel around it, which holds the breaker.

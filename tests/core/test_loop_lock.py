@@ -52,7 +52,7 @@ class _ClosedLoop:
 def test_threads_running_loops_of_their_own_share_the_holder() -> None:
     lock = LoopLock()
     closed = _ClosedLoop()
-    lock._locks[closed] = asyncio.Lock()  # type: ignore[index]
+    lock._locks[closed] = asyncio.Lock()  # pyright: ignore[reportArgumentType]
     raised: List[BaseException] = []
 
     def enter() -> None:

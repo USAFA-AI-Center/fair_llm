@@ -633,7 +633,7 @@ async def test_subscriber_isolation_repeat_event_mutation(
         captured.append(event)
         # Frozen dataclass: any mutation raises.
         try:
-            event.previous = "TAMPERED"  # type: ignore[misc]
+            event.previous = "TAMPERED"
         except dataclasses.FrozenInstanceError:
             pass
         raise RuntimeError("subscriber explosion")

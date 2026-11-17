@@ -353,7 +353,7 @@ async def test_file_queue_rejects_non_json_payload(tmp_path: Path):
 async def test_file_queue_rejects_non_str_payload_keys(tmp_path: Path):
     queue = _file_queue(tmp_path / "q")
     with pytest.raises(ConfigurationError, match="keys must be strings"):
-        await queue.enqueue({1: "a"}, job_id="k1")  # type: ignore[dict-item]
+        await queue.enqueue({1: "a"}, job_id="k1")  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.asyncio
@@ -945,7 +945,7 @@ class _ReturningAgent(_FakeAgent):
         super().__init__()
         self.value = value
 
-    async def arun(self, goal: str, *, resume: bool = False):  # type: ignore[override]
+    async def arun(self, goal: str, *, resume: bool = False):  # pyright: ignore[reportIncompatibleMethodOverride]
         self.arun_calls += 1
         return self.value
 

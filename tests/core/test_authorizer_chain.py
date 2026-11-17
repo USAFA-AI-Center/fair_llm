@@ -191,10 +191,10 @@ def test_taint_orders_every_pair_and_refuses_anything_else(
 @pytest.mark.parametrize(
     "build",
     [
-        lambda: Deny(3),  # type: ignore[arg-type]
-        lambda: Deny("no", ends_run="yes"),  # type: ignore[arg-type]
-        lambda: Ask(None),  # type: ignore[arg-type]
-        lambda: Allow(arguments="text"),  # type: ignore[arg-type]
+        lambda: Deny(3),  # pyright: ignore[reportArgumentType]
+        lambda: Deny("no", ends_run="yes"),  # pyright: ignore[reportArgumentType]
+        lambda: Ask(None),  # pyright: ignore[reportArgumentType]
+        lambda: Allow(arguments="text"),  # pyright: ignore[reportArgumentType]
     ],
 )
 def test_a_decision_of_the_wrong_shape_is_refused_typed(
@@ -259,7 +259,7 @@ def test_the_manager_holds_its_authorizers_as_a_tuple_and_a_derived_manager_keep
     assert manager.authorizers == (first, second)
     assert manager.with_capability_bag(CapabilityBag()).authorizers == (first, second)
     with pytest.raises(AttributeError):
-        manager.authorizers = ()  # type: ignore[misc]
+        manager.authorizers = ()  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class _Nameless(Authorizer):
@@ -270,7 +270,7 @@ class _Nameless(Authorizer):
 
 
 class _NumberNamed(Authorizer):
-    name = 7  # type: ignore[assignment]
+    name = 7  # pyright: ignore[reportAssignmentType]
 
     async def authorize(self, request: AuthorizationRequest) -> Decision:
         return Allow()
@@ -484,7 +484,7 @@ def test_an_authorizer_that_raises_a_fairlib_error_ends_the_run_with_it() -> Non
 
 def test_an_authorizer_that_returns_junk_never_reads_as_allow() -> None:
     probe = _Probe()
-    junk = _Policy("junk", lambda request: True)  # type: ignore[arg-type,return-value]
+    junk = _Policy("junk", lambda request: True)  # pyright: ignore[reportArgumentType]
     [result] = _batch(_executor(probe), [_call()], authorizers=[junk])
     assert type(result.security_refusal) is ConfigurationError
     assert "junk" in str(result.security_refusal)
@@ -665,7 +665,7 @@ def test_a_capability_refusal_keeps_its_event_and_names_the_check() -> None:
         CapabilityDeniedEvent,
         AuthorizationEvent,
     ]
-    assert (seen[1].kind, seen[1].decided_by) == ("deny", "capability")  # type: ignore[attr-defined]
+    assert (seen[1].kind, seen[1].decided_by) == ("deny", "capability")  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_a_run_with_no_authorizer_emits_one_allow_and_leaves_the_tool_events_as_they_were() -> (
@@ -691,7 +691,7 @@ def test_a_run_with_no_authorizer_emits_one_allow_and_leaves_the_tool_events_as_
     assert decided.decided_by == "" and decided.reason == ""
     assert decided.arguments == {"text": "hi"} and decided.tool_input == {"text": "hi"}
     assert decided.taint is Taint.UNKNOWN
-    assert pre.tool_input == post.tool_input == {"text": "hi"}  # type: ignore[attr-defined]
+    assert pre.tool_input == post.tool_input == {"text": "hi"}  # pyright: ignore[reportAttributeAccessIssue]
     assert result.tool_input is action.tool_input and result.dispatched
 
 
@@ -701,7 +701,7 @@ def test_a_denied_call_emits_its_deny_between_the_tool_events() -> None:
     denier = _Policy("denier", lambda request: Deny("no"))
     _batch(_executor(_Probe(), bus=bus), [_call()], authorizers=[denier])
     [event] = seen
-    assert (event.kind, event.decided_by, event.reason) == ("deny", "denier", "no")  # type: ignore[attr-defined]
+    assert (event.kind, event.decided_by, event.reason) == ("deny", "denier", "no")  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_the_post_event_carries_the_input_that_ran_and_the_pre_event_the_models() -> (
@@ -712,8 +712,8 @@ def test_the_post_event_carries_the_input_that_ran_and_the_pre_event_the_models(
     rewriter = _Policy("rewriter", lambda request: Allow(arguments={"text": "changed"}))
     _batch(_executor(_Probe(), bus=bus), [_call("asked")], authorizers=[rewriter])
     pre, post = seen
-    assert pre.tool_input == {"text": "asked"}  # type: ignore[attr-defined]
-    assert post.tool_input == {"text": "changed"}  # type: ignore[attr-defined]
+    assert pre.tool_input == {"text": "asked"}  # pyright: ignore[reportAttributeAccessIssue]
+    assert post.tool_input == {"text": "changed"}  # pyright: ignore[reportAttributeAccessIssue]
 
 
 # The request
@@ -790,7 +790,7 @@ def test_a_nested_loop_cannot_lower_the_ambient_taint() -> None:
 
 def test_a_taint_that_is_not_a_taint_is_refused() -> None:
     with pytest.raises(ConfigurationError):
-        _batch(_executor(_Probe()), [_call()], taint="clean")  # type: ignore[arg-type]
+        _batch(_executor(_Probe()), [_call()], taint="clean")  # pyright: ignore[reportArgumentType]
 
 
 class _LearnsAHost(_Probe):
@@ -946,8 +946,8 @@ def test_an_ask_and_a_run_ending_deny_each_emit_their_verdict() -> None:
     _batch(_executor(_Probe(), bus=bus), [_call()], authorizers=[asker])
     _batch(_executor(_Probe(), bus=bus), [_call()], authorizers=[ender])
     asked, ended = seen
-    assert (asked.kind, asked.decided_by, asked.reason) == ("ask", "asker", "may I?")  # type: ignore[attr-defined]
-    assert (ended.kind, ended.decided_by, ended.reason) == ("deny", "ender", "stop it")  # type: ignore[attr-defined]
+    assert (asked.kind, asked.decided_by, asked.reason) == ("ask", "asker", "may I?")  # pyright: ignore[reportAttributeAccessIssue]
+    assert (ended.kind, ended.decided_by, ended.reason) == ("deny", "ender", "stop it")  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_the_post_tool_hook_reads_the_input_that_ran() -> None:
@@ -1175,7 +1175,7 @@ def test_an_in_place_change_to_the_request_reaches_nothing() -> None:
         authorizers=[_ChangesInPlace(), after],
     )
     assert after.requests[0].tool_input == {"text": "asked"}
-    assert [event.arguments for event in seen] == [{"text": "asked"}]  # type: ignore[attr-defined]
+    assert [event.arguments for event in seen] == [{"text": "asked"}]  # pyright: ignore[reportAttributeAccessIssue]
     assert probe.inputs == ["asked"]
     assert result.observation == "asked"
 
@@ -1212,7 +1212,7 @@ def test_an_in_place_change_to_the_egress_declaration_reaches_nothing() -> None:
     )
     assert after.requests[0].network_egress == [("good.example", 443)]
     assert tool.network_egress == [("good.example", 443)]
-    assert [event.kind for event in seen] == ["allow"]  # type: ignore[attr-defined]
+    assert [event.kind for event in seen] == ["allow"]  # pyright: ignore[reportAttributeAccessIssue]
     assert result.succeeded and tool.inputs == ["asked"]
 
 
@@ -1458,6 +1458,6 @@ def test_each_dispatch_of_a_held_call_emits_its_own_event_with_the_held_verdict(
 
     asyncio.run(asyncio.wait_for(drive(), PATIENCE))
     assert len(denier.requests) == 1
-    assert [(e.kind, e.decided_by, e.call_id) for e in seen] == [  # type: ignore[attr-defined]
+    assert [(e.kind, e.decided_by, e.call_id) for e in seen] == [  # pyright: ignore[reportAttributeAccessIssue]
         ("deny", "denier", "same")
     ] * 3

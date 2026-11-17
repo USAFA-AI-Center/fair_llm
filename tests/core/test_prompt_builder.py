@@ -1014,8 +1014,8 @@ Later = TypeAliasType("Later", Union[List["Later"], int])
 
 
 class _Recursive(BaseModel):
-    v: Nested  # type: ignore[valid-type]
-    w: Later  # type: ignore[valid-type]
+    v: Nested
+    w: Later
 
 
 def test_a_recursive_type_alias_renders_its_name_where_it_recurs() -> None:
@@ -1236,7 +1236,7 @@ def test_the_time_line_switch_refuses_anything_but_a_bool_or_none(
     builder: PromptBuilder, value: object
 ) -> None:
     with pytest.raises(ConfigurationError, match=type(value).__name__):
-        builder.temporal_context = value  # type: ignore[assignment]
+        builder.temporal_context = value  # pyright: ignore[reportAttributeAccessIssue]
     assert builder.temporal_context is None
 
 

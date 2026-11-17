@@ -212,7 +212,7 @@ class _ClaimsToBeAnAgent:
     """Says it is an AbstractAgent through __class__, as a mock with a spec does."""
 
     @property
-    def __class__(self):  # type: ignore[override]
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return AbstractAgent
 
 
@@ -1545,7 +1545,7 @@ class _ClaimsToolExecutor:
     """Says it is a ToolExecutor through __class__."""
 
     @property
-    def __class__(self):  # type: ignore[override]
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return ToolExecutor
 
 
@@ -1639,7 +1639,7 @@ class _ClaimsStr:
     """Says it is a str through __class__, and has no str methods."""
 
     @property
-    def __class__(self):  # type: ignore[override]
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return str
 
 
@@ -1858,7 +1858,7 @@ def test_a_raising_log_restore_still_restores_the_bag_and_frees_the_hold():
             self.bags = []
 
         @property
-        def session_log(self):  # pyright: ignore[reportIncompatibleVariableOverride]
+        def session_log(self):
             return self._log
 
         @session_log.setter
@@ -1923,7 +1923,7 @@ class _ClaimsSessionLog:
     """Says it is a SessionLog through __class__."""
 
     @property
-    def __class__(self):  # type: ignore[override]
+    def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         from fairlib.core.session_log import SessionLog
 
         return SessionLog

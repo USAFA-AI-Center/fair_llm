@@ -70,16 +70,14 @@ def _detail(report: ConformanceReport, row: str) -> str:
 
 
 class _SyncGet(MinimalJobStore):
-    def get(self, job_id: str) -> Optional[JobRecord]:  # type: ignore[override]
+    def get(self, job_id: str) -> Optional[JobRecord]:  # pyright: ignore[reportIncompatibleMethodOverride]
         return self._jobs.get(job_id)
 
 
 class _SyncListOfAll(MinimalJobStore):
     """Lists every job without an await; a list by status, which a queue reads, is async."""
 
-    def list_jobs(  # type: ignore[override]
-        self, *, status: Optional[JobStatus] = None
-    ) -> Any:
+    def list_jobs(self, *, status: Optional[JobStatus] = None) -> Any:
         if status is None:
             return list(self._jobs.values())
         return super().list_jobs(status=status)
@@ -363,4 +361,4 @@ def test_a_row_whose_step_fails_reads_not_observed_naming_the_step() -> None:
 
 def test_the_case_takes_make_alone() -> None:
     with pytest.raises(TypeError):
-        JobStoreCase(make=MinimalJobStore, max_attempts=3)  # type: ignore[call-arg]
+        JobStoreCase(make=MinimalJobStore, max_attempts=3)  # pyright: ignore[reportCallIssue]

@@ -43,7 +43,7 @@ def _read(root: Path, relative: object) -> Optional[str]:
         run_id="r", status="ok", started_at="s", ended_at="e", input="i", output="a"
     )
     context = CheckContext("a", root, trace)
-    return asyncio.run(asyncio.wait_for(context.read_text(relative), 30))  # type: ignore[arg-type]
+    return asyncio.run(asyncio.wait_for(context.read_text(relative), 30))  # pyright: ignore[reportArgumentType]
 
 
 async def _passes(context: CheckContext) -> CheckResult:

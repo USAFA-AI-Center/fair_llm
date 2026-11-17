@@ -218,7 +218,7 @@ class TestEmitContract:
         from fairlib.core.errors import ConfigurationError
 
         with pytest.raises(ConfigurationError, match="requires emit"):
-            Resilience(provider="test", emit=emit)  # type: ignore[arg-type]
+            Resilience(provider="test", emit=emit)
 
     def test_each_state_change_is_emitted_once(self, breaker_settings):
         from fairlib.core.errors import DegradedResponse

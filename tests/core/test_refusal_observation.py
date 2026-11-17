@@ -415,19 +415,19 @@ async def _raises_typed(text: str) -> Verdict:
 
 
 async def _answers_a_bool(text: str) -> Verdict:
-    return True  # type: ignore[return-value]
+    return True  # pyright: ignore[reportReturnType]
 
 
 async def _answers_nothing(text: str) -> Verdict:
-    return None  # type: ignore[return-value]
+    return None  # pyright: ignore[reportReturnType]
 
 
 async def _answers_a_truthy_approval(text: str) -> Verdict:
-    return Verdict(approved=1)  # type: ignore[arg-type]
+    return Verdict(approved=1)  # pyright: ignore[reportArgumentType]
 
 
 async def _answers_a_verdict_lookalike(text: str) -> Verdict:
-    return _Unreadable()  # type: ignore[return-value]
+    return _Unreadable()  # pyright: ignore[reportReturnType]
 
 
 def _answers_without_awaiting(text: str) -> Verdict:

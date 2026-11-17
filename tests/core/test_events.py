@@ -61,14 +61,14 @@ class TestToolBatchScheduledEvent:
     def test_event_is_frozen(self):
         event = ToolBatchScheduledEvent(batch_size=0, max_parallel_tools=1, groups=())
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.batch_size = 5  # type: ignore[misc]
+            event.batch_size = 5  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_group_is_frozen(self):
         group = ScheduledGroup(
             side_effect=SideEffect.READ_ONLY, parallel=True, tool_names=("a",)
         )
         with pytest.raises(dataclasses.FrozenInstanceError):
-            group.parallel = False  # type: ignore[misc]
+            group.parallel = False  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestMemorySummarizedEvent:
@@ -95,7 +95,7 @@ class TestMemorySummarizedEvent:
     def test_event_is_frozen(self):
         event = MemorySummarizedEvent("window", "trim", (_msg(),), ())
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.cause = "tampered"  # type: ignore[misc]
+            event.cause = "tampered"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestMemorySummarizedEventPublicAPI:
@@ -155,12 +155,12 @@ class TestVerdictImmutability:
     def test_verdict_is_frozen(self):
         v = Verdict.approve()
         with pytest.raises(dataclasses.FrozenInstanceError):
-            v.approved = False  # type: ignore[misc]
+            v.approved = False  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_feedback_is_frozen(self):
         v = Verdict.reject("bad")
         with pytest.raises(dataclasses.FrozenInstanceError):
-            v.feedback = "different"  # type: ignore[misc]
+            v.feedback = "different"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestVerdictEqualityAndMatch:
@@ -233,7 +233,7 @@ class TestResponseRepeatEventImmutability:
             attempt=2,
         )
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.previous = "TAMPERED"  # type: ignore[misc]
+            event.previous = "TAMPERED"  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestResponseRepeatEventPublicAPI:
@@ -661,7 +661,7 @@ class TestModelRequestEvent:
         )
         assert event.rendered is None
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.roles = ("user",)  # type: ignore[misc]
+            event.roles = ("user",)  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_is_exported_from_events_and_fairlib(self) -> None:
         import fairlib
@@ -694,7 +694,7 @@ class TestChatTemplateFallbackEvent:
         )
         assert event.reason.value == "no_chat_template"
         with pytest.raises(dataclasses.FrozenInstanceError):
-            event.reason = None  # type: ignore[misc,assignment]
+            event.reason = None  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_the_reason_is_a_closed_enum_of_one_member(self) -> None:
         from fairlib.core.events import ChatTemplateFallbackReason

@@ -162,7 +162,7 @@ class TestCallResume:
         assert resume.responses == (answer,)
         assert resume.state == {"build": 7}
         with pytest.raises(TypeError):
-            resume.state["build"] = 8  # type: ignore[index]
+            resume.state["build"] = 8  # pyright: ignore[reportArgumentType, reportCallIssue, reportIndexIssue, reportOptionalSubscript]
 
     def test_an_asks_answers_are_the_policy(self) -> None:
         answer = InputResponse("r-1", allowed=False)
@@ -185,7 +185,7 @@ class TestCallResume:
     @pytest.mark.parametrize("value", [1, "yes", None])
     def test_tool_paused_is_a_real_bool(self, value: object) -> None:
         with pytest.raises(ConfigurationError, match="CallResume.tool_paused"):
-            session_records.CallResume(tool_paused=value)  # type: ignore[arg-type]
+            session_records.CallResume(tool_paused=value)  # pyright: ignore[reportArgumentType]
 
     def test_answers_for_a_tool_that_did_not_pause_are_refused(self) -> None:
         answer = InputResponse("r-1", allowed=True)
@@ -224,7 +224,7 @@ class TestCallPause:
 
     def test_a_request_that_is_not_an_input_request_is_refused(self) -> None:
         with pytest.raises(ConfigurationError, match="CallPause.requests"):
-            session_records.CallPause(["Which region?"])  # type: ignore[list-item]
+            session_records.CallPause(["Which region?"])  # pyright: ignore[reportArgumentType]
 
     @pytest.mark.parametrize("name", ["state", "decision"])
     def test_a_value_that_is_not_json_is_refused(self, name: str) -> None:
@@ -261,7 +261,7 @@ class TestCallPause:
         pause = _pause(state={"build": [1, 2]})
         assert pause.state == {"build": (1, 2)}
         with pytest.raises(TypeError):
-            pause.state["build"] = 8  # type: ignore[index]
+            pause.state["build"] = 8  # pyright: ignore[reportArgumentType, reportCallIssue, reportIndexIssue, reportOptionalSubscript]
 
 
 class TestAPausedResult:

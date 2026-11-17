@@ -69,10 +69,10 @@ def test_a_remembered_message_is_one_document_of_its_text_and_metadata() -> None
 @pytest.mark.parametrize(
     "build",
     [
-        lambda: VectorLongTermMemory(object()),  # type: ignore[arg-type]
-        lambda: RecallContextProvider(object()),  # type: ignore[arg-type]
-        lambda: RecallContextProvider(_memory(), top_k="3"),  # type: ignore[arg-type]
-        lambda: RecallContextProvider(_memory(), id=7),  # type: ignore[arg-type]
+        lambda: VectorLongTermMemory(object()),  # pyright: ignore[reportArgumentType]
+        lambda: RecallContextProvider(object()),  # pyright: ignore[reportArgumentType]
+        lambda: RecallContextProvider(_memory(), top_k="3"),  # pyright: ignore[reportArgumentType]
+        lambda: RecallContextProvider(_memory(), id=7),  # pyright: ignore[reportArgumentType]
     ],
     ids=["store", "memory", "top-k", "id"],
 )

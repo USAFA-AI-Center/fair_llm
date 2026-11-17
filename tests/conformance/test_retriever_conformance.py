@@ -94,7 +94,7 @@ class _Base(AbstractRetriever):
 
 
 class _PositionalOnly(_Base):
-    async def aretrieve(self, q, k=5, *, metadata_filter=None):  # type: ignore[override]
+    async def aretrieve(self, q, k=5, *, metadata_filter=None):  # pyright: ignore[reportIncompatibleMethodOverride]
         return await super().aretrieve(q, k, metadata_filter=metadata_filter)
 
 
@@ -162,7 +162,7 @@ class _SilentlyOff(_Base):
 
 
 class _NotADeclaration(_Base):
-    supports_metadata_filter = "yes"  # type: ignore[assignment]
+    supports_metadata_filter = "yes"
 
 
 class _SwallowsFailure(_Base):
@@ -185,7 +185,7 @@ class _Blocks(_Base):
 
 
 class _SyncMember(_Base):
-    def aretrieve(self, query, top_k=5, *, metadata_filter=None):  # type: ignore[override]
+    def aretrieve(self, query, top_k=5, *, metadata_filter=None):  # pyright: ignore[reportIncompatibleMethodOverride]
         return []
 
 
@@ -259,7 +259,7 @@ def test_the_root_holds_no_hybrid_retrieval() -> None:
 def test_a_filters_keyword_is_refused_by_python() -> None:
     """The contract names its keywords, so filters= never reaches a store."""
     with pytest.raises(TypeError, match="filters"):
-        SimpleRetriever(None).aretrieve("q", filters={"a": 1})  # type: ignore[call-arg,arg-type]
+        SimpleRetriever(None).aretrieve("q", filters={"a": 1})  # pyright: ignore[reportArgumentType, reportCallIssue]
 
 
 def test_the_reranker_declares_what_its_base_declares() -> None:

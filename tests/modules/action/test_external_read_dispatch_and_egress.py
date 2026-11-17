@@ -304,7 +304,7 @@ class _MalformedEgressTool(AbstractTool):
     input_schema = _HostInput
     output_schema = TextResult
     side_effect = SideEffect.EXTERNAL
-    network_egress = ("plc.local", 502)  # type: ignore[assignment]
+    network_egress = ("plc.local", 502)
 
     async def acall(
         self, tool_input: _HostInput, context: ToolCallContext
@@ -529,7 +529,7 @@ def test_string_side_effect_rejected_at_registration() -> None:
         description = "invalid side_effect type"
         input_schema = _HostInput
         output_schema = TextResult
-        side_effect = "external"  # type: ignore[assignment]
+        side_effect = "external"  # pyright: ignore[reportAssignmentType]
 
         async def acall(
             self, tool_input: _HostInput, context: ToolCallContext

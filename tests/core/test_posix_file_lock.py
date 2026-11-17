@@ -64,7 +64,7 @@ def test_an_interrupted_wait_closes_the_lock_descriptor(
     real_open = os.open
 
     def recording_open(*args: object, **kwargs: object) -> int:
-        fd = real_open(*args, **kwargs)  # type: ignore[arg-type]
+        fd = real_open(*args, **kwargs)  # pyright: ignore[reportArgumentType]
         opened.append(fd)
         return fd
 

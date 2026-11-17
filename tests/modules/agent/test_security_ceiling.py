@@ -154,7 +154,7 @@ class _EchoWorker(AbstractAgent):
     def __init__(self) -> None:
         self.seen: List[str] = []
 
-    async def arun(self, user_input: Any) -> str:  # type: ignore[override]
+    async def arun(self, user_input: Any) -> str:  # pyright: ignore[reportIncompatibleMethodOverride]
         self.seen.append(str(user_input))
         return f"echo:{user_input}"
 
@@ -558,13 +558,13 @@ def test_security_refusal_reads_the_cause_by_exact_type() -> None:
     """Only a real CapabilityAttenuationError cause is a refusal."""
 
     class _Spoofed(Exception):
-        @property  # type: ignore[misc]
-        def __class__(self):  # type: ignore[override]
+        @property
+        def __class__(self):  # pyright: ignore[reportIncompatibleMethodOverride]
             return CapabilityAttenuationError
 
     def result(cause: object) -> ToolCallResult:
         error = ToolInvocationError("failed", tool_name="t")
-        error.__cause__ = cause  # type: ignore[assignment]
+        error.__cause__ = cause  # pyright: ignore[reportAttributeAccessIssue]
         return ToolCallResult(
             tool_name="t",
             observation="failed",
@@ -1155,14 +1155,14 @@ class _PropertyBagManager(SecurityManager):
     """A manager that exposes its bag as a property rather than a method."""
 
     @property
-    def get_capability_bag(self) -> Any:  # type: ignore[override]
+    def get_capability_bag(self) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
         return _OTHER_ONLY
 
 
 def _attribute_bag_manager() -> SecurityManager:
     """A manager whose get_capability_bag is an instance attribute holding a bag."""
     manager = SecurityManager(LocalWorkspace())
-    manager.get_capability_bag = _OTHER_ONLY  # type: ignore[method-assign,assignment]
+    manager.get_capability_bag = _OTHER_ONLY  # pyright: ignore[reportAttributeAccessIssue]
     return manager
 
 
@@ -1804,7 +1804,7 @@ class _UnreadableParent(CapabilityAttenuationError):
         super().__init__("store offline", requested=_REQUESTED)
 
     @property
-    def parent(self) -> Any:  # type: ignore[override]
+    def parent(self) -> Any:
         raise type(self).failure("parent store offline")
 
     @parent.setter
@@ -1821,7 +1821,7 @@ class _UnreadableRequested(CapabilityAttenuationError):
         super().__init__("store offline", parent=_REQUESTED)
 
     @property
-    def requested(self) -> Any:  # type: ignore[override]
+    def requested(self) -> Any:
         raise type(self).failure("requested store offline")
 
     @requested.setter

@@ -224,32 +224,32 @@ class _ReadOnlyOnTheNetwork(EchoTool):
 
 
 class _StringExecIsolation(EchoTool):
-    exec_isolation = "isolated"  # type: ignore[assignment]
+    exec_isolation = "isolated"  # pyright: ignore[reportAssignmentType]
 
 
 class _IntReadsHost(EchoTool):
-    reads_host = 1  # type: ignore[assignment]
+    reads_host = 1  # pyright: ignore[reportAssignmentType]
 
 
 class _StringIsolation(EchoTool):
-    isolation = "bounded"  # type: ignore[assignment]
+    isolation = "bounded"  # pyright: ignore[reportAssignmentType]
 
 
 class _ListExecutables(EchoTool):
-    executables = ["sh"]  # type: ignore[assignment]
+    executables = ["sh"]  # pyright: ignore[reportAssignmentType]
 
 
 class _StringPathGrants(EchoTool):
-    path_grants = "/tmp"  # type: ignore[assignment]
+    path_grants = "/tmp"  # pyright: ignore[reportAssignmentType]
 
 
 class _StringReachesNetwork(EchoTool):
-    reaches_network = "yes"  # type: ignore[assignment]
+    reaches_network = "yes"  # pyright: ignore[reportAssignmentType]
 
 
 class _PropertyExecIsolation(EchoTool):
     @property
-    def exec_isolation(self) -> IsolationLevel:  # type: ignore[override]
+    def exec_isolation(self) -> IsolationLevel:  # pyright: ignore[reportIncompatibleVariableOverride]
         return IsolationLevel.ISOLATED
 
 
@@ -259,12 +259,12 @@ class _InstanceExecIsolation(EchoTool):
 
 
 class _StringOutputTaint(EchoTool):
-    output_taint = "clean"  # type: ignore[assignment]
+    output_taint = "clean"  # pyright: ignore[reportAssignmentType]
 
 
 class _PropertyOutputTaint(EchoTool):
     @property
-    def output_taint(self) -> Taint:  # type: ignore[override]
+    def output_taint(self) -> Taint:  # pyright: ignore[reportIncompatibleVariableOverride]
         return Taint.CLEAN
 
 
@@ -274,7 +274,7 @@ class _InstanceOutputTaint(EchoTool):
 
 
 class _SetOutputMedia(EchoTool):
-    output_media = {"image/png"}  # type: ignore[assignment]
+    output_media = {"image/png"}  # pyright: ignore[reportAssignmentType]
 
 
 @pytest.mark.parametrize(
@@ -373,7 +373,7 @@ class _DictReturningTool(EchoTool):
     async def acall(
         self, tool_input: StringInput, context: ToolCallContext
     ) -> ToolOutput:
-        return {"result": tool_input.input}  # type: ignore[return-value]
+        return {"result": tool_input.input}  # pyright: ignore[reportReturnType]
 
 
 class _OtherOutput(ToolOutput):
@@ -504,7 +504,7 @@ class _AwaitsThenBlocksTool(EchoTool):
 class _SyncDefBlocksTool(EchoTool):
     """A plain def that blocks before it hands back its awaitable."""
 
-    def acall(self, tool_input: StringInput, context: ToolCallContext) -> Any:  # type: ignore[override]
+    def acall(self, tool_input: StringInput, context: ToolCallContext) -> Any:
         time.sleep(0.2)
         return super().acall(tool_input, context)
 
@@ -551,7 +551,7 @@ def test_a_mutating_tool_with_no_sample_does_not_apply_rather_than_goes_unobserv
 
 class _RaisingCheckTool(EchoTool):
     @property
-    def input_schema(self):  # type: ignore[override]
+    def input_schema(self):
         raise RuntimeError("hostile attribute")
 
 
@@ -605,7 +605,7 @@ def test_reset_hook_rearms_a_single_use_mutating_sample():
 
 class _HostileNameTool(EchoTool):
     @property
-    def name(self):  # type: ignore[override]
+    def name(self):
         raise RuntimeError("hostile name property")
 
 
@@ -618,13 +618,13 @@ def test_a_raising_name_property_is_a_finding_not_a_raise():
 
 class _NamelessMeta(type(EchoTool)):
     @property
-    def __name__(cls):  # type: ignore[override]
+    def __name__(cls):  # pyright: ignore[reportIncompatibleVariableOverride]
         raise RuntimeError("hostile class name")
 
 
 class _HostileClassNameTool(EchoTool, metaclass=_NamelessMeta):
     @property
-    def name(self):  # type: ignore[override]
+    def name(self):
         raise RuntimeError("hostile name property")
 
 
@@ -794,7 +794,7 @@ def test_reaches_network_with_verified_no_egress_is_a_contradiction():
 
 
 class _NoneRenderOutput(ToolOutput):
-    def render(self):  # type: ignore[override]
+    def render(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return None
 
 
@@ -1049,7 +1049,7 @@ class _SpoofedNotStr:
 
 
 class _SpoofedRenderOutput(TextResult):
-    def render(self):  # type: ignore[override]
+    def render(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return _SpoofedNotStr()
 
 
@@ -2076,7 +2076,7 @@ def test_a_manager_that_refuses_the_dispatch_fails_the_behavioural_checks(
 class _PolicyBrokenManager(SecurityManager):
     """A manager whose dispatch policy raises instead of answering."""
 
-    def compute_bounds_for(self, *args, **kwargs):  # type: ignore[override]
+    def compute_bounds_for(self, *args, **kwargs):
         raise RuntimeError("policy broke")
 
 
@@ -2097,7 +2097,7 @@ def test_child_construction_fails_when_the_dispatch_policy_raised():
 class _PolicyRefusingManager(SecurityManager):
     """A manager whose dispatch policy refuses: the tool needs a level it lacks."""
 
-    def compute_bounds_for(self, *args, **kwargs):  # type: ignore[override]
+    def compute_bounds_for(self, *args, **kwargs):
         raise SandboxUnavailableError(
             "fairlib-route-probe: needs isolated, this host cannot",
             required=IsolationLevel.ISOLATED,
@@ -2363,7 +2363,7 @@ def test_a_blocking_declared_attribute_is_a_timed_out_finding_not_a_hung_loop():
 
     class _BlockingNameTool(EchoTool):
         @property
-        def name(self) -> str:  # type: ignore[override]
+        def name(self) -> str:
             release.wait(30)
             return "echo"
 
@@ -2428,7 +2428,7 @@ def test_the_suite_starts_a_run_before_each_behavioural_call_and_checks_on_run_s
     assert _status(report, "on_run_start") is CheckStatus.PASSED
 
     class _SyncRunStart(EchoTool):
-        def on_run_start(self, context: ToolRunContext) -> None:  # type: ignore[override]
+        def on_run_start(self, context: ToolRunContext) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
             return None
 
     report = _report(_case(_SyncRunStart()))
@@ -2662,7 +2662,7 @@ def test_an_exec_tool_no_manager_reaches_is_not_observed_naming_the_fix():
 class _OneArgumentTool(EchoTool):
     """A tool written to the old contract: acall takes the input alone."""
 
-    async def acall(self, tool_input: StringInput) -> ToolOutput:  # type: ignore[override]
+    async def acall(self, tool_input: StringInput) -> ToolOutput:  # pyright: ignore[reportIncompatibleMethodOverride]
         return self._reply(tool_input)
 
 
@@ -3582,7 +3582,7 @@ class _KeepsBytes(EchoTool):
 
 
 class _SyncRunState(EchoTool):
-    def run_state(self):  # type: ignore[override]
+    def run_state(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         return None
 
 

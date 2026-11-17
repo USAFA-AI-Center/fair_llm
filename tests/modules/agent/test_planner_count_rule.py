@@ -192,7 +192,7 @@ class TestThePlannerType:
         with pytest.raises(
             ConfigurationError, match="takes an AbstractPlanner; got MagicMock"
         ):
-            agent.planner = MagicMock(spec=AbstractPlanner)  # type: ignore[assignment]
+            agent.planner = MagicMock(spec=AbstractPlanner)
         assert agent.planner is current
 
     def test_a_view_refuses_a_planner_that_is_not_one(self) -> None:

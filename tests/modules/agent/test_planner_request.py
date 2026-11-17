@@ -240,7 +240,7 @@ class TestTheModelNeedsDeclaration:
     )
     def test_a_declaration_that_is_not_a_model_needs_is_refused(self, declared):
         planner = _RecordingPlanner([])
-        planner.model_needs = declared  # type: ignore[assignment]
+        planner.model_needs = declared
         with pytest.raises(
             ConfigurationError, match="model_needs must be a ModelNeeds"
         ):
@@ -263,7 +263,7 @@ class TestTheModelNeedsDeclaration:
         installed = _RecordingPlanner([])
         agent = _agent(installed)
         refused = _RecordingPlanner([])
-        refused.model_needs = "text"  # type: ignore[assignment]
+        refused.model_needs = "text"  # pyright: ignore[reportAttributeAccessIssue]
         with pytest.raises(
             ConfigurationError, match="model_needs must be a ModelNeeds"
         ):

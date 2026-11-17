@@ -646,7 +646,7 @@ class TestTheWiringRefusal:
             name = "junk"
 
             @property
-            def isolation(self) -> Any:  # type: ignore[override]
+            def isolation(self) -> Any:  # pyright: ignore[reportIncompatibleVariableOverride]
                 raise OSError("no reading this")
 
         with pytest.raises(
@@ -1262,7 +1262,7 @@ class TestOneLessMethodOnTheManager:
     def test_the_workspace_cannot_be_set(self) -> None:
         manager = SecurityManager(_Backend())
         with pytest.raises(AttributeError):
-            manager.workspace = _Backend()  # type: ignore[misc]
+            manager.workspace = _Backend()  # pyright: ignore[reportAttributeAccessIssue]
 
     def test_the_manager_holds_no_wiring_check_of_its_own(self) -> None:
         assert not hasattr(SecurityManager, "check_wiring")

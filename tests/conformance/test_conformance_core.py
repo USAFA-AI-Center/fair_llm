@@ -216,15 +216,15 @@ def test_a_case_refuses_a_timeout_that_is_not_positive_and_finite(seconds: Any) 
 
 def test_a_case_refuses_a_name_that_is_not_text() -> None:
     with pytest.raises(ConfigurationError, match="name"):
-        _ThingCase(make=_Thing, name=3)  # type: ignore[arg-type]
+        _ThingCase(make=_Thing, name=3)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_case_is_frozen_and_keyword_only() -> None:
     case = _ThingCase(make=_Thing)
     with pytest.raises(FrozenInstanceError):
-        case.name = "other"  # type: ignore[misc]
+        case.name = "other"  # pyright: ignore[reportAttributeAccessIssue]
     with pytest.raises(TypeError):
-        _ThingCase(_Thing)  # type: ignore[misc]
+        _ThingCase(_Thing)  # pyright: ignore[reportCallIssue]
     assert case.name is None
     assert case.timeout_seconds == 30.0
 

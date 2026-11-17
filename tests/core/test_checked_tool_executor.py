@@ -18,7 +18,7 @@ class _ClaimsToolExecutor:
     """Says it is a ToolExecutor when asked through its __class__."""
 
     @property
-    def __class__(self) -> type:  # type: ignore[override]
+    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
         return ToolExecutor
 
 
@@ -52,7 +52,7 @@ class _ClaimsToolRegistry:
     """Says it is a ToolRegistry when asked through its __class__."""
 
     @property
-    def __class__(self) -> type:  # type: ignore[override]
+    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
         return ToolRegistry
 
 
@@ -70,7 +70,7 @@ def test_an_executor_refuses_a_registry_that_is_not_a_tool_registry(
     registry: object, shown: str
 ) -> None:
     with pytest.raises(ConfigurationError) as refused:
-        ToolExecutor(registry)  # type: ignore[arg-type]
+        ToolExecutor(registry)  # pyright: ignore[reportArgumentType]
     assert str(refused.value).startswith(
         f"ToolExecutor takes a ToolRegistry; got {shown}."
     )

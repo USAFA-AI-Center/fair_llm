@@ -2151,4 +2151,4 @@ class TestAbandon:
     async def test_a_reason_that_is_not_text_is_refused(self) -> None:
         log = await _paused([], call_ids=["c1"])
         with pytest.raises(ConfigurationError, match="reason"):
-            await log.abandon(None)  # type: ignore[arg-type]
+            await log.abandon(None)  # pyright: ignore[reportArgumentType]

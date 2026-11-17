@@ -93,15 +93,15 @@ def _worker_tools() -> list:
 
 
 def _set_on_an_executor(value: object) -> None:
-    ToolExecutor(ToolRegistry()).security_manager = value  # type: ignore[assignment]
+    ToolExecutor(ToolRegistry()).security_manager = value  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def _bind(value: object) -> None:
-    reset_security_manager(set_security_manager(value))  # type: ignore[arg-type]
+    reset_security_manager(set_security_manager(value))  # pyright: ignore[reportArgumentType]
 
 
 def _scope(value: object) -> None:
-    with security_manager_scope(value):  # type: ignore[arg-type]
+    with security_manager_scope(value):  # pyright: ignore[reportArgumentType]
         pass
 
 
@@ -115,7 +115,7 @@ class _Seam:
 _SEAMS = {
     "ToolExecutor": _Seam(
         "ToolExecutor",
-        lambda value: ToolExecutor(ToolRegistry(), value),  # type: ignore[arg-type]
+        lambda value: ToolExecutor(ToolRegistry(), value),  # pyright: ignore[reportArgumentType]
     ),
     "ToolExecutor.security_manager": _Seam(
         "ToolExecutor",
@@ -128,16 +128,16 @@ _SEAMS = {
         lambda value: build_worker_manager(
             _model(),
             _worker_tools(),
-            security_manager=value,  # type: ignore[arg-type]
+            security_manager=value,  # pyright: ignore[reportArgumentType]
         ),
     ),
     "SimpleAgent": _Seam(
         "ToolExecutor",
-        lambda value: _agent(ToolExecutor(ToolRegistry(), value)),  # type: ignore[arg-type]
+        lambda value: _agent(ToolExecutor(ToolRegistry(), value)),  # pyright: ignore[reportArgumentType]
     ),
     "MCPServer": _Seam(
         "ToolExecutor",
-        lambda value: MCPServer(ToolExecutor(ToolRegistry(), value)),  # type: ignore[arg-type]
+        lambda value: MCPServer(ToolExecutor(ToolRegistry(), value)),  # pyright: ignore[reportArgumentType]
         takes_none=False,
     ),
 }
@@ -170,7 +170,7 @@ class _ClaimsSecurityManager:
     """An object whose class attribute claims the type; its real type does not hold it."""
 
     @property
-    def __class__(self) -> type:  # type: ignore[override]
+    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
         return SecurityManager
 
 
@@ -219,13 +219,13 @@ def test_a_refused_executor_assignment_leaves_the_manager_it_held() -> None:
     held = SecurityManager(LocalWorkspace())
     executor = ToolExecutor(ToolRegistry(), held)
     with pytest.raises(ConfigurationError):
-        executor.security_manager = object()  # type: ignore[assignment]
+        executor.security_manager = object()  # pyright: ignore[reportAttributeAccessIssue]
     assert executor.security_manager is held
 
 
 def test_a_refused_binding_binds_nothing() -> None:
     with pytest.raises(ConfigurationError):
-        set_security_manager(object())  # type: ignore[arg-type]
+        set_security_manager(object())  # pyright: ignore[reportArgumentType]
     assert current_security_manager() is None
 
 
@@ -256,7 +256,7 @@ def test_the_evaluation_composition_takes_no_manager_and_builds_a_real_one(
 
 class _ClaimsWorkspace:
     @property
-    def __class__(self) -> type:  # type: ignore[override]
+    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
         return AbstractWorkspace
 
 
@@ -275,8 +275,8 @@ def test_a_workspace_that_is_not_one_is_refused_at_construction(
     value: object, shown: str
 ) -> None:
     for build in (
-        lambda: SecurityManager(value),  # type: ignore[arg-type]
-        lambda: SecurityManager.from_settings(settings, value),  # type: ignore[arg-type]
+        lambda: SecurityManager(value),  # pyright: ignore[reportArgumentType]
+        lambda: SecurityManager.from_settings(settings, value),  # pyright: ignore[reportArgumentType]
     ):
         with pytest.raises(ConfigurationError) as caught:
             build()
@@ -341,7 +341,7 @@ def test_the_factory_refuses_a_workspace_that_is_not_one() -> None:
         ConfigurationError,
         match=r"^AgentFactory\.workspace takes an AbstractWorkspace; got .*\. None is",
     ):
-        AgentFactory(_model(), workspace=object())  # type: ignore[arg-type]
+        AgentFactory(_model(), workspace=object())  # pyright: ignore[reportArgumentType]
 
 
 def test_a_derived_manager_keeps_the_workspace() -> None:
@@ -793,8 +793,8 @@ def test_a_worker_under_a_bag_with_no_manager_anywhere_gets_one_over_this_host()
 
 def test_the_workspace_is_required_and_comes_first() -> None:
     with pytest.raises(TypeError):
-        SecurityManager()  # type: ignore[call-arg]
+        SecurityManager()  # pyright: ignore[reportCallIssue]
     with pytest.raises(TypeError):
-        SecurityManager.from_settings(settings)  # type: ignore[call-arg]
+        SecurityManager.from_settings(settings)  # pyright: ignore[reportCallIssue]
     kwdefaults = SecurityManager.__init__.__kwdefaults__
     assert kwdefaults is not None and "workspace" not in kwdefaults

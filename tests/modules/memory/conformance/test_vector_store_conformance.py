@@ -307,7 +307,7 @@ class _Blocks(MinimalVectorStore):
 
 
 class _SyncSearch(MinimalVectorStore):
-    def asimilarity_search(self, query, k=5, *, metadata_filter=None):  # type: ignore[override]
+    def asimilarity_search(self, query, k=5, *, metadata_filter=None):  # pyright: ignore[reportIncompatibleMethodOverride]
         return []
 
 
@@ -367,7 +367,7 @@ class _DeleteAcceptsAnything(MinimalVectorStore):
 class _AddBrokenByDelete(MinimalVectorStore):
     async def adelete(self, metadata_filter):
         removed = await super().adelete(metadata_filter)
-        self.aadd_documents = self._refuses  # type: ignore[method-assign]
+        self.aadd_documents = self._refuses
         return removed
 
     async def _refuses(self, documents):
@@ -422,14 +422,14 @@ class _ClearCounts(MinimalVectorStore):
 class _AddBrokenByClear(MinimalVectorStore):
     async def aclear(self):
         await super().aclear()
-        self.aadd_documents = self._refuses  # type: ignore[method-assign]
+        self.aadd_documents = self._refuses
 
     async def _refuses(self, documents):
         raise ValueError("closed")
 
 
 class _ClearIsSync(MinimalVectorStore):
-    def aclear(self):  # type: ignore[override]
+    def aclear(self):  # pyright: ignore[reportIncompatibleMethodOverride]
         self._entries = []
 
 
