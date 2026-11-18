@@ -20,24 +20,14 @@ families: decomposition, grounding, structure, and guardrails.
 \end{itemize}
 
 The best demos to pair with this chapter are
-\texttt{demo\_worker\_fanout.py}, \texttt{demo\_rag\_from\_documents.py},
-\texttt{demo\_faiss\_rag\_from\_readme.py}, and
-\texttt{demo\_arun\_validator.py}.
+\texttt{demos/multi\_agent/demo\_worker\_fanout.py},
+\texttt{demos/rag/demo\_rag\_from\_documents.py},
+\texttt{demos/rag/demo\_faiss\_rag\_from\_readme.py}, and
+\texttt{demos/reliability/demo\_arun\_validator.py}.
 
-
-Once you understand the single-agent loop, FAIR starts to open up in exciting
-ways. The framework is not limited to one model, one tool, and one answer path.
-It can support teams of specialized agents, retrieval-grounded reasoning,
-validated structured output, and execution patterns that are much closer to the
-needs of real applications.
-
-This chapter introduces several of those higher-leverage patterns. It is meant
-to feel practical. These are not abstract ideas added for completeness. They are
-patterns you are likely to use when a basic single-agent assistant stops being
-enough.
-
-As you move through the sections, pay attention to the reason each pattern
-exists. FAIR does not add complexity just to be clever. Each advanced pattern is
+These are patterns you are likely to use when a basic single-agent assistant
+stops being enough. As you move through the sections, pay attention to the
+reason each pattern exists. FAIR does not add complexity just to be clever. Each advanced pattern is
 a response to a real limitation: one agent is not always the right agent,
 base-model knowledge is not always the right source of truth, free-form text is
 not always the right output format, and unrestricted execution is never the
@@ -79,12 +69,13 @@ demos/multi\_agent/demo\_worker\_fanout.py. Two pieces build it:
 \item
   \textbf{The Workers (WorkerAgentTool):} Found in
   modules/agent/worker\_tool.py, this adapter wraps any agent as a typed
-  tool. The workers are ordinary SimpleAgent instances, each with a
-  narrow role\_description and a limited set of specialized tools. The
-  manager's model calls a worker with \texttt{\{"subtask": "..."\}}; the
-  worker runs its own ReAct loop on a fresh session log, and only its
-  final answer comes back to the manager, as a WorkerSummaryResult. A
-  worker that fails becomes a failure observation for the manager.
+  tool. In the demo the workers are ordinary SimpleAgent instances, each
+  with a narrow role\_description and a tool of its own. The
+  manager's model calls a worker with \texttt{\{"subtask": "..."\}}. The
+  worker runs its own ReAct loop on a fresh session log. Only its final
+  answer comes back to the manager, as a WorkerSummaryResult. A worker
+  that fails becomes a failure observation for the manager. A security
+  refusal is the exception: it ends the manager's run.
 \item
   \textbf{The Manager (build\_worker\_manager):} Found in
   modules/agent/worker\_manager.py, this function builds the manager as a
@@ -92,12 +83,17 @@ demos/multi\_agent/demo\_worker\_fanout.py. Two pieces build it:
   catalog, each with its description. There is no special delegate
   action and no second runner: a delegation is an ordinary tool call, so
   the executor dispatches it with the usual events, observations and
-  guards. The manager may delegate several subtasks in one turn (up to
-  max\_actions\_per\_turn), and workers declared READ\_ONLY then run
-  concurrently.
+  guards. The manager may delegate several subtasks in one turn, up to
+  max\_actions\_per\_turn. Workers declared READ\_ONLY then run
+  concurrently. The default side effect, EXTERNAL, runs delegations one
+  at a time.
 \end{itemize}
 
 \begin{lstlisting}[language=Python]
+from fairlib import (ReActPlanner, SideEffect, SimpleAgent,
+                     SimpleCalculatorTool, ToolExecutor, ToolRegistry,
+                     WorkerAgentTool, build_worker_manager)
+
 def create_worker(llm, tools, role):
     registry = ToolRegistry()
     for tool in tools:
@@ -124,7 +120,7 @@ afford to buy.''
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  \textbf{Manager's First Turn:} The manager's planner sees the
+  \textbf{Manager's First Turn:} The manager's model sees the
   two-part request and the two worker tools.
 
   \begin{itemize}
@@ -137,14 +133,14 @@ afford to buy.''
   \end{itemize}
 \item
   \textbf{Researcher's Turn:} The executor calls the researcher tool.
-  The Researcher, equipped only with a web search tool served by an MCP
-  server, runs its own ReAct loop and returns the answer: "The current
-  price of Bitcoin is \$65,000 USD."
+  The researcher has only a search tool you write. It runs its own ReAct
+  loop and returns the answer: "The current price of Bitcoin is \$65,000
+  USD."
 \item
-  \textbf{Manager's Second Turn:} The manager's session log now holds a
-  user turn with the observation block \texttt{<observation
-  tool="researcher">} The current price of Bitcoin is \$65,000 USD.
-  \texttt{</observation>}
+  \textbf{Manager's Second Turn:} The manager's session log holds the
+  step and its observation. The model reads the observation as a user
+  turn: \texttt{<observation tool="researcher">} The current price of
+  Bitcoin is \$65,000 USD. \texttt{</observation>}
 
   \begin{itemize}
   \item
@@ -155,8 +151,9 @@ afford to buy.''
     \{"subtask": "Calculate 5000 / 65000."\}\}}
   \end{itemize}
 \item
-  \textbf{Analyst's Turn:} The Analyst uses its SimpleCalculatorTool and
-  returns: "The result of '5000 / 65000' is 0.0769..."
+  \textbf{Analyst's Turn:} The analyst calls simple\_calculator, which
+  returns "The result of '5000 / 65000' is 0.07692307692307693". The
+  analyst's final answer reports that value.
 \item
   \textbf{Manager's Final Turn:} With that observation in its log, the
   manager answers: \{"tool\_name": "final\_answer",
@@ -164,9 +161,7 @@ afford to buy.''
   can afford approximately 0.0769 Bitcoins."\}\}
 \end{enumerate}
 
-This structured delegation ensures that the right agent performs the
-right task, leading to a more reliable and accurate outcome than a
-single agent could achieve.
+Each agent does only the part of the task it is built for.
 
 \section{Grounding Agents in Reality: Advanced RAG}\label{grounding-agents-in-reality-advanced-rag}
 
@@ -175,16 +170,15 @@ single agent could achieve.
 An LLM's knowledge is static and general.
 Retrieval-Augmented Generation (RAG) is the process of providing the LLM
 with specific, timely, and relevant context to "ground" its response in
-a source of truth. This is the single most effective technique for
-mitigating factual "hallucinations" and making agents experts on
-specific, private, or up-to-date information.
+a source of truth. It is one of the most effective ways to reduce
+factual "hallucinations" and to make an agent answer from specific,
+private, or up-to-date information.
 
 \subsection{The Technical RAG Pipeline:}\label{the-technical-rag-pipeline}
 
-FAIR supports two practical RAG paths. The lighter
-ChromaDB path is demonstrated in \texttt{demo\_rag\_from\_documents.py}, while
-a more production-oriented FAISS path with optional reranking is
-demonstrated in \texttt{demo\_faiss\_rag\_from\_readme.py}.
+Two demos show the pipeline. \texttt{demos/rag/demo\_rag\_from\_documents.py}
+starts with an InMemoryVectorStore, then stores the chunks in ChromaDB. \texttt{demos/rag/demo\_faiss\_rag\_from\_readme.py}
+stores them in FAISS and re-ranks each search with a cross-encoder.
 
 Phase 1: Ingestion (Building the Knowledge Base)
 
@@ -193,23 +187,25 @@ This is the offline process of preparing your knowledge for the agent.
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  1. Loading + Extraction (\texttt{DocumentProcessor}): The current framework
-  uses \texttt{utils/document\_processor.py} as the main ingestion utility. It
-  can extract text from PDF, DOCX, PPTX, XLSX, TXT, CSV, SQL, and
-  Markdown-like inputs, and it can optionally OCR images and image-based
-  pages.
+  Loading and Extraction (\texttt{DocumentProcessor}): The ingestion
+  utility lives in \texttt{fairlib/utils/document\_processor.py}. It
+  extracts text from PDF, DOCX, PPTX, XLSX, TXT, CSV, SQL, and Markdown
+  files. With \texttt{enable\_ocr} on (it is off by default), it also reads
+  images and PDF pages that have no text layer.
 \item
-  2. Chunking (\texttt{split\_text}): The \texttt{DocumentProcessor} owns the
-  chunking path: it splits extracted text into \texttt{Document} objects with
-  source-aware metadata.
+  Chunking (\texttt{split\_text}): The \texttt{DocumentProcessor} splits
+  each extracted text into chunks. \texttt{process\_file} returns them as
+  \texttt{Document} objects whose metadata traces each chunk back to its
+  source file.
 \item
-  3. Embedding (\texttt{SentenceTransformerEmbedder}): Each chunk is converted
-  into a dense vector using a sentence-transformer model.
+  Embedding (\texttt{SentenceTransformerEmbedder}): The vector store turns
+  each chunk into a dense vector with the embedder you pass it, here a
+  sentence-transformer model.
 \item
-  4. Storing (\texttt{ChromaDBVectorStore} or \texttt{FaissVectorStore}): ChromaDB is
-  the simpler in-memory/persistent vector-database path. FAISS is the
-  more explicit index-based path and supports persistence plus optional
-  GPU use.
+  Storing (\texttt{ChromaDBVectorStore} or \texttt{FaissVectorStore}):
+  \texttt{ChromaDBVectorStore} stores the vectors through a chromadb client
+  you build, in memory or on disk. \texttt{FaissVectorStore} saves its index
+  to a directory and can use a GPU.
 \end{enumerate}
 
 Phase 2: Retrieval (Using the Knowledge Base at Runtime)
@@ -220,25 +216,27 @@ agent.
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  1. User Query: The user asks a question that requires grounded
+  User Query: The user asks a question that requires grounded
   knowledge.
 \item
-  2. Planning: The planner decides that the agent should use
-  \texttt{RAGQueryTool} rather than answer from the base model alone.
+  Planning: The model chooses the \texttt{search\_knowledge\_base} tool
+  (\texttt{RAGQueryTool}) rather than answer from what it already knows.
 \item
-  3. Execution: The tool calls a retriever. In the basic path this is
-  \texttt{SimpleRetriever}; in the FAISS demo the retriever can be wrapped by
-  \texttt{CrossEncoderRerankingRetriever} for a second-stage rerank.
+  Execution: The tool calls its retriever. In the basic path this is
+  \texttt{SimpleRetriever}. In the FAISS demo,
+  \texttt{CrossEncoderRerankingRetriever} wraps it and re-ranks its
+  candidates with a cross-encoder.
 \item
-  4. Retrieval: The retriever embeds the query, performs similarity
-  search, and returns the most relevant chunks or \texttt{Document} objects.
+  Retrieval: The vector store embeds the query, runs a similarity search,
+  and returns the nearest chunks as \texttt{Document} objects.
 \item
-  5. Observation: The tool formats the retrieved text into an
-  observation string and returns it to the agent loop.
+  Observation: The tool gives each passage a marker such as [S1] and
+  returns the passages as its result. The agent appends it to the session
+  log as the call's observation.
 \item
-  6. Generation: The planner runs again with grounded context now
-  present in its session log, allowing the LLM to synthesize a better final
-  answer.
+  Generation: On the next step the model reads the passages and writes
+  its final answer. The tool's description asks it to cite each fact with
+  its passage's marker.
 \end{enumerate}
 
 \section{Enforcing Structure: Reliable JSON Output and Pydantic Validation}\label{enforcing-structure-reliable-json-output-and-pydantic-validation}
@@ -250,7 +248,7 @@ in the right format. You must compel it. This is essential for any task
 involving data extraction, API calls, or interactions that require a
 predictable, machine-readable output.
 
-\subsection{Technical Implementation (demo\_arun\_validator.py):}\label{technical-implementation-demo_arun_validator.py}
+\subsection{Technical Implementation (reliability/demo\_arun\_validator.py):}\label{technical-implementation-demo_arun_validator.py}
 
 The framework demonstrates a robust pattern for achieving this, centered on
 Pydantic and the validator SimpleAgent.arun accepts.
@@ -265,6 +263,8 @@ Pydantic and the validator SimpleAgent.arun accepts.
 
 
 \begin{lstlisting}[language=Python]
+from pydantic import BaseModel, Field
+
 class HelpDeskAnswer(BaseModel):
     expression: str = Field(..., description="The arithmetic that was evaluated.")
     result: float = Field(..., description="The value of the expression.")
@@ -281,11 +281,15 @@ class HelpDeskAnswer(BaseModel):
   feedback. SimpleAgent.arun owns the retries: a rejected answer is
   rewritten with that feedback, the tool work already done is kept, and
   ValidatorRejectedError is raised when no attempt passes within
-  max\_retries.
+  max\_retries. A validator that raises ends the run with
+  ValidatorError.
 \end{itemize}
 
 
 \begin{lstlisting}[language=Python]
+from pydantic import ValidationError
+from fairlib import Verdict
+
 async def answer_schema_policy(response: str) -> Verdict:
     try:
         HelpDeskAnswer.model_validate_json(response.strip())
@@ -301,10 +305,9 @@ response = await agent.arun(
 
 When validation fails, the ValidationError from Pydantic provides a
 detailed, machine-readable explanation of what went wrong (e.g., "Field
-required"). Because the rejection feedback reaches the model verbatim,
-the rewrite is asked to correct exactly that mistake, which makes valid
-JSON on the second or third try far more likely. The retry loop belongs
-to the framework, so application code never writes its own.
+required"). The rejection feedback reaches the model verbatim, so the
+rewrite can correct exactly that mistake. The retry loop belongs to the
+framework, so application code never writes its own.
 
 \section{Practical Security Considerations}\label{practical-security-considerations}
 
@@ -321,7 +324,13 @@ component of the agent's design.
 \item
   \textbf{Input Validation (The First Line of Defense):} The
   SecurityManager in core/security\_manager.py
-  provides a first line of defense. Before a tool runs, it judges the
+  provides a first line of defense. It acts only when you pass one to the
+  executor:
+\begin{lstlisting}[language=Python]
+ToolExecutor(registry, SecurityManager(LocalWorkspace()))
+\end{lstlisting}
+  With none, none of the protections below applies, and a tool that must run in
+  a child is refused. Before a tool runs, it judges the
   tool call's input with an input screen: the one passed as
   input\_screen, or default\_input\_screen, which matches regular
   expression patterns for basic prompt injection (e.g., "ignore previous
@@ -340,40 +349,45 @@ component of the agent's design.
   resource bound and nothing more: it runs as the same user and can read
   that user's files, so it is for fairlib's own compute, never for code
   a model wrote. A tool with \texttt{isolation =
-  IsolationLevel.ISOLATED} runs in a child the kernel confines with
+  IsolationLevel.ISOLATED} runs in a child that LocalWorkspace confines with
   Landlock and a seccomp filter: it reads only the interpreter, its
   libraries, the fairlib packages (never the package's config directory)
   and the module it runs, writes only its own working directory, opens
   no network or listening socket (only a connected Unix stream pair),
   reads no /proc, uses no System V IPC, signals nothing outside its own
   process group, and changes the limits, priority or scheduling of no
-  process but itself. Its settings come from a key-free file the parent
-  writes, so no API key reaches it.
+  process but itself. The parent sends it settings that hold no API key,
+  so no key reaches it. Declare \texttt{isolation} on a tool whose own
+  Python code must run in the child. A tool that runs commands or programs
+  declares \texttt{exec\_isolation} instead, never both. Its acall stays
+  in the agent's process, and each run it starts through its call's
+  workspace goes to a child at that level.
 \item
   \textbf{Model-written code:} Code a model wrote runs only in an
   isolated child, through a code tool, and the child proves from the
   kernel that it is confined before the code runs. The
   CodeExecutionTool runs a pytest test file in an isolated
   child, against the code beside it, which the test imports by its module
-  name, and returns a \texttt{CodeTestReport} (exit code, passed, output,
-  timed out); RunPythonTool runs a script and returns its exit code and
-  output. The model names the file to run as a path relative to the tool's
+  name, and returns a \texttt{CodeTestReport} (exit code, passed, the
+  test counts, output, timed out). RunPythonTool runs a script and
+  returns its exit code and output. The model names the file to run as a path relative to the tool's
   root; both tools read every file of the root in the agent's process and
   send their contents to the child, which is never granted the root, so the
   run cannot change them.
 \item
-  \textbf{Shell commands:} The ShellTool declares the isolated level and
-  runs every command as \texttt{sh -c} in its isolated child, refusing
-  anywhere else; \texttt{current\_isolation()} tells a tool the level it
-  is confined under. A tool's \texttt{executables} names the host
+  \textbf{Shell commands:} The ShellTool runs every command as
+  \texttt{sh -c} in an isolated child. It declares
+  \texttt{exec\_isolation = IsolationLevel.ISOLATED}. A tool's \texttt{executables} names the host
   programs its isolated child may run beyond the interpreter (the shell's
-  default set is \texttt{DEFAULT\_SHELL\_EXECUTABLES}). That is a grant,
-  not an allowlist: a program the child writes and runs is confined like
-  the child. Commands that change file metadata (touch, chmod, cp -p)
+  default set is \texttt{DEFAULT\_SHELL\_EXECUTABLES}). Each is a grant
+  of the program's file, not a bound on what it runs. A program the child
+  writes and runs is confined like the child. Commands that change file metadata (touch, chmod, cp -p)
   fail in the child, and a call's timeout ends the command and everything
   it started and returns its partial output.
 \item
-  \textbf{Where it runs:} The isolated level runs on Linux x86\_64 with
+  \textbf{Where it runs:} The SecurityManager takes any
+  AbstractWorkspace, and the workspace decides what the levels reach. On
+  LocalWorkspace, the isolated level runs on Linux x86\_64 with
   Landlock ABI 4 or later (kernel 6.7 and later) and seccomp; the bounded
   level runs on Linux. Anywhere else a run that requires a level raises
   SandboxUnavailableError; it never falls back to a weaker level or to
@@ -408,11 +422,12 @@ What is still the adopter's responsibility:
   that sets it is refused. The file bound holds each file, not the total
   a child writes.
 \item
-  Landlock and seccomp confine a process inside one kernel. Where a
-  stronger boundary is required, run the agent itself inside an
-  isolated, ephemeral container with no network access by default, or a
+  Landlock and seccomp confine a process inside one kernel. The
+  Agentic System Design Blueprint advises a stronger boundary where one
+  is required: an ephemeral container with no network access, or a
   microVM (gVisor, Firecracker) that gives each execution its own guest
-  kernel, as the Agentic System Design Blueprint describes.
+  kernel. fairlib ships neither. Write one as an AbstractWorkspace and
+  pass it to the SecurityManager.
 \end{itemize}
 
 \textbf{Note}: Running model-written code only inside a real sandbox is
