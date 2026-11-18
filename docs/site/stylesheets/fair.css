@@ -1,0 +1,338 @@
+/* The fairlib site theme: Material variables set from the FAIR lab tracker tokens.
+   Change a color in the token blocks, not in a rule. */
+
+/* Light scheme: the tracker tokens. */
+:root,
+[data-md-color-scheme="default"] {
+  --fair-navy: #002554;
+  --fair-navy-900: #001836;
+  --fair-blue: #003594;
+  --fair-blue-50: #eaf0fa;
+  --fair-blue-100: #d5e0f2;
+  --fair-silver: #a7a8aa;
+  --fair-ink: #0e1c30;
+  --fair-muted: #45556a;
+  --fair-bg: #eceff3;
+  --fair-surface: #ffffff;
+  --fair-border: #c3ccd8;
+  --fair-border-strong: #8e9cb0;
+  --fair-focus: #1f6feb;
+  --fair-hover-bg: #dfe7f4;
+
+  --fair-header-bg: var(--fair-surface);
+  --fair-header-fg: var(--fair-ink);
+  --fair-header-border: #dbe2ec;
+  --fair-tab-fg: var(--fair-muted);
+  --fair-tab-active: var(--fair-navy);
+  --fair-tab-underline: var(--fair-blue);
+  --fair-search-bg: var(--fair-bg);
+  --fair-card-bg: var(--fair-surface);
+  --fair-card-border: var(--fair-border);
+  --fair-card-shadow: 0 4px 14px #0018361a;
+  --fair-logo-plate: transparent;
+
+  /* The tracker's .notice colors. */
+  --fair-info-bg: #edf4ff;
+  --fair-info-border: #c9dbf0;
+  --fair-info-ink: #244971;
+  --fair-success-bg: #edf7f2;
+  --fair-success-border: #b8dccb;
+  --fair-success-ink: #236448;
+  --fair-warning-bg: #fff7e7;
+  --fair-warning-border: #e8cd94;
+  --fair-warning-ink: #775316;
+  --fair-error-bg: #fff0f0;
+  --fair-error-border: #e6b7b8;
+  --fair-error-ink: #9d292d;
+
+  --md-primary-fg-color: var(--fair-blue);
+  --md-primary-fg-color--light: #1f4fa8;
+  --md-primary-fg-color--dark: var(--fair-navy);
+  --md-primary-bg-color: #ffffff;
+  --md-primary-bg-color--light: #ffffffb3;
+  --md-accent-fg-color: var(--fair-focus);
+  --md-accent-fg-color--transparent: #1f6feb1a;
+  --md-accent-bg-color: #ffffff;
+
+  --md-default-bg-color: var(--fair-surface);
+  --md-default-fg-color: var(--fair-ink);
+  --md-default-fg-color--light: var(--fair-muted);
+  --md-default-fg-color--lighter: var(--fair-border-strong);
+  --md-default-fg-color--lightest: #c3ccd866;
+  --md-typeset-color: var(--fair-ink);
+  --md-typeset-a-color: var(--fair-blue);
+  --md-code-fg-color: #1d2f48;
+  --md-code-bg-color: #f1f4f8;
+  --md-code-hl-color: #1f6feb;
+  --md-code-hl-color--light: #1f6feb1a;
+  --md-footer-bg-color: var(--fair-navy);
+  --md-footer-bg-color--dark: var(--fair-navy-900);
+  --md-footer-fg-color: #ffffff;
+  --md-footer-fg-color--light: #ffffffc7;
+  --md-footer-fg-color--lighter: #ffffffa3;
+}
+
+/* Dark scheme: navy-900 built from the same tokens. */
+[data-md-color-scheme="slate"] {
+  --md-hue: 215;
+  --fair-ink: #e6ebf2;
+  --fair-muted: #b9c4d3;
+  --fair-bg: #00122b;
+  --fair-surface: #001836;
+  --fair-border: #2d4565;
+  --fair-border-strong: #8e9cb0;
+  --fair-hover-bg: #0b2d5c;
+
+  --fair-header-bg: var(--fair-navy);
+  --fair-header-fg: #ffffff;
+  --fair-header-border: var(--fair-silver);
+  --fair-tab-fg: #c9d3e0;
+  --fair-tab-active: #ffffff;
+  --fair-tab-underline: var(--fair-silver);
+  --fair-search-bg: #ffffff1f;
+  --fair-card-bg: var(--fair-navy);
+  --fair-card-border: #2d4565;
+  --fair-card-shadow: 0 4px 14px #00000059;
+  --fair-logo-plate: #ffffff;
+
+  --fair-info-bg: #0b2a55;
+  --fair-info-border: #2d4f80;
+  --fair-info-ink: #d5e0f2;
+  --fair-success-bg: #0c3328;
+  --fair-success-border: #2f6b55;
+  --fair-success-ink: #c4ead8;
+  --fair-warning-bg: #3a2e10;
+  --fair-warning-border: #7a6020;
+  --fair-warning-ink: #f3dca4;
+  --fair-error-bg: #3d1518;
+  --fair-error-border: #7d3236;
+  --fair-error-ink: #f5c7c9;
+
+  --md-primary-fg-color: var(--fair-navy);
+  --md-primary-fg-color--light: #16386b;
+  --md-primary-fg-color--dark: var(--fair-navy-900);
+  --md-primary-bg-color: #ffffff;
+  --md-primary-bg-color--light: #ffffffb3;
+  --md-accent-fg-color: #8fb8ff;
+  --md-accent-fg-color--transparent: #8fb8ff1f;
+  --md-accent-bg-color: var(--fair-navy-900);
+
+  --md-default-bg-color: var(--fair-surface);
+  --md-default-bg-color--light: #001836b3;
+  --md-default-bg-color--lighter: #0018364d;
+  --md-default-bg-color--lightest: #0018361a;
+  --md-default-fg-color: var(--fair-ink);
+  --md-default-fg-color--light: var(--fair-muted);
+  --md-default-fg-color--lighter: #8e9cb0;
+  --md-default-fg-color--lightest: #8e9cb03d;
+  --md-typeset-color: var(--fair-ink);
+  --md-typeset-a-color: #9cc0ff;
+  --md-code-fg-color: #dbe4f0;
+  --md-code-bg-color: var(--fair-bg);
+  --md-code-hl-color: #8fb8ff;
+  --md-code-hl-color--light: #8fb8ff26;
+  --md-footer-bg-color: var(--fair-navy);
+  --md-footer-bg-color--dark: #00122b;
+}
+
+/* Inter for text; code takes the tracker's system monospace stack. */
+:root {
+  --md-text-font: "Inter";
+  --md-code-font: ui-monospace;
+}
+
+:focus-visible {
+  outline-color: var(--fair-focus);
+}
+
+/* Header: white in light mode, navy in dark mode, as the tracker draws them. */
+.md-header {
+  background-color: var(--fair-header-bg);
+  color: var(--fair-header-fg);
+  border-bottom: 1px solid var(--fair-header-border);
+  box-shadow: none;
+}
+
+.md-header--shadow {
+  box-shadow: 0 2px 10px #00183614;
+}
+
+.md-header__button.md-logo {
+  padding: 0.2rem;
+}
+
+.md-header__button.md-logo img {
+  height: 1.8rem;
+  padding: 0.1rem 0.25rem;
+  background-color: var(--fair-logo-plate);
+  border-radius: 7px;
+}
+
+.md-header__title {
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+
+.md-search__form {
+  background-color: var(--fair-search-bg);
+  border: 1px solid var(--fair-header-border);
+  border-radius: 7px;
+}
+
+.md-search__form:hover {
+  background-color: var(--fair-hover-bg);
+}
+
+.md-search__input,
+.md-search__input::placeholder,
+.md-search__input + .md-search__icon {
+  color: var(--fair-header-fg);
+}
+
+[data-md-toggle="search"]:checked ~ .md-header .md-search__form {
+  border-radius: 7px 7px 0 0;
+}
+
+/* Tabs: tracker tabbar, with a 3px underline on the active tab. */
+.md-tabs {
+  background-color: var(--fair-header-bg);
+  color: var(--fair-tab-fg);
+  border-bottom: 1px solid var(--fair-header-border);
+}
+
+.md-tabs__item {
+  height: 2.6rem;
+}
+
+.md-tabs__link {
+  margin-top: 0.7rem;
+  font-weight: 600;
+  opacity: 1;
+}
+
+.md-tabs__link:hover {
+  color: var(--fair-tab-active);
+}
+
+.md-tabs__item--active {
+  box-shadow: inset 0 -3px 0 var(--fair-tab-underline);
+}
+
+.md-tabs__item--active .md-tabs__link {
+  color: var(--fair-tab-active);
+}
+
+/* Content. */
+.md-typeset h1 {
+  color: var(--fair-ink);
+  font-weight: 700;
+  letter-spacing: -0.4px;
+}
+
+.md-typeset h2,
+.md-typeset h3 {
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+
+.md-typeset pre > code,
+.md-typeset .highlight,
+.md-typeset .highlighttable {
+  border-radius: 7px;
+}
+
+.md-typeset :not(pre) > code {
+  border-radius: 4px;
+}
+
+.md-typeset .tabbed-set {
+  border: 1px solid var(--fair-border);
+  border-radius: 8px;
+  padding: 0 0.6rem;
+}
+
+.md-nav__link--active,
+.md-nav__item .md-nav__link--active {
+  color: var(--md-typeset-a-color);
+  font-weight: 600;
+}
+
+/* Landing cards: the tracker's .surface. */
+.md-typeset .grid.cards > ul > li,
+.md-typeset .grid > .card {
+  background-color: var(--fair-card-bg);
+  border: 1px solid var(--fair-card-border);
+  border-radius: 10px;
+  padding: 1rem 1.15rem;
+}
+
+.md-typeset .grid.cards > ul > li:hover,
+.md-typeset .grid > .card:hover {
+  border-color: var(--md-typeset-a-color);
+  box-shadow: var(--fair-card-shadow);
+}
+
+.md-typeset .grid.cards > ul > li > hr {
+  border-color: var(--fair-card-border);
+}
+
+/* Admonitions: the tracker's .notice colors. */
+.md-typeset .admonition,
+.md-typeset details {
+  --fair-n-bg: var(--fair-info-bg);
+  --fair-n-border: var(--fair-info-border);
+  --fair-n-ink: var(--fair-info-ink);
+  background-color: var(--fair-n-bg);
+  border: 1px solid var(--fair-n-border);
+  border-radius: 8px;
+  box-shadow: none;
+  color: var(--fair-n-ink);
+  font-size: 0.7rem;
+}
+
+.md-typeset :is(.admonition, details):is(.tip, .hint, .important, .success, .check, .done) {
+  --fair-n-bg: var(--fair-success-bg);
+  --fair-n-border: var(--fair-success-border);
+  --fair-n-ink: var(--fair-success-ink);
+}
+
+.md-typeset :is(.admonition, details):is(.warning, .caution, .attention) {
+  --fair-n-bg: var(--fair-warning-bg);
+  --fair-n-border: var(--fair-warning-border);
+  --fair-n-ink: var(--fair-warning-ink);
+}
+
+.md-typeset :is(.admonition, details):is(.failure, .fail, .missing, .danger, .error, .bug) {
+  --fair-n-bg: var(--fair-error-bg);
+  --fair-n-border: var(--fair-error-border);
+  --fair-n-ink: var(--fair-error-ink);
+}
+
+.md-typeset .admonition-title,
+.md-typeset summary {
+  background-color: transparent !important;
+  border: none;
+  color: var(--fair-n-ink);
+  font-weight: 650;
+}
+
+.md-typeset .admonition-title::before,
+.md-typeset summary::before {
+  background-color: var(--fair-n-ink) !important;
+}
+
+.md-typeset .admonition :is(a, code),
+.md-typeset details :is(a, code) {
+  color: inherit;
+}
+
+.md-typeset .admonition a,
+.md-typeset details a {
+  text-decoration: underline;
+}
+
+/* API reference: a quiet rule between members. */
+.doc-object > .doc-heading {
+  border-top: 1px solid var(--fair-border);
+  padding-top: 0.6rem;
+}

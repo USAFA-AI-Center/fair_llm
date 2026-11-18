@@ -63,9 +63,12 @@ class AbstractPlanner(abc.ABC):
         """
         return None
 
-    # What the planner requires of its model, declared by every planner (ModelNeeds()
-    # for plain text); an agent refuses a model that does not declare it.
     model_needs: ModelNeeds
+    """What the planner requires of its model, declared by every planner.
+
+    A planner that needs only plain text declares ModelNeeds(). An agent refuses
+    a model that does not declare these needs.
+    """
 
     @abc.abstractmethod
     async def aplan(
