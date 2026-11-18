@@ -6,140 +6,145 @@
 Every planning architecture is a tradeoff. The real question is not,
 \emph{What is the fanciest planner I can build?} The real question is,
 \emph{What is the simplest planning approach that still fits my task well?}
-This chapter is strongest when read as an architecture selection guide rather
-than as an invitation to over-engineer.
+Read this chapter as an architecture selection guide. It is not an invitation
+to over-engineer.
 
-As you read, compare the standard ReAct loop to the manager-worker behavior in
-\texttt{demo\_worker\_fanout.py} and the more explicit orchestration flavor shown
-in the autograder committee demos.
+As you read, compare the standard ReAct loop with two kinds of demos. In
+\texttt{demo\_worker\_fanout.py} (in \texttt{demos/multi\_agent}), a manager
+agent delegates two independent questions to worker agents in one turn. In the
+committee autograder demos (in \texttt{demos/autograders}), a manager sends
+each submission to a fixed set of reviewer agents and then calls a grading
+tool.
 
 
 By this point in the guide, you have seen how effective the default ReAct loop
-can be. It is one of FAIR's strengths because it is understandable, adaptable,
-and surprisingly capable for many day-to-day agent tasks. Still, good
-engineering means knowing where a design begins to strain.
+can be. It is one of fairlib's strengths. It is understandable, adaptable, and
+capable enough for many day-to-day agent tasks. Still, good engineering means
+knowing where a design begins to strain.
 
 This chapter is about that moment. It is about recognizing when step-by-step,
-reactive reasoning is sufficient and when a task calls for something more
-deliberate. Many beginners first encounter planning architectures as if they are
-simply ``more advanced'' and therefore automatically better. That is not the
-right lesson. The right lesson is architectural fit. A planning strategy should
-match the shape of the task.
+reactive reasoning is enough and when a task calls for something more
+deliberate. Many beginners first meet planning architectures as if they are
+simply ``more advanced'' and therefore better. That is not the right lesson.
+The right lesson is architectural fit. A planning strategy should match the
+shape of the task.
 
 What follows is therefore not a rejection of ReAct. It is a more mature view of
 it. We will examine where ReAct shines, where it becomes inefficient or brittle,
-and how a more explicit plan-and-execute style can improve performance on longer,
-more dependent workflows.
+and how a more explicit plan-and-execute style can help on longer workflows
+whose steps depend on each other.
 
 
-Before diving in, it helps to say something reassuring: you do \emph{not} need a
-more elaborate planning architecture just because you can imagine one. Many
-useful FAIR agents will remain single-loop ReAct systems. This chapter matters
-because it teaches architectural judgment, not because every project should end
-up with an extra planner, validator, and executor layer.
+Before diving in, one reassurance: you do \emph{not} need a more elaborate
+planning architecture just because you can imagine one. Many useful fairlib
+agents remain single-loop ReAct systems. This chapter teaches architectural
+judgment. Not every project should end up with an extra plan generator,
+validator, and executor layer.
 
 \section{A Critical Look at the ReAct Planner}\label{a-critical-look-at-the-react-planner}
 
-The ReActPlanner, in either of its reply formats, is the workhorse of
-the FAIR framework. Its logic, as
-we've seen, is to decide on the single best \emph{next}
-step. A ReActPlanner whose \texttt{max\_actions\_per\_turn} is above 1
-can put several independent calls in one reply, but it still decides
-one turn at a time. This iterative, reactive approach is powerful for its simplicity
-and its ability to adapt to new information after every single action.
-However, for tasks that require foresight and have many dependencies,
-this model reveals several inherent limitations:
+fairlib ships one planner, \texttt{ReActPlanner}, and it is the workhorse of the
+library. As we have seen, it decides the best \emph{next} step. With
+\texttt{max\_actions\_per\_turn} above 1 (JSON reply format only), one reply can
+hold several independent tool calls. The planner still decides one turn at a
+time. This reactive approach is powerful because it is simple and it adapts to
+new information after every action. However, a task that needs foresight and
+has many dependencies exposes several limits:
 
 \begin{itemize}
 \item
-  \textbf{Myopia (Short-Sightedness):} The ReAct planner is
-  fundamentally "myopic"---it only sees one step ahead. It generates a
-  single (Thought, Action) pair at a time. For a task like "Research the
-  top three competitors for product X, analyze their market share, and
-  write a summary report," a reactive agent might successfully research
-  the first competitor but has no initial awareness of the subsequent
-  analysis or writing steps. It can get lost in the details of one
-  sub-task without a clear vision of the full path to completion.
+  \textbf{Myopia (Short-Sightedness):} The ReAct planner looks one turn
+  ahead. Each turn holds a thought and the next action, or a few independent
+  actions. Take a task like ``Research the top three competitors for product
+  X, analyze their market share, and write a summary report.'' A reactive
+  agent might research the first competitor well. It has no up-front picture
+  of the analysis and writing steps that follow. It can get lost in one
+  sub-task without a clear view of the whole path.
 \item
-  \textbf{Inefficiency and High Cost:} The reactive cycle requires a
-  full LLM call for \emph{every single step}. To find and analyze three
-  competitors, a ReAct agent might make six or more expensive LLM calls
-  (one to decide to search, one to decide to analyze, and so on for each
-  competitor). This not only increases latency and operational costs but
-  is also computationally wasteful for tasks where the overall sequence
-  of actions could have been determined upfront.
+  \textbf{Inefficiency and High Cost:} The reactive cycle makes one model
+  call for \emph{every} step. To find and analyze three competitors, a ReAct
+  agent might make six or more model calls: one to decide to search, one to
+  decide to analyze, and so on for each competitor. This adds latency and
+  cost. It is wasteful when the whole sequence of actions could be set up
+  front.
 \item
-  \textbf{Instruction Drift and Derailment:} In very long action chains,
-  ReAct agents can suffer from "instruction drift." After ten or fifteen
-  steps, the original user request is buried deep in the conversation
-  history. The agent's attention may be captured by the
-  most recent tool observation, causing it to lose sight of the
-  overarching goal and wander off-task. It can become difficult to
-  maintain a consistent strategy over a long and complex workflow.
+  \textbf{Instruction Drift and Derailment:} In long action chains, a ReAct
+  agent can suffer from ``instruction drift.'' After ten or fifteen steps,
+  the original request sits far back in the conversation history. The most
+  recent tool observation can capture the model's attention. The agent then
+  loses sight of the goal and wanders off-task. A consistent strategy is
+  hard to keep over a long workflow.
 \end{itemize}
 
-While ReAct is a great tool for many jobs, these limitations make it
-less suitable for complex, long-horizon tasks where a complete strategy
-can and should be formulated before taking the first step.
+ReAct is a great tool for many jobs. These limits make it a weaker fit for
+complex, long-horizon tasks, where a complete strategy can and should be
+written before the first step.
 
 \section{The Plan-and-Execute Paradigm}\label{the-plan-and-execute-paradigm}
 
-The Plan-and-Execute model offers a solution to the limitations of
-ReAct. It fundamentally changes the agent's workflow by
-separating the cognitive load of \emph{planning} from the mechanical
-process of \emph{execution}.
+The plan-and-execute model answers these limits. It separates the thinking
+work of \emph{planning} from the mechanical work of \emph{execution}.
 
 The paradigm works in two distinct phases:
 
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  \textbf{PLANNING PHASE:} When the agent receives a complex request, it
-  makes a single, high-level call to a specialized PlanGenerator. The
-  goal of this call is not to decide the \emph{next} action, but to
-  produce a \textbf{complete, structured, multi-step plan} that outlines
-  every action required to fulfill the user's request
-  from start to finish. This plan is a static data object, like a
-  detailed project plan or a recipe.
+  \textbf{PLANNING PHASE:} The system receives a complex request. It makes
+  one model call through a plan generator. That call does not decide the
+  \emph{next} action. It produces a \textbf{complete, structured, multi-step
+  plan} that lists every action the request needs, from start to finish. The
+  plan is a static data object, like a project plan or a recipe.
 \item
-  \textbf{EXECUTION PHASE:} Once the plan is generated and validated, a
-  separate PlanExecutor component takes over. The executor is a simple,
-  deterministic loop. It reads the plan and iterates through each step,
-  calling the necessary tools with the specified inputs. Crucially, the
-  executor does not need to call the LLM during this phase (unless a
-  tool itself calls an LLM). It simply follows the instructions laid out
-  in the plan.
+  \textbf{EXECUTION PHASE:} Once the plan is generated and validated, a plan
+  executor takes over. The executor is a simple, deterministic loop. It reads
+  the plan and runs each step, calling the named tool with the given input.
+  The executor makes no model call of its own. A tool that calls a model is
+  the only exception.
 \end{enumerate}
 
-This separation provides enormous benefits for complex tasks: it is far
-more efficient (one LLM call for planning, many cheap tool calls for
-execution), it is more reliable (the full strategy is defined upfront),
-and it is easier to debug (you can inspect the entire plan before a
-single action is taken).
+This separation pays off on complex tasks. It is more efficient: one model
+call plans, and the tool calls that follow need no model call of their own.
+It is more predictable,
+because the whole strategy is fixed up front. It is easier to debug, because
+you can inspect the whole plan before any action runs.
 
-\section{Blueprint for a Plan-and-Execute System in FAIR}\label{blueprint-for-a-plan-and-execute-system-in-fair}
+\section{Blueprint for a Plan-and-Execute System in fairlib}\label{blueprint-for-a-plan-and-execute-system-in-fair}
 
-Integrating this powerful paradigm into the FAIR framework is a matter
-of architecting new components that still honor the
-framework's core interfaces. Here is a detailed
-blueprint for building your own Plan-and-Execute system.
+fairlib ships no plan-and-execute system. This section is a blueprint you
+build from the parts fairlib does ship. You write three things: the plan
+schema, a plan generator, and a plan loop. They plug into seams fairlib
+already has:
+
+\begin{itemize}
+\item
+  The plan generator calls the model through a \texttt{ChatModel}, as every
+  fairlib component does.
+\item
+  It describes the tools with \texttt{PromptBuilder}. Its
+  \texttt{add\_tool\_registry} method builds a tool catalog from each tool's
+  input schema, so you never write tool descriptions by hand.
+\item
+  The plan loop runs each step through a \texttt{ToolExecutor}, the same
+  executor \texttt{SimpleAgent} dispatches through.
+\end{itemize}
 
 \subsection{Step 1: Defining the Plan Schema with Pydantic}\label{step-1-defining-the-plan-schema-with-pydantic}
 
-Before we can generate a plan, we need to define what a "plan" is. A
-structured schema is non-negotiable for reliability. Using Pydantic,
-just as we did for FinalGrade in the autograder demos, we can create a
-canonical data structure for our plans. This ensures that the output
-from our planner is always valid and predictable.
+Before we can generate a plan, we need to define what a ``plan'' is. A
+structured schema is essential for reliability. We define it with Pydantic.
+fairlib's \texttt{FinalGrade}, the grade the autograder demos produce, is
+built the same way. The schema checks every plan the model writes, so the
+rest of the system only sees valid plans.
 
-We'll define two models in a module of our application,
-plan\_types.py:
+We define two models in a module of our application, \texttt{plan\_types.py}:
 
 
 \begin{lstlisting}[language=Python]
 # plan_types.py
+from typing import Any, Dict, List, Optional
+
 from pydantic import BaseModel, Field
-from typing import List, Dict, Any, Optional
 
 class PlanStep(BaseModel):
     """Represents a single, executable step in a larger plan."""
@@ -147,7 +152,6 @@ class PlanStep(BaseModel):
     description: str = Field(..., description="A natural language description of what this step accomplishes.")
     tool_name: str = Field(..., description="The name of the tool to be executed for this step.")
     tool_input: Dict[str, Any] = Field(..., description="The arguments for the tool, provided as a dictionary.")
-    dependencies: List[int] = Field(default_factory=list, description="A list of step_ids that must be completed before this step can run.")
     output_variable: Optional[str] = Field(None, description="The variable name to store the output of this step, for use in later steps.")
 
 class ExecutionPlan(BaseModel):
@@ -156,18 +160,23 @@ class ExecutionPlan(BaseModel):
     steps: List[PlanStep] = Field(..., description="The ordered list of steps to be executed.")
 \end{lstlisting}
 
-This schema gives us a rich, expressive way to define complex workflows,
-including dependencies between steps.
+The plan loop in Step 4 runs the steps in \texttt{step\_id} order. A later
+step uses an earlier one's output through its \texttt{output\_variable}.
 
-\subsection{Step 2: Engineering the Plan-Generation Prompt}\label{step-2-engineering-the-plan-generation-prompt}
+\subsection{Step 2: Writing the Plan-Generation Instructions}\label{step-2-engineering-the-plan-generation-prompt}
 
-With a clear schema, we can now engineer a prompt for a new planner.
-This prompt must instruct the LLM to act as a meticulous project planner
-and to output a JSON object that conforms \emph{exactly} to our
-ExecutionPlan schema. This is a high-stakes prompt that requires
-clarity, strong format instructions, and a good example.
+With a clear schema, we can write the instructions for the plan generator.
+They tell the model to act as a careful project planner. They ask for one JSON
+object that matches the ExecutionPlan schema \emph{exactly}. This is a
+high-stakes prompt. It needs clear format rules and a good example.
 
-Here's what the core of a plan-generation prompt might look like:
+The instructions hold only what your application knows: the role, the rules
+and an example. The generator in Step 3 appends the tool catalog and the JSON
+schema itself, so neither is written by hand. The tool names in the example
+(\texttt{market\_data} and \texttt{report\_writer}) are tools your application
+would write and register; fairlib does not ship them.
+
+Here is what the core of the instructions might look like:
 
 
 \begin{lstlisting}[language={}]
@@ -175,41 +184,11 @@ Here's what the core of a plan-generation prompt might look like:
 
 You are an expert project planner. Your job is to analyze a user's request
 and decompose it into a complete, step-by-step plan. Your output MUST be a
-single, valid JSON object that conforms to the provided ExecutionPlan schema.
+single, valid JSON object that conforms to the output schema below. Use only
+the tools listed under available tools.
 
-# --- AVAILABLE TOOLS ---
-- market_data: Looks up current market data. Input: {"query": "..."}
-- simple_calculator: Evaluates mathematical expressions. Input: {"expression": "..."}
-- report_writer: Writes a summary report from text. Input: {"text_to_summarize": "..."}
-# (Additional tools would be listed here)
-
-# --- OUTPUT SCHEMA (MANDATORY) ---
-
-Your entire response must be a JSON object matching this Pydantic schema:
-
-{
-    "goal": "The user's original request.",
-    "steps": [
-        {
-            "step_id": 1,
-            "description": "First logical step.",
-            "tool_name": "...",
-            "tool_input": {...},
-            "dependencies": [],
-            "output_variable": "result_of_step_1"
-        },
-        {
-            "step_id": 2,
-            "description": "Second step, uses result of the first.",
-            "tool_name": "...",
-            "tool_input": {
-                "some_argument": "Use output from step 1: @result_of_step_1"
-            },
-            "dependencies": [1],
-            "output_variable": "..."
-        }
-    ]
-}
+To use the result of an earlier step, give that step an output_variable and
+write @<output_variable> inside a later step's tool_input text.
 
 # --- EXAMPLE WORKFLOW ---
 
@@ -223,7 +202,6 @@ User Request: "Research the market cap of Apple and Microsoft, and report which 
             "description": "Find the current market cap of Apple Inc.",
             "tool_name": "market_data",
             "tool_input": {"query": "current market cap of Apple Inc."},
-            "dependencies": [],
             "output_variable": "apple_market_cap"
         },
         {
@@ -231,7 +209,6 @@ User Request: "Research the market cap of Apple and Microsoft, and report which 
             "description": "Find the current market cap of Microsoft Corporation.",
             "tool_name": "market_data",
             "tool_input": {"query": "current market cap of Microsoft Corporation."},
-            "dependencies": [],
             "output_variable": "microsoft_market_cap"
         },
         {
@@ -241,89 +218,106 @@ User Request: "Research the market cap of Apple and Microsoft, and report which 
             "tool_input": {
                 "text_to_summarize": "@apple_market_cap vs @microsoft_market_cap."
             },
-            "dependencies": [1, 2],
             "output_variable": "final_report"
         }
     ]
 }
 \end{lstlisting}
 
-Notice the @output\_variable syntax. This is a convention
-we've invented to allow the plan to reference the
-outputs of previous steps, making it dynamic.
+Notice the @output\_variable syntax. It is a convention of this blueprint, not
+a fairlib feature. It lets a step refer to the output of an earlier step. The
+plan loop in Step 4 fills it in.
 
 \subsection{Step 3: Creating the PlanGenerator}\label{step-3-creating-the-plangenerator}
 
-Now we create PlanGenerator, the component that writes the whole plan.
-It is not an AbstractPlanner. That interface is the contract of a planner
-an agent loop drives one step at a time: a planner declares model\_needs,
-a ModelNeeds stating what it needs of its model; its async aplan(messages,
-request, *, step, generation\_options) returns the next step, a
-ToolCallBatch of the turn's tool calls or a FinalAnswer; its
-render\_step(step) renders a step the session log holds as the assistant
-Message the model reads; and its
-render\_observation(tool\_name, observation, call\_id) renders one stored
-tool result, both each time the agent reads its history. A plan
-of many steps is none of these, so PlanGenerator is a plain class: its
-generate method calls the LLM with the plan-generation prompt and returns
-a validated ExecutionPlan object.
+Now we create the plan generator, \texttt{PlanGenerator}. It writes the whole
+plan in one model call.
+
+It is not an \texttt{AbstractPlanner}. That interface is the contract of a
+planner that an agent loop drives one step at a time. A planner declares
+\texttt{model\_needs}, which states what it needs of its model. Its async
+\texttt{aplan} method returns the next step: a \texttt{ToolCallBatch} of the
+turn's tool calls, or a \texttt{FinalAnswer}. Its \texttt{render\_step} and
+\texttt{render\_observation} methods turn the steps and tool results the
+session log holds back into messages the model reads. A plan of many steps
+fits none of these members. So \texttt{PlanGenerator} is a plain class.
+
+Its \texttt{generate} method builds the prompt from your instructions, the tool
+catalog and the schema. It calls the model once and returns a validated
+\texttt{ExecutionPlan}.
 
 
 \begin{lstlisting}[language=Python]
 # plan_generator.py
-from pydantic import ValidationError
+import json
 
-from fairlib.core.chat_model import ChatModel
-from fairlib.core.message import Message
+from fairlib import ChatModel, Message, PromptBuilder, ToolRegistry
 from plan_types import ExecutionPlan  # The schema defined above
 
 class PlanGenerator:
-    def __init__(self, llm: ChatModel, prompt_template: str):
+    def __init__(self, llm: ChatModel, registry: ToolRegistry, instructions: str):
         self.llm = llm
-        self.prompt_template = prompt_template
+        self.registry = registry
+        self.instructions = instructions
 
     async def generate(self, user_request: str) -> ExecutionPlan:
-        """Generates a structured, multi-step plan."""
-        # 1. Inject the schema and user request into the prompt
-        prompt = self.prompt_template.format(
-            schema=ExecutionPlan.model_json_schema(),
-            user_request=user_request,
+        """Ask the model for a whole plan and validate it against ExecutionPlan."""
+        catalog = PromptBuilder()
+        catalog.add_tool_registry(self.registry)
+        schema = json.dumps(ExecutionPlan.model_json_schema())
+        prompt = (
+            f"{self.instructions}\n\n"
+            f"# --- AVAILABLE TOOLS ---\n{catalog.render_tool_catalog()}\n\n"
+            f"# --- OUTPUT SCHEMA ---\n{schema}\n\n"
+            f"User Request: {user_request}"
         )
-        # 2. Call the LLM
-        response_message = await self.llm.ainvoke([Message.user(prompt)])
-        response_text = response_message.text
-        # 3. Validate and return (self-correction loop)
-        try:
-            if "```json" in response_text:
-                response_text = response_text.split("```json")[1].split("```")[0]
-            return ExecutionPlan.model_validate_json(response_text)
-        except ValidationError as e:
-            print(f"Plan validation failed: {e}")
-            raise  # Or handle with a retry
+        reply = await self.llm.ainvoke([Message.user(prompt)])
+        text = reply.text
+        if "```json" in text:
+            text = text.split("```json")[1].split("```")[0]
+        # A reply that does not match the schema raises pydantic's ValidationError.
+        return ExecutionPlan.model_validate_json(text)
 \end{lstlisting}
+
+The generator asks for the schema in the prompt, so it works on any model.
 
 
 \subsection{Step 4: Executing the Plan}\label{step-4-executing-the-plan}
 
-Finally, the plan runs step by step, with no planner in the loop. Each
-step is one tool call through the ToolExecutor, the same executor
-SimpleAgent dispatches through, so every step is validated against its
-tool's input\_schema, screened and observed exactly as in a ReAct run. A
-placeholder like @apple\_market\_cap is replaced with the observation
-text stored under that output\_variable, so placeholders carry text and fit
-tools that take text, and a failed step raises its typed
-ToolInvocationError instead of returning an error string.
+Finally, the plan runs step by step, with no planner in the loop. Each step is
+one tool call through the \texttt{ToolExecutor}. The executor checks each
+step's input against its tool's \texttt{input\_schema} before the tool runs.
+Build the executor with a \texttt{SecurityManager} as its second argument,
+as Chapter 3 shows. The manager then screens and governs every step. Pass an
+event bus as \texttt{events=}, and every step emits the tool events a ReAct
+run emits.
+
+The loop replaces a placeholder like @apple\_market\_cap with the observation
+stored under that output\_variable. An observation is the text a model would
+read, so placeholders carry text and fit tools that take text. A placeholder
+that names no earlier output raises \texttt{KeyError}. Any @ followed by a
+word counts as a placeholder, so an e-mail address in a step's input does too.
+A step with a placeholder carries an earlier observation, which is text
+nothing vouches for. The loop dispatches such a step with
+\texttt{taint=Taint.UNTRUSTED}, so the authorizers and the tool see that
+taint. \texttt{SimpleAgent} passes the taint of its own context the same
+way. A step that fails comes back as a \texttt{ToolCallResult} whose
+\texttt{succeeded} is False. Its \texttt{error} holds the typed \texttt{ToolInvocationError}, and
+the loop raises it. A successful result also holds \texttt{output}, the
+typed \texttt{ToolOutput} the observation was rendered from, for a loop that
+needs more than text.
 
 
 \begin{lstlisting}[language=Python]
 # plan_executor.py
 import re
 
-from fairlib import Action, ToolExecutor
+from fairlib import Action, Taint, ToolExecutor
 from plan_types import ExecutionPlan
 
 async def execute_plan(plan: ExecutionPlan, executor: ToolExecutor) -> str:
     outputs = {}  # Results like {"apple_market_cap": "..."}
+    observation = ""
     async with executor.run():
         for step in sorted(plan.steps, key=lambda s: s.step_id):
             tool_input = {
@@ -331,31 +325,51 @@ async def execute_plan(plan: ExecutionPlan, executor: ToolExecutor) -> str:
                 if isinstance(value, str) else value
                 for key, value in step.tool_input.items()
             }
+            # A step that reads an earlier observation runs as untrusted.
+            taint = Taint.UNTRUSTED if tool_input != step.tool_input else Taint.UNKNOWN
             [result] = await executor.aexecute_batch(
-                [Action(tool_name=step.tool_name, tool_input=tool_input)]
+                [Action(tool_name=step.tool_name, tool_input=tool_input)], taint=taint
             )
             if not result.succeeded:
                 raise result.error
+            observation = result.observation
             if step.output_variable:
-                outputs[step.output_variable] = result.observation
-    return outputs.get(plan.steps[-1].output_variable, "")
+                outputs[step.output_variable] = observation
+    return observation  # The output of the last step
 \end{lstlisting}
 
-The plan comes from \texttt{await PlanGenerator(llm, template).generate(request)}
-and is passed to \texttt{execute\_plan} with an executor over the tools the
-plan names.
+The two parts meet in a few lines. The generator and the executor share one
+\texttt{ToolRegistry}. The catalog the model reads therefore lists exactly the
+tools the executor can run. A step that names any other tool fails in the
+executor.
 
-Architecting this Plan-and-Execute system will enable you to equip your
-framework with a powerful new capability. It allows you to build agents
-that are not only reactive but also strategic, capable of tackling
-complex, long-running tasks with a level of efficiency, reliability, and
-foresight that the simple ReAct model cannot match.
+\begin{lstlisting}[language=Python]
+# plan_and_execute.py
+from fairlib import ChatModel, ToolExecutor, ToolRegistry
+from plan_executor import execute_plan
+from plan_generator import PlanGenerator
+
+async def plan_and_execute(
+    llm: ChatModel, registry: ToolRegistry, instructions: str, request: str
+) -> str:
+    plan = await PlanGenerator(llm, registry, instructions).generate(request)
+    print(plan.model_dump_json(indent=2))  # Inspect the plan before it runs
+    return await execute_plan(plan, ToolExecutor(registry))
+\end{lstlisting}
+
+Between the two calls the plan is a plain value. You can print it, test it, or
+have a critic review it. Chapter 8 shows a critic that
+checks a plan before it runs.
+
+A plan-and-execute system gives your application a new capability. Your agents
+can be strategic as well as reactive. They can take on long, complex tasks
+with a whole plan in view, at the cost of one model call for the plan.
 
 
 \section{A Simple Architecture Selection Rule}\label{ch07-selection-rule}
 
 Use the default ReAct loop when the task can be solved by repeatedly choosing
-one sensible next action. Move toward plan-and-execute or manager-worker designs
-when the system needs stronger global structure, more explicit decomposition, or
-clear separation among specialties. That one rule prevents a lot of premature
-complexity.
+one sensible next action. Move toward plan-and-execute when the system needs a
+whole plan up front. Move toward a manager with worker agents
+(\texttt{build\_worker\_manager}) when the work splits into clear specialties.
+That one rule prevents a lot of premature complexity.
