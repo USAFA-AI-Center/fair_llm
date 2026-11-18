@@ -1,220 +1,155 @@
 \chapter{The Prompt Engineering Workbench - Advanced Techniques}\label{chapter-6-the-prompt-engineering-workbench---advanced-techniques}
 
 
-\section{Prompt Engineering in FAIR Is About Reliability, Not Just Style}\label{ch06-reliability-not-style}
+\section{Prompt Engineering in fairlib Is About Reliability, Not Just Style}\label{ch06-reliability-not-style}
 
 Beginners often hear the phrase \emph{prompt engineering} and assume it means
-finding clever wording. In FAIR, the more important goal is reliability. The
-prompting system is there to make the agent easier to steer, easier to debug,
-and more consistent across repeated runs. That is why this chapter matters to
-both new builders and advanced users.
+finding clever wording. In fairlib, the more important goal is reliability. The
+prompt system makes the agent easier to steer, easier to debug, and more
+consistent across repeated runs.
 
-Treat this chapter like a lab bench, not a philosophy lecture. The best way to
-feel the power of FAIR's prompting layer is to change one thing at a time: alter
-a role definition, tighten a format instruction, add or remove an example, then
-watch how the planner's behavior shifts. That kind of hands-on contrast is far
-more memorable than reading about prompts in the abstract.
+Treat this chapter like a lab bench, not a philosophy lecture. Change one thing
+at a time: the role, a format instruction, an example. Then read the prompt the
+planner builds and watch how the agent's behavior shifts.
+\texttt{planner.render\_system\_prompt()} returns the system prompt a call
+would send.
 
-A good exercise is to read this chapter while comparing the default prompt
-behavior in \texttt{react\_planner.py} with the role and example customizations
-used in \texttt{demo\_single\_agent\_calculator.py} and
-\texttt{demo\_advanced\_calculator\_calculus.py}.
+A good exercise is to compare the prompt of a bare \texttt{ReActPlanner}
+(\path{modules/planning/react_planner.py}) with the prompt of the calculator
+demo (\path{demos/getting_started/demo_single_agent_calculator.py}), which sets
+a role. Then read the
+named instructions and examples of
+\path{demos/planner/demo_named_prompt_instructions.py}.
 
-
-Prompts are the source code for agent behavior. While the underlying
-Large Language Model (LLM) provides the raw intelligence, it is the
-quality, structure, and precision of the prompt that channels that
-intelligence into reliable, predictable, and effective action. In the
-FAIR framework, prompt engineering is not an afterthought; it is a core
-architectural discipline.
-
-This chapter moves beyond the basics of prompt design. We will treat the
-prompt system as a \emph{workbench}, dissecting the tools it provides
-for crafting sophisticated instructions. You will learn not only how to
-use the existing components but also how to extend the framework with
-your own custom prompt logic. We will cover:
+The model supplies the reasoning. The prompt channels it into actions the
+planner can read. fairlib splits that prompt in two. The planner owns the parts
+that must match its code: the format rules its reader parses, and the tool
+catalog it generates from each tool's schema. The application owns the rest:
+the role, its own format instructions and its examples. This chapter covers:
 
 \begin{itemize}
 \item
-  \textbf{Assembling Complex Prompts with PromptBuilder}: Mastering the
-  pattern of combining static, reusable prompt components with dynamic,
-  task-specific data.
+  \textbf{Assembling Prompts with PromptBuilder}: static instructions live
+  in the builder, and the data of each run travels in a user turn.
 \item
-  \textbf{Extending the Framework}: A guide to creating your own custom
-  PromptItem types to encapsulate domain-specific instructions.
+  \textbf{Adding Your Own Format Rules}: named format instructions you add,
+  replace and remove.
 \item
-  \textbf{Dynamic Prompts}: Techniques for creating flexible prompt
-  templates that separate static structure from runtime data.
+  \textbf{Dynamic Prompts}: changing the role between runs.
 \item
-  \textbf{Context Reinforcement}: An advanced strategy for combating
-  "instruction drift" and keeping the agent on track during long and
-  complex tasks.
+  \textbf{Context Reinforcement}: repeating a rule on every model request
+  with a context provider.
 \end{itemize}
 
 \section{Assembling Complex Prompts with PromptBuilder}\label{assembling-complex-prompts-with-promptbuilder}
 
 A key challenge in building agentic systems is managing prompt
 complexity. A simple f-string that works for a single-turn request
-quickly becomes unmanageable and brittle when dealing with multi-step
-reasoning, tool descriptions, and strict formatting constraints. The
-FAIR framework addresses this with the PromptBuilder class, which
-encourages a modular and hybrid approach to prompt construction.
+quickly becomes brittle with multi-step reasoning, tool descriptions and
+strict format rules. PromptBuilder holds the static parts of a system
+prompt: the role, the format instructions and the examples. The planner
+prepares a copy of it on every call. It merges its own format rules ahead
+of yours and attaches the tool catalog. Data that changes with each run
+travels in a user turn, not in the builder.
 
-The core pattern, demonstrated effectively in the autograder demos
-(demo\_committee\_of\_agents\_essay\_autograder.py), is to use the
-PromptBuilder to assemble the static, reusable parts of the prompt while
-using simple f-strings at the very last moment to inject dynamic,
-task-specific data.
+The essay autograder
+(\path{demos/autograders/demo_committee_of_agents_essay_autograder.py}) uses
+both halves of the split. Its manager's PromptBuilder holds the role and five examples. The
+grading tool the manager calls, GradeEssayFromRubricTool, ships in fairlib
+(\path{modules/action/tools/grading_tool.py}). Its job is always the same: to fill
+out a FinalGrade. The content it reads changes with every run.
 
-Consider GradeEssayFromRubricTool in the essay grading demo. Its job is
-always the same: to fill out a JSON grade. However, the content it
-analyzes---the essay, the rubric, and feedback from other
-agents---changes with every run.
-
-The implementation looks like this:
+The tool writes its model request itself, in two parts:
 
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  \textbf{Static Prompt Template}: A detailed f-string template is
-  defined, containing the agent's instructions and
-  placeholders for dynamic data.
+  \textbf{Fixed Instructions}: The system prompt is a fixed template. The
+  only value filled in is the JSON schema of FinalGrade.
 \item
-  \textbf{Dynamic Data Injection}: Before calling the LLM, the
-  grading tool reads the rubric, the essay, and the content and style
-  feedback from files of its case folder and populates this template with
-  their text for the current grading task.
+  \textbf{Per-Run Data}: The tool reads the rubric, the essay and the
+  content, style and fact-check analyses from files of its case folder. It
+  fills a request template with their text and sends it as the user turn.
 \end{enumerate}
 
-This hybrid approach provides the best of both worlds: the PromptBuilder
-can manage the complex, static instructions about the
-agent's role and output format, while the final f-string
-injection provides a clear and simple way to insert the data that
-changes with each execution.
+This split keeps the instructions stable and puts the data in the turn the
+model answers. It also keeps text that a user or another model wrote, such
+as the essay, out of the system prompt.
 
-\section{Extending the Framework - Creating Custom PromptItem Types}\label{extending-the-framework---creating-custom-promptitem-types}
+\section{Adding Your Own Format Rules}\label{adding-your-own-format-rules}
 
-The PromptBuilder is designed to be extensible. You are not limited to
-the default PromptItem types (RoleDefinition, ToolInstruction, etc.).
-You can create your own domain-specific prompt components by inheriting
-from the PromptItem abstract base class in core/prompts/items.py and
-implementing a render() method that returns a string.
+Besides the role, the builder holds two lists you fill:
+\texttt{format\_instructions} and \texttt{examples}. A format instruction is
+a FormatInstruction: one rule about how the model writes its reply.
+\texttt{set\_format\_instruction(name, text)} adds a named instruction. If an
+instruction with that name exists, it replaces the text in place.
+\texttt{remove\_format\_instruction(name)} removes it. The names
+\texttt{response\_format} and \texttt{json\_rules} belong to the planner's own
+rules, and the planner refuses them with ConfigurationError.
 
-This allows you to encapsulate reusable chunks of your prompt logic into
-clean, self-contained classes.
+\subsection{Example: Adding an Answer-Style Instruction}\label{example-adding-an-answer-style-instruction}
 
-\subsection{Example: Creating a Constraints Item}\label{example-creating-a-constraints-item}
-
-Imagine you are building an agent that must adhere to a specific set of
-operational constraints (e.g., "Do not use personally identifiable
-information," "All financial calculations must be double-checked"). You
-can create a custom PromptItem to render these constraints consistently.
-
+Imagine an agent whose answers must stay short. One named instruction
+states that rule.
 
 \begin{lstlisting}[language=Python]
-# In a new file, e.g., 'custom_prompts.py'
-from fairlib import PromptItem
-from typing import List
+from fairlib import ReActPlanner
 
-class Constraints(PromptItem):
-    """A custom prompt item to render a list of constraints."""
-    def __init__(self, constraints_list: List[str]):
-        self.constraints = constraints_list
-    def render(self) -> str:
-        if not self.constraints:
-            return ""
-        rendered_constraints = "\n".join(f"- {c}" for c in self.constraints)
-        return f"# --- OPERATIONAL CONSTRAINTS ---\n{rendered_constraints}"
-
-# In your agent setup code
-from custom_prompts import Constraints
-# ... create planner ...
-my_constraints = Constraints([
-    "Do not access external websites unless explicitly told.",
-    "All outputs must be formatted in Markdown.",
-])
-
-# Add your custom component to the builder's list
-planner.prompt_builder.format_instructions.append(my_constraints)
-\end{lstlisting}
-
-
-Now, every time this planner builds a prompt, it will automatically
-include the formatted list of operational constraints, ensuring
-consistency and making your main application code cleaner.
-
-\section{Dynamic Prompts - Delayed Formatting and Value Injection}\label{dynamic-prompts---delayed-formatting-and-value-injection}
-
-For maximum flexibility, you can design a custom PromptItem that acts as
-a template with placeholders, allowing you to separate the static
-structure of your prompt from the dynamic data that fills it at runtime.
-
-This pattern is useful when parts of your prompt depend on application
-state that is only known just before the planner is called.
-
-\subsection{Example: A Dynamic GoalDefinition Item}\label{example-a-dynamic-goaldefinition-item}
-
-Let's create a PromptItem that can be updated with a
-specific goal and context at runtime.
-
-
-\begin{lstlisting}[language=Python]
-# In 'custom_prompts.py'
-from fairlib import ConfigurationError, PromptItem
-
-class DynamicGoal(PromptItem):
-    """A prompt item with placeholders for runtime data."""
-    def __init__(self, template: str):
-        # The template string, e.g., "Your goal is to {goal}. The user's ID is {user_id}."
-        self.template = template
-        self.values = {}
-    def set_values(self, **kwargs):
-        """Injects data into the item before rendering."""
-        self.values.update(kwargs)
-    def render(self) -> str:
-        try:
-            return self.template.format(**self.values)
-        except KeyError as e:
-            raise ConfigurationError(f"No value for placeholder {e}") from e
-
-# In your agent setup code
-from custom_prompts import DynamicGoal
-# ... create planner ...
-dynamic_goal_item = DynamicGoal("Primary objective: {goal}. Context: {context}.")
-# Add the dynamic item to the prompt builder
-planner.prompt_builder.role_definition = dynamic_goal_item
-# --- In your main application loop, just before calling the agent ---
-# Set the dynamic values for this specific run
-dynamic_goal_item.set_values(
-    goal="Summarize the attached document",
-    context="The user is a financial analyst"
+planner = ReActPlanner(llm, tool_registry)
+planner.prompt_builder.set_format_instruction(
+    "answer_style",
+    "Write the final answer in at most three sentences.",
 )
-# The planner prepares its prompt from the builder on every call, so the
-# next agent.arun() renders these values.
-# response = await agent.arun(user_input)
+print(planner.render_system_prompt())
 \end{lstlisting}
 
+Every call renders the rule in the Output Format section,
+after the planner's own rules. The name is never rendered. It lets you
+replace or remove the instruction later, and it travels with the text when
+you export the agent's configuration. A rule about what the agent may do,
+such as a privacy rule, belongs in the role.
 
-This technique gives you the power of structured prompt building while
-retaining the ability to inject highly dynamic, request-specific
-information at the last possible moment.
+Each section holds fairlib's own item types: a RoleDefinition,
+FormatInstructions and Examples. The export and the name checks read their
+text and names. So put your text into these types.
+
+\section{Dynamic Prompts - Changing the Role Between Runs}\label{dynamic-prompts---changing-the-role-between-runs}
+
+Some prompt text depends on application state that is known only just
+before a run. The planner prepares its prompt from the builder on every
+call, so an edit reaches the next call.
+
+\subsection{Example: A Role Filled In at Run Time}\label{example-a-role-filled-in-at-run-time}
+
+Fill a template with \texttt{str.format}, then set the result as the role
+before the run.
+
+\begin{lstlisting}[language=Python]
+import asyncio
+
+from fairlib import RoleDefinition
+
+template = "Primary objective: {goal}. Context: {context}."
+planner.prompt_builder.role_definition = RoleDefinition(
+    template.format(
+        goal="summarize quarterly reports",
+        context="The user is a financial analyst",
+    )
+)
+answer = asyncio.run(agent.arun("Summarize the third-quarter report."))
+\end{lstlisting}
+
+The role stays set until you change it again. Keep the request itself in
+the user's input, not in the role.
 
 \section{Context Reinforcement: Keeping the Agent on Track}\label{context-reinforcement-keeping-the-agent-on-track}
 
-A common failure mode in agents that perform long, multi-step tasks is
-"instruction drift" or "context drift." After many turns of reasoning
-and observing tool outputs, the LLM can effectively "forget" the
-initial, high-level instructions from the original system prompt.
-
-To combat this, you can implement a strategy of \emph{\textbf{context
-reinforcement}}, where you strategically re-inject key instructions or
-constraints into what the model reads. This acts as a "nudge" to
-keep the LLM focused on the most important rules.
-
-A reminder is a context provider: SimpleAgent and build\_worker\_manager
-both take context\_providers=, and the agent asks each provider for messages
-to add to every model request, keeping none of them in the session log. This
-one repeats a rule once every four steps:
+\emph{Context reinforcement} repeats a key rule with every model request of a
+run. A reminder is a context provider. SimpleAgent and build\_worker\_manager
+both take context\_providers=. The agent asks each provider for messages to
+add to every model request. It keeps none of them in the session log. It
+places them at the front of the run's request turn, the user turn that holds
+the run's input. This provider adds one rule to every request:
 
 
 \begin{lstlisting}[language=Python]
@@ -223,35 +158,45 @@ from fairlib import ContextProvider, Message, SimpleAgent
 class Reminder(ContextProvider):
     id = "reminder"
 
-    def __init__(self, text: str, every: int = 4):
-        self.text, self.every = text, every
+    def __init__(self, text: str):
+        self.text = text
 
     async def provide(self, view, request):
-        steps = sum(m.role == "assistant" for m in view.messages)
-        due = steps and steps % self.every == 0
-        return [Message.user(self.text)] if due else []
+        return [Message.user(self.text)]
 
+reminder = Reminder("Cite the source file for every claim.")
 agent = SimpleAgent(llm, planner, tool_executor=executor,
-                    context_providers=[Reminder("You must output valid JSON.")])
+                    context_providers=[reminder])
 \end{lstlisting}
 
 
-This technique ensures that critical constraints---such as "You must
-output valid JSON" or "You must use the final\_answer tool when
-finished"---remain top-of-mind for the LLM, dramatically improving the
-reliability of agents engaged in long-horizon tasks.
+Use a reminder for the application's own rules, such as a citation rule
+or a scope limit. Do not use one to repeat fairlib's format rules. The
+planner sends those rules on every call, and the agent sends a correction
+when a reply breaks them.
+
+If a model keeps breaking them, read the exact context it receives before you
+add any text. Build the ChatModel with \texttt{capture\_rendered\_prompt=True}
+and read \texttt{ModelRequestEvent.rendered}. fairlib treats a growing prompt
+as a symptom. A sentence that explains how to read fairlib's own output
+points at a gap in fairlib, not in your prompt.
 
 
 \section{A Prompt Reliability Checklist}\label{ch06-prompt-reliability-checklist}
 
-When a FAIR agent becomes inconsistent, review the prompt assembly with a simple
-checklist:
+When a fairlib agent becomes inconsistent, review the prompt assembly with a
+simple checklist:
 \begin{itemize}
 \item Is the role definition specific enough to narrow behavior?
-\item Do the format instructions match what the planner parser actually expects?
-\item Do the examples demonstrate the exact pattern the model should imitate?
-\item Are tool descriptions concrete enough for accurate tool selection?
+\item Do your own format instructions agree with the planner's rules, which
+  come first in the Output Format section?
+\item Do the examples demonstrate the exact steps the model should imitate?
+\item Do each tool's description and input field descriptions say enough for
+  accurate tool selection? The catalog is generated from them.
 \item Are you asking a small model to follow a format that is too strict for it?
+\item Have you read the exact prompt? \texttt{render\_system\_prompt()} shows
+  the system prompt, and \texttt{capture\_rendered\_prompt=True} shows each
+  whole request.
 \end{itemize}
 
 That checklist is especially helpful for students because prompt problems often
