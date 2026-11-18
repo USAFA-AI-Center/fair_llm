@@ -7,10 +7,10 @@ This is the chapter where FAIR becomes concrete. Keep the following files open
 while you read: \texttt{modules/agent/simple\_agent.py},
 \texttt{modules/planning/react\_planner.py}, and
 \texttt{core/prompts/}. Then compare them to the assembly pattern in
-\texttt{demo\_single\_agent\_calculator.py}. The goal is not merely to admire
-how the framework is organized. The goal is to be able to trace one request
-through the loop and say, with confidence, \emph{I know where the next decision
-comes from.}
+\texttt{demos/getting\_started/demo\_single\_agent\_calculator.py}. The goal is
+not merely to admire how the framework is organized. The goal is to be able to
+trace one request through the loop and say, with confidence, \emph{I know where
+the next decision comes from.}
 
 
 Chapter 1 gave us the architectural map. This chapter follows the actual path a
@@ -24,12 +24,6 @@ through memory, prompting, planning, tool execution, and observation, much of
 that mystery disappears. The system starts to feel inspectable. That matters,
 because inspectable systems are easier to debug, extend, and trust.
 
-As you read, it can help to keep the corresponding code open beside you,
-especially \texttt{modules/agent/simple\_agent.py},
-\texttt{modules/planning/react\_planner.py}, and
-\texttt{core/prompts/}. This chapter is not just a theory
-chapter. It is meant to make the code easier to read.
-
 A good checkpoint for a beginner is simple: by the end of this
 chapter, you should be able to point at one line of code and explain
 why the agent is planning, at another and explain why it is executing,
@@ -41,70 +35,73 @@ magical and much more engineerable.
 
 The entire life of an agent's task happens within the
 arun method of the SimpleAgent class (found in
-modules/agent/simple\_agent.py). This method orchestrates the
-\textbf{ReAct (Reason + Act)} cognitive cycle. Let's
+modules/agent/simple\_agent.py). This method runs the
+\textbf{ReAct (Reason + Act)} cycle. Let's
 walk through its execution flow.
 
-When you call agent.arun("your query"), this is what happens:
+When you call agent.arun("your query"), the agent appends your query to its
+session log. Then it repeats these steps:
 
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
-  \textbf{History Retrieval:} The agent reads its transcript, the view of
-  its SessionLog (core/session\_log.py), for the current conversation
-  history; a compactor, when the agent has one, bounds that view first.
-  This history is a sequence of Message objects (core/message.py). A worker
-  in a multi-agent team runs each delegation on a fresh session log, and a
-  caller that wants an unrelated run to start empty calls
-  session\_log.reset().
+  \textbf{History Retrieval:} The agent reads its transcript. The transcript
+  is the view of its SessionLog (core/session\_log.py) as a sequence of
+  Message objects (core/message.py). When the agent has a compactor, the
+  compactor may shrink that view first. A worker in a multi-agent team runs
+  each delegation on a fresh session log. A caller that wants an unrelated
+  run to start empty awaits session\_log.reset().
 \item
   \textbf{The Critical Step: Calling the Planner:} The agent passes the
-  entire history, which ends on the current user request, to its
-  assigned \textbf{Planner} by calling planner.aplan(history, request,
-  step=step, generation\_options=options). request is the user's
-  message on the step that answers it and None on every later step of
-  the turn. This is the moment the agent "thinks."
+  history to its \textbf{Planner} by calling planner.aplan(history, request,
+  step=step, generation\_options=options). On the first step, request is
+  the user's message and the history ends on it. On a later step of the
+  turn, request is None. When observations follow the request, the planner
+  adds a short continuation turn. It asks the model to compare
+  the request with the observations. It asks for final\_answer once the task
+  is done or cannot be completed. This is the moment the agent "thinks."
 \item
   \textbf{Decision Point:} The Planner returns one of two things:
 
   \begin{itemize}
   \item
-    A FinalAnswer: If the Planner believes the task is complete, the
-    arun loop terminates and the answer is returned to the user.
+    A FinalAnswer: The task is complete. The loop ends and arun returns
+    the answer text.
   \item
-    A ToolCallBatch, the turn's Thought and its Actions: This is the core of the ReAct cycle. The
-    agent has reasoned about what to do next.
+    A ToolCallBatch: the step's Thought and its Actions. This is the
+    core of the ReAct cycle. The agent has reasoned about what to do next.
   \end{itemize}
 \item
-  \textbf{Execution:} The SimpleAgent takes the Action object and passes
-  it to the ToolExecutor.
+  \textbf{Execution:} The SimpleAgent passes the batch's actions to
+  ToolExecutor.aexecute\_batch. A single action is a batch of one.
 \item
-  \textbf{Observation:} The ToolExecutor runs the specified tool and
-  returns a string result. The planner's render\_observation
-  wraps this result in the framework observation block, a user turn that
-  names the tool and closes:
-  \texttt{<observation tool="NAME">}, the result, then
+  \textbf{Observation:} The ToolExecutor runs each call and returns one
+  ToolCallResult per call. Each result holds the observation text: the
+  tool's output, or the text of a typed error when the call failed.
+\item
+  \textbf{Memory Update:} The agent appends the step (the ToolCallBatch) and
+  one Observation per call to the session log, in one write. The log stores
+  these values, not text. The planner renders them when the transcript is
+  read. Its render\_step writes the step as an assistant turn. Its
+  render\_observation writes each observation as a user turn holding the
+  observation block: \texttt{<observation tool="NAME">}, the result, then
   \texttt{</observation>} (built by observation\_text).
 \item
-  \textbf{Memory Update:} The agent's Thought (as an
-  assistant message) and the resulting observation (as a user message
-  carrying the observation marker) are appended to the session log.
-\item
-  \textbf{Loop:} The process repeats, but this time the Planner has the
-  previous turn's Thought and Observation as context to
-  inform its next decision.
+  \textbf{Loop:} The process repeats. This time the Planner has the
+  previous step's Thought and Observations as context for its next decision.
 \end{enumerate}
 
-This loop continues until the Planner decides to output a FinalAnswer or
-a maximum step limit is reached.
+This loop continues until the Planner returns a FinalAnswer. If it never does,
+the loop stops after max\_steps steps (10 by default) and arun raises
+MaxStepsExceeded.
 
 \section{\texorpdfstring{The Planner: The Agent's "\emph{Brain}"}{The Planner: The Agent's "Brain"}}\label{the-planner-the-agents-brain}
 
-The Planner (modules/planning/react\_planner.py) is the most critical
-component for shaping an agent's behavior. Its sole
-purpose is to generate the next (Thought, Action) pair by calling a
-Large Language Model. The FAIR framework provides one text planner,
-\texttt{ReActPlanner}, and two settings fit it to different models:
+The Planner is the most critical component for shaping an agent's behavior.
+Its job is to produce the next step by calling a Large Language Model. A
+planner implements \texttt{AbstractPlanner}. The FAIR framework ships one,
+\texttt{ReActPlanner} (modules/planning/react\_planner.py), and two settings fit
+it to different models:
 
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
@@ -113,17 +110,13 @@ Large Language Model. The FAIR framework provides one text planner,
 
   \begin{itemize}
   \item
-    \texttt{ReplyFormat.JSON\_ACTION} (the default) requires the LLM to
-    output its decision as one structured JSON object. Best for
-    high-end models like GPT-4, Claude 3 Opus, or other large,
-    instruction-following models that reliably adhere to complex
-    formatting rules.
+    \texttt{ReplyFormat.JSON\_ACTION} (the default) asks the LLM for one
+    JSON object per reply.
   \item
     \texttt{ReplyFormat.KEY\_VALUE} asks the LLM for simple
     \texttt{Thought:}, \texttt{Action:}, \texttt{tool\_name:} and
-    \texttt{tool\_input:} lines in place of a whole JSON reply. Best for
-    smaller, open-source models that may struggle with generating
-    perfect JSON.
+    \texttt{tool\_input:} lines in place of a whole JSON reply. It suits a
+    small model that struggles to write a whole JSON reply on every turn.
   \end{itemize}
 \item
   The number of tool calls one reply may hold,
@@ -135,13 +128,14 @@ Large Language Model. The FAIR framework provides one text planner,
   \item
     A count above 1 lets a JSON reply hold an \texttt{"actions"} array of
     up to that many independent calls, which the agent dispatches in
-    one turn. A key-value planner takes one action per reply.
+    one turn. A key-value planner takes one action per reply. It refuses a
+    larger count with ConfigurationError.
   \end{itemize}
 \end{enumerate}
 
-While the planner contains logic for calling the LLM and parsing its
-response, its "personality" and reasoning ability are defined almost
-entirely by its prompt. This brings us to the heart of the
+The planner contains the logic for calling the LLM and parsing its
+response. Its "personality" and reasoning ability come almost
+entirely from its prompt. This brings us to the heart of the
 framework's "magic."
 
 \section{The Art of Prompt Engineering: PromptBuilder and Prompt Items}\label{the-art-of-prompt-engineering-promptbuilder-and-prompt-items}
@@ -152,16 +146,15 @@ philosophy is that prompt engineering is a first-class architectural
 concern.} A well-structured prompt leads to a reliable and predictable
 agent.
 
-Prompt construction is handled by \texttt{PromptBuilder}, and all reusable
-prompt items --- \texttt{RoleDefinition}, \texttt{ToolInstruction},
-\texttt{FormatInstruction}, \texttt{Example}, and more --- are
-defined together in the \texttt{core/prompts/} package, which also holds the
-abstract \texttt{PromptItem} base class that all items implement.
+\texttt{PromptBuilder} builds the prompt. It and its items
+(\texttt{RoleDefinition}, \texttt{ToolInstruction}, \texttt{FormatInstruction}
+and \texttt{Example}) live in the \texttt{core/prompts/} package.
 
 \subsection{Anatomy of a Prompt}\label{anatomy-of-a-prompt}
 
-The PromptBuilder combines several types of PromptItem to construct the
-final system prompt that gets sent to the LLM:
+The PromptBuilder combines these items into the system prompt that gets sent
+to the LLM. Its sections run in this order: role, the optional current time, tools,
+examples, format.
 
 \begin{itemize}
 \item
@@ -169,36 +162,42 @@ final system prompt that gets sent to the LLM:
   tells the agent \emph{who it is} and its overall goal (e.g., "You are
   an expert mathematical calculator.").
 \item
-  \textbf{ToolInstruction}: The builder automatically generates one of
-  these for each tool registered in the ToolRegistry. It tells the LLM
-  the tool's name and description so it knows what it
-  can do.
+  \textbf{ToolInstruction}: The planner generates one catalog entry for each
+  tool in the ToolRegistry, on every call. An entry shows the tool's name,
+  its description, one line per input field, and an Example call in the
+  planner's reply format. The planner adds one more entry for
+  \texttt{final\_answer}. You never write these entries by hand: the planner
+  refuses hand-written tool instructions with ConfigurationError.
 \item
   \textbf{FormatInstruction}: This is the most rigid part of the prompt.
-  It provides explicit, non-negotiable rules about how the LLM should
-  structure its response (e.g., "Your response MUST be a single, valid
-  JSON object.").
+  It states the rules for how the LLM must structure its reply (e.g.,
+  "Your entire response is exactly one JSON object").
 \item
-  \textbf{Example}: This provides few-shot examples of a perfect
+  \textbf{Example}: This provides few-shot examples of a good
   thought/action process. This is one of the most powerful ways to guide
   the LLM's reasoning, especially for multi-step tasks. An example is
-  data, the steps of a run (a ToolCallBatch, the Observation that answers
-  it, a FinalAnswer), and the planner writes each turn in its own reply
+  data: the steps of a run (a ToolCallBatch, the Observation that answers
+  it, a FinalAnswer). The planner writes each step in its own reply
   format.
-\item
 \end{itemize}
 
-\subsection{The "Magic" Revealed: Deconstructing a Default Prompt}\label{the-magic-revealed-deconstructing-a-default-prompt}
+\subsection{The "Magic" Revealed: Deconstructing the Key-Value Format Rules}\label{the-magic-revealed-deconstructing-a-default-prompt}
 
 Let's look at the format rules a \texttt{ReActPlanner} with
 \texttt{reply\_format=ReplyFormat.KEY\_VALUE} merges into its prompt
 (\texttt{key\_value\_format\_instructions} in
 \texttt{modules/planning/key\_value\_reply.py}, beside the reader that parses
-the reply; long lines are wrapped here). These rules are the planner's whole
-contribution besides the tool catalog: fairlib ships no other prompt content,
-so the role, the workflow guidance and the worked examples are the
-application's.
+the reply; long lines are wrapped here). The planner merges them ahead of your
+own format instructions, so you cannot remove them. Besides these rules, the
+planner adds only the tool catalog and the continuation turn. The default
+PromptBuilder is empty. So the role, the workflow guidance and the worked
+examples are the application's.
 
+These are the rules of a text call. A model may declare that it takes a
+response schema. When the setting \texttt{planner.constrained\_decoding} is on
+(the default) and the model accepts the planner's action schema, the planner
+constrains the reply to that schema.
+That call's prompt teaches the JSON rules, whatever the reply format.
 
 \begin{lstlisting}[language={}]
 On every turn, you MUST provide your reasoning in a 'Thought'
@@ -231,17 +230,19 @@ that Action block.
   rules live in the same module as the reader, so the prompt and the
   parser cannot drift apart. This tight coupling between the prompt's
   instructions and the framework's implementation is a key design
-  principle that dramatically increases reliability.
+  principle that increases reliability.
 \item
   \textbf{Reducing "Hallucination":} By providing a strict format and
   clear examples, the prompt leaves very little room for the LLM to "get
   creative" and generate conversational text when the planner is
   expecting a structured command.
 \item
-  \textbf{Predictability:} This structure ensures that the planner can
-  reliably parse the LLM's output using regular
-  expressions or JSON parsers, making the agent's
-  behavior predictable.
+  \textbf{Predictability:} The planner reads the reply strictly. A reply
+  that breaks the format raises PlannerParseError, and the agent sends the
+  model a correction and asks again. The setting agent.max\_parse\_attempts
+  (2 by default, counting the first) bounds the attempts. When they run out,
+  arun raises PlannerParseError. The agent never acts on a reply it could
+  not read.
 \end{itemize}
 
 \section{Developer Customization: How to Change Your Agent's "Personality"}\label{developer-customization-how-to-change-your-agents-personality}
@@ -252,29 +253,26 @@ customization point is the \textbf{Planner's
 PromptBuilder}.
 
 You can access it directly after creating a planner:
-planner.prompt\_builder.
+planner.prompt\_builder. The planner reads it on every call, so an edit
+reaches the next call.
 
 \subsection{Changing the Agent's Role (The Easiest \& Most Common Override)}\label{changing-the-agents-role-the-easiest-most-common-override}
 
-You can give your agent a completely new persona by simply replacing its
-RoleDefinition. This is demonstrated in
-demo\_advanced\_calculator\_calculus.py:
+You give your agent a persona by setting its RoleDefinition. A new planner
+has no role. This is demonstrated in
+demos/getting\_started/demo\_advanced\_calculator\_calculus.py:
 
 
 \begin{lstlisting}[language=Python]
-# In demo_advanced_calculator_calculus.py
-# Create the planner with its default prompt: JSON replies, one action per turn
+# In demos/getting_started/demo_advanced_calculator_calculus.py
 planner = ReActPlanner(llm, tool_registry)
-# ----> THE OVERRIDE <----
-# Replace the default role with a new, more specific one.
-planner.prompt_builder.role_definition = \
-    RoleDefinition(
-        "You are an advanced expert mathematical calculator whose job it is to "
-        "perform calculations.\n"
-        "You must reason step-by-step to determine the best course of action. "
-        "If a user's request requires "
-        "multiple steps or tools, you must break it down and execute them "
-        "sequentially.")
+
+# Set the agent's role:
+planner.prompt_builder.role_definition = RoleDefinition(
+    "Always compute with a tool rather than from memory, and write the final answer on a "
+    "single line of plain text: no LaTeX, no backslashes, no markup; write pi as pi and "
+    "powers as x**2."
+)
 \end{lstlisting}
 
 \subsection{Teaching the Agent New Tricks (Changing the Examples)}\label{teaching-the-agent-new-tricks-changing-the-examples}
@@ -283,21 +281,20 @@ If you are building an agent for a complex task that requires a specific
 sequence of actions, the best way to teach it is by example. fairlib
 ships no examples, so you add your own.
 
-An Example holds an optional user request and the steps of its run, built
-from the same values a run commits to its session log: a ToolCallBatch
+An Example holds an optional user request and the steps of its run. The steps
+are the same values a run commits to its session log: a ToolCallBatch
 (a Thought and its Actions), the Observation that answers each call, and a
 FinalAnswer. You never write the reply format yourself. The planner renders
-every example in the reply format of the path a call takes, with the same
-render\_step and render\_observation that write the session history, so the
-example shows the model exactly the turns it is asked to write, and
-switching a planner from JSON\_ACTION to KEY\_VALUE re-renders every
-example. An example may also open on an Observation (a run already under
+every example with the same render\_step and render\_observation that write
+the session history. So the example shows the model exactly the turns it is
+asked to write. A planner built with KEY\_VALUE renders the same examples in
+key-value lines. An example may also open on an Observation (a run already under
 way) and end on a call.
 
 \begin{lstlisting}[language=Python]
 from fairlib import Action, Example, Observation, Thought, ToolCallBatch
 
-# Add a new, custom example
+# Add a new, custom example. The registry holds price_lookup and weather tools.
 planner.prompt_builder.examples.append(
     Example(
         "Find the price of Bitcoin and tell me the weather in that city.",
@@ -326,33 +323,38 @@ planner.prompt_builder.examples.append(
 \end{lstlisting}
 
 PromptBuilder.set\_example(name, user, steps) adds a named example, or
-replaces the one with that name, and remove\_example(name) removes it. When
-the prompt is rendered (on every call, and in render\_system\_prompt()),
-a stale example is refused with ConfigurationError before any model call.
-The PromptBuilder refuses a call or an observation that names a tool its
-catalog (the registry's tools, from add\_tool\_registry) does not hold, and
-an input the tool's input\_schema refuses; the planner refuses a step whose
-turn its own reader does not read back as the same step.
+replaces the one with that name. remove\_example(name) removes it. The planner
+checks every example each time it renders the prompt: on every call, and in
+planner.render\_system\_prompt(). A bad example raises ConfigurationError
+before any model call. The PromptBuilder refuses a call or an observation that
+names a tool its catalog does not hold. It also refuses an input that the
+tool's input\_schema refuses. The planner refuses a step that its own reader
+does not read back as the same step.
 
 \section{From Thought to Action: The ToolExecutor}\label{from-thought-to-action-the-toolexecutor}
 
 Once the Planner produces its actions, the SimpleAgent passes them to
-ToolExecutor.aexecute\_batch (core/tool\_executor.py), inside the
-executor's run. For each call it finds the tool in the ToolRegistry,
-validates the input against the tool's input\_schema, (optionally)
-screens it with the SecurityManager, awaits the tool's acall, and turns
-a failure into a typed ToolInvocationError.
+ToolExecutor.aexecute\_batch (core/tool\_executor.py). For each call the
+executor finds the tool in the ToolRegistry and validates the input against
+the tool's input\_schema. It runs the configured authorizers. When it has a
+SecurityManager, it also runs the manager's checks. Then it awaits the tool's
+acall. Adjacent calls whose tools declare READ\_ONLY or EXTERNAL\_READ may run
+at the same time. The setting tool\_dispatch.parallel\_read\_only (on by
+default) allows this. Every other call runs alone, in order. A failed call
+never raises out of the batch. It becomes a ToolCallResult that carries a
+typed ToolInvocationError, and its observation is the error's text. A call
+refused for security is the exception: SimpleAgent raises the refusal instead
+of observing it.
 
 \subsection{Completing the Loop: Memory and Observation}\label{completing-the-loop-memory-and-observation}
 
-The ToolExecutor's output (the result) is wrapped in an observation
-message. The planner builds it (ReActPlanner.render\_observation returns
-Message.user(observation\_text(tool\_name, observation))), so the result
-sits in a block that names its tool and
-closes, \texttt{<observation tool="NAME">} to \texttt{</observation>},
-and the SimpleAgent appends it to its session log. This observation
+The agent stores each result as an Observation in its session log. The planner
+renders it for the model: ReActPlanner.render\_observation returns
+Message.user(observation\_text(tool\_name, observation)). So the result sits
+in a block that names its tool and closes, from
+\texttt{<observation tool="NAME">} to \texttt{</observation>}. This observation
 becomes the key piece of new information for the Planner
-in the \emph{next} loop iteration, allowing the agent to react to the
+in the \emph{next} loop iteration. It lets the agent react to the
 results of its actions.
 
 
@@ -381,6 +383,8 @@ mysterious.
 
 \section{Try This Next}\label{ch02-try-this-next}
 
-Take the single-agent calculator demo and instrument it. Print the planner
-output, the selected tool, the observation, and the session log's transcript after each
-step. That one exercise turns this chapter from theory into working intuition.
+Take the single-agent calculator demo and instrument it. Print
+planner.render\_system\_prompt() before the run. After the run, print each
+message of agent.transcript.messages: the planner's steps, the selected tools
+and the observations. That one exercise turns this chapter from theory into
+working intuition.
