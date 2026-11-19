@@ -123,7 +123,23 @@ nav:
       - Events and errors: concepts/events.md
       - Security: concepts/security.md
   - How-to:
-      - How-to guides: how-to/index.md
+      - how-to/index.md
+      - Add a tool: how-to/add-a-tool.md
+      - Swap a model: how-to/swap-a-model.md
+      - Tune the planner: how-to/tune-the-planner.md
+      - Use MCP tools: how-to/use-mcp-tools.md
+      - Give file access: how-to/give-file-access.md
+      - Add RAG: how-to/add-rag.md
+      - Manage memory: how-to/manage-memory.md
+      - Persist sessions: how-to/persist-sessions.md
+      - Subscribe to events: how-to/subscribe-to-events.md
+      - Validate and retry: how-to/validate-and-retry.md
+      - Track usage and cost: how-to/track-usage-and-cost.md
+      - Harden input: how-to/harden-input.md
+      - Build a team: how-to/build-a-team.md
+      - Grade with agents: how-to/grade-with-agents.md
+      - Evaluate an agent: how-to/evaluate-an-agent.md
+      - Run conformance: how-to/run-conformance.md
   - Tutorials:
       - Your first agent: tutorials/first-agent.md
   - API reference:

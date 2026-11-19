@@ -441,8 +441,9 @@
   background-color: var(--fair-n-ink) !important;
 }
 
-.md-typeset .admonition :is(a, code),
-.md-typeset details :is(a, code) {
+/* Inline code and links take the notice ink; a code block keeps the .code-box ink. */
+.md-typeset .admonition :is(a, :not(pre) > code),
+.md-typeset details :is(a, :not(pre) > code) {
   color: inherit;
 }
 

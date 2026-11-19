@@ -282,11 +282,7 @@ asyncio.run(check_file_writer())
 1.  A call that must succeed.
 2.  A call the tool must refuse with `ToolInvocationError`.
 
-The report gives each check one line: passed, failed, not applicable, or not observed.
-A report with a check not observed says "not proven" rather than "conforms".
-For the file writer, the `observation_backstop` check is not observed.
-That check needs an observation long enough to cut.
-The file writer's observation is only 44 characters.
+[How to run conformance](../how-to/run-conformance.md#3-read-the-report) shows how to read the report.
 
 Awaiting `acall` directly skips every check the executor makes.
 

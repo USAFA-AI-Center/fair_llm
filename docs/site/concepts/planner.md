@@ -197,3 +197,7 @@ print(report.render())
 
 The suite builds the planner as `MyPlanner(llm, tool_registry)`.
 The report gives each check of the contract one line.
+
+The demo [`demo_custom_planner.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/demos/planner/demo_custom_planner.py) writes a whole working planner, `LinePlanner`.
+Its model replies with one line, and the demo proves it with this suite before an agent runs it.
+[How to tune the planner](../how-to/tune-the-planner.md#6-or-write-your-own-planner) walks its parts.
