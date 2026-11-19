@@ -83,8 +83,6 @@ tool_name: simple_calculator
 tool_input: {"expression": "45 * 11"}
 ```
 
-The key-value format suits a small model that struggles to write a whole JSON reply on every turn.
-
 The second setting, `max_actions_per_turn`, bounds the tool calls in one reply.
 The default is 1.
 Above 1, a JSON reply may hold an `"actions"` array of up to that many independent calls.

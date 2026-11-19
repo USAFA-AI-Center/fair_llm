@@ -141,6 +141,23 @@ nav:
       - Evaluate an agent: how-to/evaluate-an-agent.md
       - Run conformance: how-to/run-conformance.md
   - Tutorials:
+      - tutorials/index.md
       - Your first agent: tutorials/first-agent.md
+      - Custom tools: tutorials/custom-tools.md
+      - Models and adapters: tutorials/models.md
+      - Persistence: tutorials/persistence.md
+      - The planner: tutorials/planner.md
+      - Events and traces: tutorials/events.md
+      - Multi-agent teams: tutorials/multi-agent.md
+      - Memory: tutorials/memory.md
+      - Retrieval (RAG): tutorials/rag.md
+      - Reliability: tutorials/reliability.md
+      - Evaluation: tutorials/evaluation.md
+      - Usage and cost: tutorials/usage-telemetry.md
+      - Security: tutorials/security.md
+      - File tools: tutorials/file-tools.md
+      - MCP: tutorials/mcp.md
+      - Autograders: tutorials/autograders.md
+      - Conformance: tutorials/conformance.md
   - API reference:
       - Agent and planner contracts: reference/agent-and-planner.md
