@@ -33,7 +33,7 @@ concurrency:
 jobs:
   unit-tests:
     name: unit-tests
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +54,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       - name: Install from the lock
@@ -70,7 +70,7 @@ jobs:
 
   slim-install-tests:
     name: slim-install-tests
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -90,7 +90,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       # The base install and pytest, nothing else, at their locked versions;
@@ -111,7 +111,7 @@ jobs:
 
   package-smoke:
     name: package-smoke
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -131,7 +131,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       - name: Install the build and test tools from the lock
@@ -145,7 +145,7 @@ jobs:
   extra:
     name: extra-${{ matrix.extra }}
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -216,7 +216,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       - name: Install the extra and the test tools from the lock
@@ -234,7 +234,7 @@ jobs:
   resolution:
     name: resolution-${{ matrix.resolution }}
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     strategy:
       fail-fast: false
       matrix:
@@ -258,7 +258,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       - name: Resolve the ranges (${{ matrix.resolution }})
@@ -275,7 +275,7 @@ jobs:
   standalone-security:
     name: standalone-security
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -285,7 +285,7 @@ jobs:
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version-file: uv.lock
-          enable-cache: true
+          enable-cache: auto
           cache-dependency-glob: uv.lock
 
       # The recipe needs no Python of its own: uv installs the managed CPython.

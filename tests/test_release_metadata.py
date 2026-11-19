@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SUPPORTED = ("3.11", "3.12", "3.13", "3.14")
 REQUIRES_PYTHON = ">=3.11"
 
+SWITCHABLE_RUNNER = "${{ fromJSON(vars.CI_RUNS_ON || '\"ubuntu-24.04\"') }}"
+HOSTED_ONLY = {"publish.yml"}
+
 
 def _pyproject() -> dict:
     with (ROOT / "pyproject.toml").open("rb") as handle:
@@ -232,8 +235,13 @@ def test_every_job_runs_on_the_pinned_runner() -> None:
     from tests.github_expressions import workflow, workflow_names
 
     for name in workflow_names():
+        allowed = (
+            {"ubuntu-24.04"}
+            if name in HOSTED_ONLY
+            else {"ubuntu-24.04", SWITCHABLE_RUNNER}
+        )
         for job_id, job in workflow(name)["jobs"].items():
-            assert job["runs-on"] == "ubuntu-24.04", (name, job_id)
+            assert job["runs-on"] in allowed, (name, job_id)
 
 
 def test_every_workflow_concurrency_group_is_its_own_and_only_supersedes() -> None:
