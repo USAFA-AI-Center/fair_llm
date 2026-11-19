@@ -8,6 +8,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ## [Unreleased]
 
+### Added
+- The `docs` extra installs the tools that build the documentation site: `mkdocs`, `mkdocs-material` and `mkdocstrings` with its Python handler. `mkdocs build` reads `mkdocs.yml` at the repository root. `all` does not include it.
+
 ## [1.0.0] - 2026-11-17
 
 ### Added

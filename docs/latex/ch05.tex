@@ -147,8 +147,8 @@ the language model work together.
   \textbf{modules/agent/worker\_tool.py} and
   \textbf{worker\_manager.py}: multi-agent teams as tools.
   WorkerAgentTool wraps a worker agent as a tool. build\_worker\_manager
-  builds a SimpleAgent over those tools. One manager turn can then delegate
-  to several workers at once.
+  builds a SimpleAgent over those tools. Workers declared READ\_ONLY or
+  EXTERNAL\_READ can run side by side in one manager turn.
   The manager is an ordinary SimpleAgent: a delegation is a tool call.
 \end{itemize}
 

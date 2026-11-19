@@ -43,22 +43,22 @@ python demos/getting_started/demo_single_agent_calculator.py
 Ask the agent "What is (100 + 50) / 25?".
 The agent runs the ReAct (Reason + Act) cycle:
 
-1.  **Plan.** The planner sees that the task needs exact arithmetic. It decides to use `simple_calculator`, the calculator tool.
-2.  **Act.** The planner emits an `Action` that names the tool and gives it the expression as input.
-3.  **Execute.** The `ToolExecutor` finds the calculator in the registry and awaits its `acall()` method.
-4.  **Observe.** The calculator returns a result that renders as "The result of '(100 + 50) / 25' is 6". The agent stores it as an observation in its session log.
-5.  **Plan again.** The planner sees the observation and has what it needs. It emits a `FinalAnswer`.
-6.  **Respond.** The agent returns the final text to the user.
+1.  **Plan.** The planner sends the conversation and the tool catalog to the model. The model sees that the task needs exact arithmetic and chooses `simple_calculator`.
+2.  **Act.** The planner returns a `ToolCallBatch`: a Thought and one `Action`. The Action names the tool and gives it the expression as input.
+3.  **Execute.** The `ToolExecutor` finds the calculator in the registry, checks the input against its schema, and awaits its `acall()` method.
+4.  **Observe.** The calculator returns a result that renders as "The result of '(100 + 50) / 25' is 6". The agent appends the step and this observation to its session log.
+5.  **Plan again.** The planner calls the model again, with the observation in the conversation. The model has what it needs, so the planner returns a `FinalAnswer`.
+6.  **Respond.** `arun` returns the answer text to the user.
 
 The [agent loop](../concepts/agent-loop.md) page follows each of these steps through the code.
 
 ## Try this next
 
-Change one thing at a time, and watch how the agent's behavior changes:
+Run the demo, then change one thing at a time:
 
 1. Change the role definition.
 2. Add a second tool.
-3. Switch the planner's reply format, if your model supports it.
+3. Observe how the agent's behavior changes.
 
 !!! tip "See what the model reads"
     Print `planner.render_system_prompt()` before the run.

@@ -21,21 +21,22 @@ context would overflow the model's context window and pay for every token. A
 memory design decides three things: what the model reads, what it can search,
 and what it keeps for later.
 
-This chapter covers each memory tier fairlib ships. It starts with the context
+This chapter covers each of those components. It starts with the context
 of a single conversation and moves to persistent, per-user knowledge. You will
 see how an agent chooses what to remember. The chapter ends with a blueprint
 for managed forgetting, which keeps a knowledge base relevant over time. You
 build that part from the delete calls fairlib ships.
 
-\section{The Two Tiers of Memory in fairlib}\label{the-two-tiers-of-memory-in-fair}
+\section{Conversation and Knowledge in fairlib}\label{ch09-conversation-and-knowledge}
 
-fairlib divides memory into two tiers. Each tier serves a distinct purpose and
-lives in its own modules.
+This section covers the first two ideas: the conversation and the knowledge a
+retriever searches. Each serves a distinct purpose and lives in its own
+modules. The long-term memory comes later, under Dynamic Memory.
 
 \subsection{Short-Term Memory: The Conversational Context}\label{short-term-memory-the-conversational-context}
 
-This tier is the agent's working memory. It holds the context of the ongoing
-conversation. It lets an agent resolve pronouns, follow a multi-step
+Short-term memory is the agent's working memory. It holds the context of the
+ongoing conversation. It lets an agent resolve pronouns, follow a multi-step
 instruction, and remember what was said a few turns ago.
 
 \begin{itemize}
@@ -115,9 +116,9 @@ Pass \texttt{SummarizingCompactor(llm)} in place of the window to keep a
 summary of what leaves the view. demos/memory/demo\_pinned\_messages.py runs
 that version against a real model.
 
-\subsection{Long-Term Memory: The Knowledge Library (RAG)}\label{long-term-memory-the-knowledge-library-rag}
+\subsection{Retrieval: The Knowledge Library (RAG)}\label{ch09-retrieval-knowledge-library}
 
-This tier holds the agent's knowledge. It is the library the agent consults to
+Retrieval holds the agent's knowledge. It is the library the agent consults to
 answer questions, verify facts, and ground its answers in a source. fairlib
 builds it as a Retrieval-Augmented Generation (RAG) pipeline. The pipeline is a
 chain of components, each behind its own interface:

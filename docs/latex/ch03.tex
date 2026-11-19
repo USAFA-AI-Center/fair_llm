@@ -123,20 +123,15 @@ afford to buy.''
 \def\labelenumi{\arabic{enumi}.}
 \item
   \textbf{Manager's First Turn:} The manager's model sees the
-  two-part request and the two worker tools.
-
-  \begin{itemize}
-  \item
-    \textbf{Thought:} ``I need the price of Bitcoin first. The researcher
-    is described as a specialist for finding real-time information.''
-  \item
-    \textbf{Action:}
+  two-part request and the two worker tools. The manager's planner
+  allows several actions per turn, so each reply holds a thought and an
+  actions array. The price comes first, so this reply holds one action:
 \begin{lstlisting}[language=JSON,numbers=none,xleftmargin=0pt]
-{"tool_name": "researcher",
- "tool_input": {
-  "subtask": "Find the current price of one Bitcoin."}}
+{"thought": "I need the price of Bitcoin first.",
+ "actions": [{"tool_name": "researcher",
+   "tool_input": {
+    "subtask": "Find the current price of one Bitcoin."}}]}
 \end{lstlisting}
-  \end{itemize}
 \item
   \textbf{Researcher's Turn:} The executor calls the researcher tool.
   The researcher has only a search tool you write. It runs its own ReAct
@@ -148,26 +143,25 @@ afford to buy.''
   turn: \texttt{<observation tool="researcher">} The current price of
   Bitcoin is \$65,000 USD. \texttt{</observation>}
 
-  \begin{itemize}
-  \item
-    \textbf{Thought:} ``I have the price. The analyst is described as a
-    specialist for calculations.''
-  \item
-    \textbf{Action:}
+  The manager replies:
 \begin{lstlisting}[language=JSON,numbers=none,xleftmargin=0pt]
-{"tool_name": "analyst",
- "tool_input": {"subtask": "Calculate 5000 / 65000."}}
+{"thought": "I have the price. The analyst does the math.",
+ "actions": [{"tool_name": "analyst",
+   "tool_input": {"subtask": "Calculate 5000 / 65000."}}]}
 \end{lstlisting}
-  \end{itemize}
 \item
   \textbf{Analyst's Turn:} The analyst calls simple\_calculator, which
   returns ``The result of '5000 / 65000' is 0.07692307692307693''. The
   analyst's final answer reports that value.
 \item
   \textbf{Manager's Final Turn:} With that observation in its log, the
-  manager answers: \{"tool\_name": "final\_answer",
-  "tool\_input": \{"text": "With \$5,000 at \$65,000 per Bitcoin, you
-  can afford approximately 0.0769 Bitcoins."\}\}
+  manager answers. The final answer is the only action of its turn:
+\begin{lstlisting}[language=JSON,numbers=none,xleftmargin=0pt]
+{"thought": "I have the answer.",
+ "actions": [{"tool_name": "final_answer",
+   "tool_input": {
+    "text": "You can afford about 0.0769 Bitcoins."}}]}
+\end{lstlisting}
 \end{enumerate}
 
 Each agent does only the part of the task it is built for.
@@ -295,8 +289,8 @@ class HelpDeskAnswer(BaseModel):
   feedback. SimpleAgent.arun owns the retries: a rejected answer is
   rewritten with that feedback, the tool work already done is kept, and
   ValidatorRejectedError is raised when no attempt passes within
-  max\_retries. A validator that raises ends the run with
-  ValidatorError.
+  max\_retries. A validator that raises a fairlib error ends the run
+  with that error. Any other exception ends it with ValidatorError.
 \end{itemize}
 
 

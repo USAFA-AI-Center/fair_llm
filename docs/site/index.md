@@ -3,7 +3,7 @@ hide:
   - toc
 ---
 
-<!-- guide: intro "Introduction: From Language Models to Autonomous Agents"; ch01 "Introducing fairlib", "The Anatomy of a fairlib Agent"; install facts from pyproject.toml -->
+<!-- guide: intro "Introduction"; ch01 "Introducing fairlib", "The Anatomy of a fairlib Agent"; install facts from pyproject.toml -->
 
 # fairlib
 
@@ -13,8 +13,8 @@ That structure includes an execution loop, tool selection, memory and prompt com
 The model supplies reasoning ability, and the surrounding software supplies discipline.
 
 fairlib comes from the Falcon AI Research Lab (FAIR).
-The same agent can run on OpenAI, Anthropic, Ollama, Hugging Face models and other adapters.
-You add tools, swap planners or change model providers without rewriting the rest.
+The same agent can run on OpenAI, Anthropic, Gemini, Ollama and Hugging Face models.
+You add tools, write your own planner or change model providers without rewriting the rest.
 
 <div class="grid cards" markdown>
 
