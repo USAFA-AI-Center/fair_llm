@@ -72,6 +72,18 @@ markdown_extensions:
       base_path: !relative $config_dir
       check_paths: true
 
+# Under --strict, a broken link, an absolute link, a missing anchor or a page left out of the nav fails the build.
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
 plugins:
   - search
   - mkdocstrings:
@@ -97,7 +109,9 @@ plugins:
 nav:
   - Get started:
       - Overview: index.md
-      - Install and first agent: get-started/install.md
+      - Install: get-started/install.md
+      - Quickstart: get-started/first-agent.md
+      - Provider keys: get-started/provider-keys.md
   - Concepts:
       - The agent loop: concepts/agent-loop.md
   - How-to:

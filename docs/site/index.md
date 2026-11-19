@@ -22,9 +22,9 @@ You add tools, write your own planner or change model providers without rewritin
 
     ---
 
-    Install the package and run a first agent.
+    Install the package, run a first agent and set your provider keys.
 
-    [:octicons-arrow-right-24: Get started](get-started/install.md)
+    [:octicons-arrow-right-24: Install](get-started/install.md)
 
 -   :material-sync:{ .lg .middle } __Concepts__
 
@@ -91,4 +91,6 @@ It needs Python 3.11 or later.
     The `all` extra installs every provider and feature extra.
 
 Extras combine, as in `pip install "fair-llm[openai,rag]"`.
-The other extras are `grammar`, `rag`, `documents`, `mcp` and `math`.
+[Install](get-started/install.md) lists every extra, the git clone with the demos, and the settings file.
+The [Quickstart](get-started/first-agent.md) builds the smallest agent.
+[Provider keys](get-started/provider-keys.md) sets the keys and picks the model.
