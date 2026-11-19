@@ -180,7 +180,7 @@ class MyPlanner(AbstractPlanner):
 A planner that owns a model also overrides the `llm` property.
 A planner that offers tools overrides the `tool_registry` property.
 The docstrings of `AbstractPlanner` state the full contract.
-The [API reference](../reference/agent-and-planner.md) renders them.
+The [API reference](../reference/interfaces.md#fairlib.core.interfaces.planner.AbstractPlanner) renders them.
 
 Prove a planner with its conformance suite before an agent runs it:
 

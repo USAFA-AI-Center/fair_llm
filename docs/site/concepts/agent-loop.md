@@ -183,4 +183,4 @@ When an agent misbehaves, walk through the loop in order:
 
 To answer the second question, read the exact prompt and each request, as the [Prompts](prompts.md#read-the-exact-context) page shows.
 
-The contracts behind the loop are in the [API reference](../reference/agent-and-planner.md).
+The contracts behind the loop are in the [API reference](../reference/interfaces.md).

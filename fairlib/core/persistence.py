@@ -100,7 +100,7 @@ def strict_json_data(value: object, *, what: str) -> Any:
     deeper than MAX_JSON_DEPTH (the value itself is level 1), so a writer
     can write it and read it back equal. Each value is classified by its
     real type and read through the base type's own methods (dict.items,
-    list.copy, str.__str__, int.__int__, float.__float__), so none of the
+    list.copy, and the str, int and float conversions), so none of the
     value's own methods runs, and a subclass of a JSON type is copied as the
     base value it stores. A list is copied as it stands at one moment. This
     is the verify half of convert-then-verify: a writer converts its own

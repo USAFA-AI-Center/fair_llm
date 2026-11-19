@@ -9,7 +9,11 @@ project follows Semantic Versioning 2.0.0 as
 ## [Unreleased]
 
 ### Added
-- The `docs` extra installs the tools that build the documentation site: `mkdocs`, `mkdocs-material` and `mkdocstrings` with its Python handler. `mkdocs build` reads `mkdocs.yml` at the repository root. `all` does not include it.
+- The `docs` extra installs the tools that build the documentation site: `mkdocs`, `mkdocs-material`, `mkdocstrings` with its Python handler, and `mkdocs-gen-files`. `mkdocs build` reads `mkdocs.yml` at the repository root. `all` does not include it.
+- The site's API reference covers every name in `fairlib.__all__`, one page per topic. `docs/gen_reference.py` writes the pages from the source docstrings during the build.
+
+### Changed
+- `fairlib/core`, `fairlib/core/interfaces`, `fairlib/utils`, `fairlib/modules` and the packages under `fairlib/modules` that had none hold an empty `__init__.py`, so each is a regular package. Every public import path and every name in `fairlib.__all__` stays the same, and the wheel holds the same files plus these.
 
 ## [1.0.0] - 2026-11-17
 

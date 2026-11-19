@@ -69,7 +69,7 @@ class FileCostLedger(AbstractCostLedger):
     lock or the write refuses raises DayLedgerBusyError.
 
     An apply that a busy or failing write cannot land goes to a file of its own in
-    <path>.deferred/, durable, and answers totals that include it; when that file
+    the folder named for the ledger's path plus .deferred, durable, and answers totals that include it; when that file
     cannot be written it raises DayLedgerBusyError. The next write of any process
     folds each such file into the ledger exactly once, on the day it was written
     for (see _fold_side_files). The ledger records the files it folded under the

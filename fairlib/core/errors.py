@@ -128,7 +128,7 @@ class FairlibError(Exception):
     """Base class for all framework-raised errors.
 
     Rendering never raises an Exception. The message can come from a tool
-    or a plugin, and a message whose __str__ raises or lies would otherwise
+    or a plugin, and a message whose string conversion raises or lies would otherwise
     turn a typed error into an untyped one at the first f-string or log
     line that formats it; the result is always an exact str.
     """
@@ -1122,7 +1122,7 @@ class CapabilityDeniedError(FairlibError):
     def published_on(self, bus: object) -> bool:
         """Whether this denial was already published on bus.
 
-        A subclass that never ran this class's __init__ has published
+        A subclass that never ran this class's constructor has published
         nowhere.
         """
         return id(bus) in self.__dict__.get("_published_bus_ids", frozenset())
@@ -1418,8 +1418,8 @@ class ValidatorRejectedError(FairlibError):
 
     Attributes:
         last_response: The response rejected on the final attempt. It is the
-            content the validator gated against, so treat it as sensitive;
-            __str__ includes only last_feedback.
+            content the validator gated against, so treat it as sensitive.
+            The error's message carries last_feedback, never last_response.
         last_feedback: The validator's feedback on the final attempt.
         attempt_count: Total attempts made, equal to max_retries + 1.
     """
@@ -1441,7 +1441,7 @@ class ValidatorRejectedError(FairlibError):
 
 
 class ValidatorError(FairlibError):
-    """Raised when the consumer-supplied validator itself raises; the cause is on __cause__.
+    """Raised when the consumer-supplied validator itself raises; that exception is its cause.
 
     The retry loop aborts because a raising validator is a consumer bug, not
     a signal to retry.
@@ -1456,7 +1456,7 @@ class ValidatorError(FairlibError):
 
 
 class ActionVerificationError(FairlibError):
-    """Raised when the consumer-supplied action verifier itself raises; the cause is on __cause__ and the run aborts.
+    """Raised when the consumer-supplied action verifier itself raises; that exception is its cause and the run aborts.
 
     Attributes:
         step: Agent loop step when the verifier raised.
@@ -1470,7 +1470,7 @@ class ActionVerificationError(FairlibError):
 
 
 class LifecycleHookError(FairlibError):
-    """Raised when a lifecycle hook raises anything but a FairlibError, or answers what its point does not allow; a raise is on __cause__.
+    """Raised when a lifecycle hook raises anything but a FairlibError, or answers what its point does not allow; a raised exception is its cause.
 
     It ends the run; a FairlibError the hook raises ends it too, as raised. A
     post-tool hook's fault ends it before the step commits, so the session log
@@ -1488,7 +1488,7 @@ class LifecycleHookError(FairlibError):
 
 
 class ContextProviderError(FairlibError):
-    """Raised when a context provider raises anything but a FairlibError; the cause is on __cause__ and the run aborts.
+    """Raised when a context provider raises anything but a FairlibError; that exception is its cause and the run aborts.
 
     Attributes:
         provider_id: The id of the provider that raised.
@@ -1563,7 +1563,7 @@ class AuthorizationDeniedError(FairlibError):
     """Raised when an authorizer denies a tool call with Deny(reason, ends_run=True).
 
     The executor marks it as a security refusal and settles the call with it
-    as its error's __cause__ (ToolCallResult.security_refusal), so the run
+    as its error's cause (ToolCallResult.security_refusal), so the run
     ends with it, the model never reads it, and a worker's refusal ends the
     run that delegated to the worker.
 

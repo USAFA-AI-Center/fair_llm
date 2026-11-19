@@ -1204,12 +1204,12 @@ class SimpleAgent(AbstractAgent):
                 attempt_count.
             ValidatorError: when the consumer-supplied validator itself
                 raises a non-FairlibError exception, which ends the retry
-                loop. Original exception preserved on __cause__. A validator
+                loop. The original exception is its cause. A validator
                 that raises a FairlibError subtype propagates unwrapped.
             ActionVerificationError: when the consumer-supplied action
                 verifier itself raises a non-FairlibError exception, or
-                returns a malformed VerificationResult. Original
-                exception preserved on __cause__ when wrapping. A
+                returns a malformed VerificationResult. The original
+                exception is its cause when it wraps one. A
                 verifier that raises a FairlibError subtype propagates
                 unwrapped. Aborts the run without further steps.
             LifecycleHookError: when a lifecycle hook raises a

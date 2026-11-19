@@ -54,9 +54,9 @@ You add tools, write your own planner or change model providers without rewritin
 
     ---
 
-    The contracts you implement, rendered from their docstrings.
+    Every name fairlib exports, rendered from its docstrings.
 
-    [:octicons-arrow-right-24: API reference](reference/agent-and-planner.md)
+    [:octicons-arrow-right-24: API reference](reference/index.md)
 
 </div>
 

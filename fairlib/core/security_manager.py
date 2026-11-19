@@ -245,7 +245,7 @@ class SecurityManager:
     under a ComputeBounds. That is a resource bound, not isolation. A BOUNDED
     child runs as the same user with no isolation; it can read the user's files,
     SSH keys and .env; read the parent's environment through
-    /proc/<ppid>/environ; open any socket, including a reachable docker.sock;
+    /proc/PPID/environ; open any socket, including a reachable docker.sock;
     signal or kill the agent; and escape the group kill by leaving the process
     group, with setpgid() or setsid(). RLIMIT_CPU is per process, not per tree;
     the number of processes and threads the child's tree holds is bounded only

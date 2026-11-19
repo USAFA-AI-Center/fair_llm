@@ -86,13 +86,15 @@ validation:
 
 plugins:
   - search
+  # The API reference pages come from docs/gen_reference.py, which reads fairlib.__all__.
+  - gen-files:
+      scripts:
+        - docs/gen_reference.py
   - mkdocstrings:
       handlers:
         python:
-          # fairlib/core and fairlib/modules hold no __init__.py, and griffe loads no
-          # namespace package inside a regular one. So a page names a module from
-          # inside fairlib/, as core.interfaces.agent.
-          paths: [fairlib]
+          # A page names an object by its full path, as fairlib.core.interfaces.agent.AbstractAgent.
+          paths: [.]
           options:
             # fairlib docstrings are plain prose, with Google-style sections where a
             # docstring has them.
@@ -160,4 +162,21 @@ nav:
       - Autograders: tutorials/autograders.md
       - Conformance: tutorials/conformance.md
   - API reference:
-      - Agent and planner contracts: reference/agent-and-planner.md
+      - reference/index.md
+      - reference/interfaces.md
+      - reference/agents.md
+      - reference/prompts.md
+      - reference/tools.md
+      - reference/models.md
+      - reference/usage.md
+      - reference/memory.md
+      - reference/sessions.md
+      - reference/events.md
+      - reference/errors.md
+      - reference/security.md
+      - reference/orchestration.md
+      - reference/types.md
+      - reference/configuration.md
+      - reference/conformance.md
+      - reference/evaluation.md
+      - reference/utilities.md

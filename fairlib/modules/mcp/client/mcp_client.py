@@ -72,7 +72,6 @@ else:
 # the mcp package; the Streamable HTTP client is missing from older releases.
 if TYPE_CHECKING:
     import httpx
-
     from mcp.client.streamable_http import streamable_http_client
 
     STREAMABLE_HTTP_AVAILABLE = True

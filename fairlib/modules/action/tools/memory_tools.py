@@ -38,11 +38,13 @@ class RecallInput(BaseModel):
 class RememberTool(AbstractTool):
     """Keeps a fact in a long-term memory, stamped with the run that kept it.
 
-    The message carries the call's run_id and taint as metadata, so
-    memory.forget({"run_id": ...}) or forget({"taint": "untrusted"}) undoes
-    what one run, or every tainted run, kept. It is MUTATING: an authorizer
-    that refuses mutating calls in a tainted run refuses it once anything
-    untrusted, a recall included, has reached the run.
+    The message carries the call's run_id and the run's taint as metadata.
+    The taint is clean, unknown or untrusted, and unknown counts as tainted.
+    So memory.forget({"run_id": ...}) undoes what one run kept, and
+    forget({"taint": "untrusted"}) undoes what every untrusted run kept. It
+    is MUTATING: an authorizer that refuses mutating calls in a tainted run
+    refuses it once anything untrusted, a recall included, has reached the
+    run.
     """
 
     name = "remember"

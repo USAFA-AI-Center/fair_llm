@@ -2173,10 +2173,10 @@ class TestWhatAnIsolatedRequestCarries:
         package = Path(confinement.FAIRLIB_ROOT)
         origins = seen["origins"]
         assert origins["read_dirs"] == [str(package / "modules" / "security")]
-        # fairlib.modules is a namespace package: it has no __init__ file.
+        # The security package's own __init__ file lies inside its granted directory.
         assert [
             path for path in origins["read_files"] if path != "/etc/ld.so.cache"
-        ] == [str(package / "__init__.py")]
+        ] == [str(package / "__init__.py"), str(package / "modules" / "__init__.py")]
         assert origins["list_dirs"] == [
             str(package),
             str(package / "modules"),

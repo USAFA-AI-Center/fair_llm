@@ -430,7 +430,7 @@ class ToolCallResult:
             a failed call and for an output that returns none.
 
     A call refused for security settles like any failed call, with the
-    refusal as its error's __cause__; security_refusal reads it. That is a
+    refusal as its error's cause; security_refusal reads it. That is a
     CapabilityAttenuationError (a manager bound wider than the bag already
     bound, a nested agent's refusal, a worker bag wider than its parent),
     or a FairlibError fairlib marked as a security refusal: the
@@ -527,7 +527,7 @@ class ToolCallResult:
     def security_refusal(self) -> Optional[FairlibError]:
         """The security refusal this call was refused with, else None.
 
-        It is the error's __cause__ when that is a CapabilityAttenuationError
+        It is the error's cause when that is a CapabilityAttenuationError
         by its real type, or a FairlibError fairlib marked as a security
         refusal for this call (the typed bag reader, the dispatch's refused
         security snapshot, its check of the tool's declarations, an

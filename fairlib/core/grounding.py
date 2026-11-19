@@ -159,7 +159,7 @@ class ExtractedCitation:
     """One citation span pulled from generated text.
 
     marker is what a citation of kind MARKER names: a marker of the context, or
-    the canonical [S<n>] form of what the grammar read. It is None for a URL, a
+    the canonical [Sn] form of what the grammar read. It is None for a URL, a
     DOI, and a marker group the grammar could not read.
     """
 
@@ -275,7 +275,7 @@ def escape_grounding_delimiters(text: str) -> str:
     """Neutralize what a retrieved passage could forge in a grounded block.
 
     It rewrites the delimiter tokens BEGIN_GROUNDED_SOURCES, END_GROUNDED_SOURCES
-    and END_SOURCE, in any case, and every marker of the [S<n>] family, in the
+    and END_SOURCE, in any case, and every marker of the numbered [Sn] family, in the
     grammar extract_citations reads, so [S1], [ s2 ], [S1, S3] and [S1-S3] do not
     survive as markers. A builder whose markers take another form neutralizes that
     form itself.
@@ -387,9 +387,9 @@ def extract_citations(
     """Extract markers, URLs, and DOIs from generated text, in left-to-right order.
 
     Each of markers occurring verbatim is a citation of that marker, the longest
-    first so one marker cannot match inside another. Only the [S<n>] family also
+    first so one marker cannot match inside another. Only the numbered [Sn] family also
     has a grammar, covering lists, ranges, optional whitespace and lowercase s,
-    and it reads as canonical [S<n>] markers. So an invented [S9] is extracted and
+    and it reads as canonical [Sn] markers. So an invented [S9] is extracted and
     a checker can call it not found, while an invented marker of another form is
     not seen. A span inside a larger URL match is not emitted twice.
     """
