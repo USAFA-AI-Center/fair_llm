@@ -3,146 +3,156 @@
 
 \section{How to Use This Addendum}\label{addendum-how-to-use}
 
-This addendum is best read when you already have a basic sense of FAIR but want
-one place where the full cognitive loop is spelled out carefully. It is
-especially useful for debugging, teaching, and explaining the framework to
-someone else. A good way to use it is to keep
-\texttt{modules/agent/simple\_agent.py} and
-\texttt{modules/planning/react\_planner.py} open while you read.
+This addendum is for a reader who already knows the parts of fairlib and
+wants the whole loop in one place. It follows one piece of data through
+an agent run, from the user's question to the final answer. It helps most
+when you debug an agent, teach the framework, or explain it to someone else.
+Keep these files open while you read:
+\texttt{modules/agent/simple\_agent.py},
+\texttt{modules/planning/react\_planner.py},
+\texttt{core/tool\_executor.py} and \texttt{core/session\_log.py}.
 
-
-It's important to understand the precise flow of information between the
-components that constitute an agent's "\emph{mind}."
-This process is not a single action but a multi-stage \textbf{data
-pipeline}, where raw information is progressively refined, enriched, and
-transformed into a final, actionable decision. This addendum provides a
-technical breakdown of the data handoffs between the \texttt{SimpleAgent},
-the \texttt{Planner}, the \texttt{PromptBuilder}, the \texttt{SessionLog}
-(its transcript), and the LLM.
+An agent's "\emph{mind}" is not one action. It is a \textbf{data pipeline}.
+Each stage takes data in a known shape and hands on data in another
+known shape. The question becomes a request. The request becomes a prompt.
+The model's reply becomes a parsed step. The step becomes tool calls, and
+their results become observations in the session log. This addendum names
+every one of those handoffs between the \texttt{SimpleAgent}, the
+\texttt{ReActPlanner}, the \texttt{PromptBuilder}, the model, the
+\texttt{ToolExecutor} and the \texttt{SessionLog}.
 
 \section{The Components of the Pipeline}\label{the-components-of-the-pipeline}
 
-Each component has a distinct role in processing information:
+Each component has one job in the pipeline:
 
 \begin{itemize}
 \item
-  \textbf{Message (The Data Packet)}: The \texttt{Message} object is the
-  fundamental unit of information in the framework. Every discrete event
-  in a conversation---a user's query, an
-  agent's internal reasoning, or the output from a
-  tool---is encapsulated in a Message object. This standardization is
-  critical for creating a consistent and reliable data flow.
+  \textbf{Message (the data packet)}: A \texttt{Message} is one turn the
+  model reads. It holds a role (system, user, assistant or tool) and its
+  content. The user's question is a Message, and so is the model's reply.
+  The session log does not store every turn as a Message, though. It
+  stores user turns and corrections as Messages. It stores each step of the
+  agent as a value: a \texttt{ToolCallBatch} (a \texttt{Thought} and its
+  \texttt{Action}s) or a \texttt{FinalAnswer}. It stores each tool result
+  as an \texttt{Observation}. The planner turns these values into Messages
+  each time the transcript is read.
 \item
-  \textbf{SessionLog (The Data Store)}: An
-  agent's SessionLog holds the session's records, which the agent reads
-  as its transcript, an ordered sequence of Message objects. It serves as the primary
-  data store for the current session, providing a complete and
-  chronological record of all Message packets generated during the
-  interaction. It is the single source of truth about the immediate
-  past.
+  \textbf{SessionLog (the data store)}: Every agent keeps its session in a
+  \texttt{SessionLog}. The log is append-only. Most of its records are commits
+  of the values above, plus records of each run's status and saved state.
+  The model reads the transcript, a view of the log. The
+  planner renders that view: \texttt{render\_step} writes each stored step
+  as an assistant turn, and \texttt{render\_observation} writes each
+  observation as a user turn. The log carries over from one arun to the
+  next, so it is the agent's memory of the session. With a compactor, the
+  view may replace older turns, and the log keeps the records.
 \item
-  \textbf{PromptBuilder (The Data Transformation Engine)}: The
-  \texttt{PromptBuilder} is a specialized component whose sole purpose is to
-  transform the transcript into a precisely formatted prompt
-  for the Language Model. It takes the agent's static
-  configuration (its role, tool definitions, and format instructions)
-  and combines it with the dynamic conversational transcript to construct
-  the final List[Message] that the LLM will consume. This formatting
-  step is arguably the most critical part of ensuring reliable agent
-  behavior.
+  \textbf{PromptBuilder (the prompt assembler)}: The \texttt{PromptBuilder}
+  holds the agent's prompt content: a \texttt{RoleDefinition},
+  \texttt{FormatInstruction}s and \texttt{Example}s. fairlib ships no role
+  and no examples, so you add your own. The planner adds two things on every
+  call: its own format rules, and the tool catalog generated from the
+  registry. You never write the tool catalog by hand. The builder then makes
+  the message list for the model: one system message, the history, and an
+  optional closing user turn. It joins adjacent user turns into one.
 \item
-  \textbf{Planner (The Pipeline Controller)}: The \texttt{ReActPlanner} is
-  the primary control unit and cognitive engine of the pipeline. It is
-  one class with two settings, its reply format (\texttt{reply\_format},
-  JSON by default, as in the walkthrough below) and the number of tool
-  calls one reply may hold (\texttt{max\_actions\_per\_turn}, 1 by
-  default). Its
-  ultimate responsibility is to \textbf{decide the
-  agent's next logical step} toward achieving the
-  user's goal. While it delegates the low-level data
-  formatting, its core function is to analyze the current context and
-  generate a plan. It accomplishes this through a clear sequence of
-  operations:
+  \textbf{Planner (the decision step)}: The \texttt{ReActPlanner} decides the
+  agent's next step. Two settings shape its replies, both fixed for its
+  lifetime. \texttt{reply\_format} is the reply format, JSON by default
+  (\texttt{JSON\_ACTION}), as in the walkthrough below.
+  \texttt{max\_actions\_per\_turn} is the most tool calls one reply may hold,
+  1 by default. The agent calls its \texttt{aplan} method once per step, and
+  aplan does three things:
 
   \begin{enumerate}
   \def\labelenumi{\arabic{enumi}.}
   \item
-    \textbf{Synthesize Context}: It initiates the process by sending the
-    current transcript to the PromptBuilder, requesting a fully
-    contextualized briefing for the LLM.
+    \textbf{Build the prompt}: It hands the history to its prompt builder,
+    with the format rules and the tool catalog attached.
   \item
-    \textbf{Generate a Plan}: It sends the resulting formatted data (the
-    prompt) to the LLM for processing, effectively asking the LLM to
-    generate the next Thought and Action based on the complete context.
+    \textbf{Call the model}: It sends the message list to its
+    \texttt{ChatModel} and reads the text of the reply. With streaming
+    on, it streams the reply and reads the same text.
   \item
-    \textbf{Formulate a Command}: It receives the raw text output from
-    the LLM and parses it into a structured, internal command---either a
-    (Thought, Action) tuple to continue the task or a FinalAnswer to
-    complete it. This act of parsing and structuring is what turns the
-    LLM's raw suggestion into an executable step for the
-    agent.
+    \textbf{Parse the reply}: It parses the text into a
+    \texttt{ToolCallBatch} or a \texttt{FinalAnswer}. A reply it cannot read
+    raises \texttt{PlannerParseError}. The correction the model reads
+    next holds the error's message.
   \end{enumerate}
+
+  The model chooses the tool. The planner only builds the prompt and parses
+  the reply.
 \item
-  \textbf{SimpleAgent (The Pipeline Orchestrator)}: The \texttt{SimpleAgent}
-  is the high-level orchestrator of the entire agentic process. Its arun
-  method is the entry point that triggers and manages the cognitive
-  pipeline. It directs the Planner when a decision is needed, passes the
-  Planner's commands to the ToolExecutor, and ensures
-  the results are appended to the SessionLog.
+  \textbf{SimpleAgent (the orchestrator)}: The \texttt{SimpleAgent} runs the
+  loop. Its \texttt{arun} method is the entry point. It writes the user's
+  turn to the session log and asks the planner for a step. It hands a
+  ToolCallBatch to the ToolExecutor, writes the results to the session log,
+  and asks for the next step. It ends the run on a FinalAnswer, or raises
+  \texttt{MaxStepsExceeded} after \texttt{max\_steps} steps (10 by default).
+  arun returns the answer text, or a \texttt{NeedsInput} when a call waits
+  for a person.
 \item
-  \textbf{LLM (via MAL) (The Core Processing Unit)}: The Language Model
-  is a powerful, general-purpose processing unit. It is completely
-  decoupled from the framework's architecture. It
-  receives a list of Message objects, processes the information
-  contained within, and returns a raw string of text based on the
-  patterns and instructions provided in the input.
+  \textbf{ToolExecutor (the hands)}: The \texttt{ToolExecutor} runs a step's
+  calls. Its \texttt{aexecute\_batch} method takes the batch's actions and
+  returns one \texttt{ToolCallResult} per call, in order. It validates each
+  call's tool\_input against the tool's \texttt{input\_schema} before the
+  tool runs. A failed call becomes a failed result carrying a typed
+  \texttt{ToolInvocationError}, so one bad call never stops the batch. A
+  succeeded call's observation is the text its output renders. When you
+  give the executor a \texttt{SecurityManager}, every call also passes
+  through it.
+\item
+  \textbf{ChatModel (the model, through the MAL)}: The \texttt{ChatModel}
+  is the agent's only door to a language model. It drives an adapter that
+  implements \texttt{AbstractModelAdapter}, and only the adapter knows the
+  provider. It takes a list of Messages and returns the reply as an
+  assistant Message. The model itself knows nothing of fairlib. It reads
+  the messages and writes text.
 \end{itemize}
 
 \section{The Data Pipeline: A Step-by-Step Flow}\label{the-data-pipeline-a-step-by-step-flow}
 
-Let's trace the exact flow of data for a multi-turn task
-that requires memory.
+Let's trace the data through a task that needs memory. The words "run"
+and "step" have exact meanings here. One call to arun is one run. One
+model call and the tool calls it asks for are one step. Steps count from 0.
 
-\textbf{Scenario}: A user wants to perform a two-step calculation. The
-agent is equipped with a \texttt{safe\_calculator} tool.
+\textbf{Scenario}: A user wants a two-part calculation. The agent has one
+tool, \texttt{SimpleCalculatorTool}, registered under the name
+\texttt{simple\_calculator}. The agent uses the default planner settings.
+The prompts and tool results below are the ones fairlib produces. The
+model's replies are examples.
 
-\textbf{Turn 1: The Initial Calculation}
+\textbf{Run 1, step 0: The Initial Calculation}
 
 \begin{itemize}
 \item
-  \textbf{Step 1: SimpleAgent Initiates the Pipeline} The
-  user's query is passed to agent.arun("\emph{What is
-  the sum of (10/4) + 23.4 * (67/3)?}"). The SimpleAgent begins the
-  first cognitive cycle by calling planner.aplan(history, request,
-  step=0, generation\_options=options). The history holds only the
-  user's query, and request is that same user message.
+  \textbf{The Agent Starts the Run}: The user calls
+  agent.arun("\emph{What is the sum of (10/4) + 23.4 * (67/3)?}"). The
+  agent appends a running status and the user's turn to its session log.
+  Then it starts step 0 and calls planner.aplan(history, request, step=0,
+  generation\_options=options). The history holds only the user's turn. The
+  request is that same user Message.
 \item
-  \textbf{Step 2: Planner Delegates to PromptBuilder} The Planner passes
-  the history, which already ends on the user's query, to its
-  PromptBuilder.
-\item
-  \textbf{Step 3: PromptBuilder Constructs the Initial Prompt} The
-  PromptBuilder creates a List[Message] containing two items:
+  \textbf{The Planner Builds the Prompt}: The planner hands the history to
+  its PromptBuilder. The builder returns a list of two Messages:
 
   \begin{enumerate}
   \def\labelenumi{\arabic{enumi}.}
   \item
-    A system message with all the agent's instructions
-    (its role, tool definitions, format rules, and examples).
+    A system message. It holds the generated tool catalog (simple\_calculator
+    and final\_answer, each with its inputs and an example call) and the
+    output format rules. Any role or examples you set come with it.
   \item
-    The user's query as a user message:
-    Message(role="user", content="What is the sum of (10/4) + 23.4 *
-    (67/3)?").
+    The user's question as a user message.
   \end{enumerate}
 \item
-  \textbf{Step 4: Planner Queries the LLM} The Planner sends this list
-  of two messages to the LLM. The LLM analyzes the request, sees a
-  complex math expression, and determines it should use the
-  safe\_calculator tool. It returns a raw text string like:
+  \textbf{The Planner Calls the Model}: The planner sends the two messages
+  to its ChatModel. The model sees a math expression and a calculator in
+  the catalog. It replies with text like this:
 
 \begin{lstlisting}[language=JSON]
 {
-  "thought": "The user wants me to solve a mathematical expression. I should use the simple_calculator tool.",
+  "thought": "This is arithmetic. I will use the calculator.",
   "action": {
     "tool_name": "simple_calculator",
     "tool_input": {"expression": "(10/4) + 23.4 * (67/3)"}
@@ -150,158 +160,258 @@ agent is equipped with a \texttt{safe\_calculator} tool.
 }
 \end{lstlisting}
 \item
-  \textbf{Step 5: Planner Parses the LLM Output} The Planner parses this
-  JSON string into a structured (Thought, Action) command.
+  \textbf{The Planner Parses the Reply}: The planner parses the text into
+  a ToolCallBatch. The batch holds a Thought and one Action. The Action
+  names the tool and holds its tool\_input. The agent gives each Action a
+  call id.
 \item
-  \textbf{Step 6: SimpleAgent Executes and Logs} The SimpleAgent
-  receives the command.
-
-  \begin{enumerate}
-  \def\labelenumi{\arabic{enumi}.}
-  \item
-    It sends the Action to the ToolExecutor, which runs the
-    safe\_calculator tool and gets a result, "525.0999999999999".
-  \item
-    It then logs two new messages to its SessionLog: the Thought (as
-    an assistant message) and the tool's result (as a user message
-    holding the observation block \texttt{<observation
-    tool="safe\_calculator">}, then "The result of ... is 525.0999999999999", then
-    \texttt{</observation>}).
-  \item
-    Because the Planner did not issue a FinalAnswer, the SimpleAgent
-    loops again.
-  \end{enumerate}
+  \textbf{The Agent Runs the Tool}: The agent hands the batch's actions to
+  the ToolExecutor. The executor checks the input against the tool's input
+  schema and runs the tool. The tool returns a CalculatorResult, and its
+  observation reads "The result of '(10/4) + 23.4 * (67/3)' is
+  525.0999999999999".
+\item
+  \textbf{The Agent Writes the Step}: The agent appends the step to the
+  session log in one write: the ToolCallBatch, then one Observation per
+  call. A top-level run also saves its run state with the step, so a
+  crashed run can resume. The step is not a FinalAnswer, so the loop goes
+  on.
 \end{itemize}
 
-\textbf{Turn 2: Reacting to the Result}
+\textbf{Run 1, step 1: Reacting to the Result}
 
 \begin{itemize}
 \item
-  \textbf{Step 1-4: The Second Cycle} The SimpleAgent immediately starts
-  a new cycle, calling planner.aplan(history, None, step=1,
-  generation\_options=options). This time, history contains the records
-  of the first turn, and the request is None, because this step
-  continues the turn rather than answering a new request. The PromptBuilder creates a new, longer prompt containing the
-  system message plus the full conversation history. The LLM receives
-  this, sees that the calculation is complete and provides the answer.
-  It returns a response indicating completion: \{"thought": "I have the
-  result of the calculation. This fully answers the
-  user's initial request. I should provide the final
-  answer.", "action": \{"tool\_name": "final\_answer", "tool\_input":
-  \{"text": "The sum of (10/4) + 23.4 * (67/3) is 525.1."\}\}\}.
-\item
-  \textbf{Step 5: Planner Identifies FinalAnswer} The Planner parses
-  this and recognizes the special final\_answer tool, returning a
-  FinalAnswer object to the SimpleAgent.
-\item
-  \textbf{Step 6: SimpleAgent Concludes the First Task} The SimpleAgent
-  receives the FinalAnswer object, terminates the loop, and returns the
-  final string to the user. The SessionLog now contains
-  the full record of this initial two-step interaction.
-\end{itemize}
+  \textbf{The Planner Sees the Observation}: The agent calls
+  planner.aplan(history, None, step=1, generation\_options=options). The
+  request is None, because this step goes on with the same request. The
+  history holds the user's turn, the stored step and its observation.
+  Because an observation follows the request, the planner adds a short
+  continuation turn. The builder joins it with the observation into one
+  user turn. So the model reads this message list:
 
-\textbf{Turn 3: The Follow-Up Question (Demonstrating Memory)}
+\begin{lstlisting}[language={}]
+system:    the tool catalog and the output format rules
+user:      What is the sum of (10/4) + 23.4 * (67/3)?
+assistant: {"thought": "This is arithmetic. I will use the
+           calculator.", "action": {"tool_name":
+           "simple_calculator", "tool_input": {"expression":
+           "(10/4) + 23.4 * (67/3)"}}}
+user:      <observation tool="simple_calculator">
+           The result of '(10/4) + 23.4 * (67/3)' is 525.0999999999999
+           </observation>
 
-\begin{itemize}
-\item
-  \textbf{Step 1: SimpleAgent Receives a New Query} The user now sends a
-  follow-up: agent.arun("Now, add 23 to that answer"). The SimpleAgent
-  starts a new pipeline run.
-\item
-  \textbf{Step 2 \& 3: PromptBuilder Uses the Transcript}
-\end{itemize}
-
-The Planner calls the PromptBuilder, passing it the \textbf{full,
-existing transcript} and the new user\_input. The PromptBuilder constructs
-a prompt that contains the entire previous conversation, including the
-final answer of "525.1", followed by the new user request.
-
-\begin{itemize}
-\item
-  \textbf{Step 4: Planner Queries the LLM with Full Context} The LLM
-  receives this complete context. It sees the new request "add 23 to
-  that answer" and, by looking at the preceding messages in the prompt,
-  it knows that "that answer" refers to "525.1". It generates a new command:
-
-\begin{lstlisting}[language=JSON]
-{
-  "thought": "The user wants to add 23 to the previous result of 525.1. I need to use the calculator again.",
-  "action": {
-    "tool_name": "simple_calculator",
-    "tool_input": {"expression": "525.1 + 23"}
-  }
-}
+           Compare the user's original request with the
+           observations so far. If an observation shows something
+           is still wrong, fix it with another tool call. If
+           nothing is still wrong and the user's original request
+           is done or cannot be completed, call the 'final_answer'
+           tool and report what the observations show.
 \end{lstlisting}
+
+  The assistant turn is the planner's rendering of the stored step. It is
+  not the model's raw text. The planner writes it on one line, wrapped here
+  to fit the page.
 \item
-  \textbf{Step 5 \& 6: The Pipeline Completes} The process repeats as
-  before. The Planner parses the command, the SimpleAgent executes the
-  tool, gets a result ("548.1"), and the LLM generates a final answer on
-  the subsequent loop. The crucial point is that the transcript provided
-  the necessary context for the LLM to understand the
-  user's ambiguous request.
+  \textbf{The Model Answers}: The model sees that the calculation is done.
+  It replies with the final\_answer action: \{"thought": "I have the
+  result.", "action": \{"tool\_name": "final\_answer", "tool\_input":
+  \{"text": "The sum is 525.1."\}\}\}.
+\item
+  \textbf{The Planner Returns a FinalAnswer}: The planner reads the
+  final\_answer action and returns a FinalAnswer holding its text.
+\item
+  \textbf{The Agent Ends the Run}: The agent appends the FinalAnswer and a
+  completed status to the session log. arun returns "The sum is 525.1."
+  The log holds the whole first run.
+\end{itemize}
+
+\textbf{Run 2: The Follow-Up Question (Memory at Work)}
+
+\begin{itemize}
+\item
+  \textbf{A New Run on the Same Log}: The user sends a follow-up:
+  agent.arun("Now, add 23 to that answer"). The agent appends a running
+  status and the new user turn to the same session log. Step 0 of this run
+  calls aplan with the full transcript as history and the new user Message
+  as the request.
+\item
+  \textbf{The Prompt Holds the Past}: The builder makes a prompt with the
+  whole first run in it: the first question, the tool step and its
+  observation, and the final answer of 525.1. The new question comes last.
+\item
+  \textbf{The Model Uses the Context}: The model reads "add 23 to that
+  answer". The earlier turns tell it that "that answer" is 525.1. It calls
+  the calculator again:
+
+  \{"thought": "Add 23 to the earlier result, 525.1.", "action":
+  \{"tool\_name": "simple\_calculator", "tool\_input": \{"expression":
+  "525.1 + 23"\}\}\}
+\item
+  \textbf{The Pipeline Completes}: The steps repeat as before. The
+  executor returns 548.1. On the next step the model writes a final answer,
+  and arun returns it. The session log gave the model the context it needed
+  to read an ambiguous request.
 \end{itemize}
 
 \section{Visualizing the Data Pipeline}\label{visualizing-the-data-pipeline}
 
-This diagram illustrates the data transformations and handoffs at each
-stage of the cognitive process:
+Here is the whole run, with the type of data at each handoff:
 
-\includegraphics[width=5.86111in,height=3.53858in]{media/image2.png}
+\begin{lstlisting}[language={}]
+agent.arun(user_input)
+  SessionLog <- running status, user Message
+  each step:
+    history = the transcript (a list of Message)
+    planner.aplan(history, request, step=..., ...)
+      PromptBuilder -> list of Message
+        (system message, history, continuation turn)
+      ChatModel.ainvoke(messages) -> assistant Message
+      parse the reply text -> ToolCallBatch or FinalAnswer
+    on a ToolCallBatch:
+      ToolExecutor.aexecute_batch(actions)
+        -> one ToolCallResult per call
+      SessionLog <- ToolCallBatch, one Observation per call
+    on a FinalAnswer:
+      SessionLog <- FinalAnswer, completed status
+      arun returns the answer text
+\end{lstlisting}
 
-This multi-stage pipeline emphasizes separation of concerns, and it is a
-core architectural design of the FAIR framework. It helps to ensure that
-data is handled consistently, that responsibilities are cleanly divided,
-and that the system as a whole is more reliable, debuggable, and
-extensible.
+A real step does a little more around this core. In order, one step of
+SimpleAgent:
 
-\section{Practical Implementation Notes}\label{practical-implementation-notes}
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  lets its compactor, if it has one, change the view, then reads the
+  transcript;
+\item
+  publishes an \texttt{AgentStepEvent};
+\item
+  runs the pre-model lifecycle hook, which may end the run with an answer
+  of its own;
+\item
+  asks each context provider for messages. They join the front of the
+  run's request turn for this model request. The log never stores them;
+\item
+  calls the planner;
+\item
+  hands a ToolCallBatch to the executor, then passes each result through
+  the input screen, the post-tool hook and the action verifier, when each
+  is configured;
+\item
+  writes the step and its observations to the session log in one append.
+\end{enumerate}
 
-A few implementation details are worth keeping in mind as you work through the
-framework and companion demos:
-
-\begin{itemize}
-\item
-  The main prompting implementation lives under \texttt{core/prompts/}.
-  In practice, \texttt{PromptBuilder} and the prompt-item classes there are the
-  center of prompt assembly work.
-\item
-  \texttt{DocumentProcessor} is the main ingestion utility used for document
-  extraction and chunk preparation in the RAG workflow.
-\item
-  FAIR supports both ChromaDB and FAISS-style retrieval paths, and the FAISS
-  path can be paired with \texttt{CrossEncoderRerankingRetriever} when you want a
-  second-stage reranking pass.
-\item
-  The public import surface exposed through \texttt{fairlib} is the intended
-  starting point for most users. Direct module imports are still useful when you
-  want tighter control or need a more specialized component.
-\item
-  In the current \texttt{SimpleAgent} implementation, many demos assign the
-  role description after construction. That is why you may see worker agents in
-  manager-worker examples receive their role text explicitly in the demo code.
-\item
-  The companion demos may include convenience helpers or integration patterns
-  that sit alongside the framework core rather than inside the smallest core
-  package footprint. Read them as examples of intended usage patterns, not just
-  as a one-to-one map of where every helper must live.
-\item
-  \texttt{CodeExecutionTool} and \texttt{RunPythonTool} run the files of
-  their root in an isolated child through the security manager, so they need
-  a manager that reaches the isolated level (Linux x86\_64 with Landlock ABI
-  4 or later) and a required \texttt{wall\_seconds} budget; the child works
-  on copies of the files and is never granted the root, and the grade is not
-  tamper-proof.
-\end{itemize}
-
+Retrieved knowledge enters the pipeline in one of two places. A retrieval
+tool returns it as an observation. A context provider (an implementation
+of \texttt{ContextProvider}) adds it to the run's request turn on every
+model request, without storing it.
 
 \section{A Final Debugging Perspective}\label{addendum-final-debugging-perspective}
 
-When an agent produces a poor answer, it is tempting to say simply that the
-model failed. FAIR encourages a better question: \emph{At which stage in the
-pipeline did the failure actually begin?} Sometimes the answer is the model.
-Very often, however, the root cause is earlier: weak prompt assembly, an
-ambiguous tool description, missing history, a malformed planner output, or an
-observation that was never turned back into useful context.
+When an agent gives a poor answer, it is tempting to say that the model
+failed. A better question is this: \emph{At which stage of the pipeline did
+the failure begin?} Sometimes the answer is the model. Very often, though,
+the cause is earlier: weak prompt content, an unclear tool description,
+missing history, a reply that did not parse, or an observation that told
+the model too little.
+
+You answer that question with evidence, not guesses. Every SimpleAgent run
+publishes typed events on its \texttt{AgentEventBus}, read as
+\texttt{agent.events}. \texttt{subscribe} takes one event type and a
+callback. \texttt{subscribe\_all} takes a callback for every event, and it
+also receives each session log record as the log appends it. Each stage of
+the pipeline has its own events:
+
+\begin{itemize}
+\item
+  \textbf{The run and its steps}: \texttt{AgentRunStartEvent} and
+  \texttt{AgentRunEndEvent} frame a run. \texttt{AgentStepEvent} starts each
+  step.
+\item
+  \textbf{The prompt}: \texttt{ModelRequestEvent} fires once per model
+  call. Build the model as ChatModel(adapter,
+  capture\_rendered\_prompt=True), and the event's \texttt{rendered} field
+  holds the request the adapter sends, as text. Capture is off by default,
+  because the text carries user data. \texttt{ModelInvocationEvent} reports
+  each call's duration and token usage, never its content.
+\item
+  \textbf{The parse}: \texttt{PlannerParseErrorEvent} fires on every reply
+  the planner cannot read, with the raw output. The agent sends the model a
+  correction and tries again. The setting agent.max\_parse\_attempts (2 by
+  default, counting the first) bounds the attempts. Then arun raises
+  \texttt{PlannerParseError}.
+\item
+  \textbf{The tools}: \texttt{ToolCallPreEvent} fires before each call, and
+  \texttt{ToolCallPostEvent} after it. The post event holds the tool's
+  observation, whether the call succeeded, and on a failure the typed
+  ToolInvocationError.
+\item
+  \textbf{The memory}: \texttt{MemorySummarizedEvent} fires each time a
+  compactor changes the view, and names what it dropped.
+\item
+  \textbf{The loop}: \texttt{LoopGuardTrippedEvent} fires when the model
+  makes the same call with the same input and gets the same result again.
+  The setting agent.loop\_guard.repeated\_call\_threshold (2 by default)
+  sets how many times counts as a repeat.
+\item
+  \textbf{The model call}: A provider call that fails, such as on a rate
+  limit or a timeout, raises \texttt{DegradedResponse}. Its kind names
+  what went wrong. The agent fires \texttt{DegradedResponseEvent} and lets
+  the error through.
+\end{itemize}
+
+Failures are typed too. fairlib's errors subclass \texttt{FairlibError},
+and \texttt{core/errors.py} holds them all. Catch
+\texttt{PlannerParseError}, \texttt{MaxStepsExceeded} or
+\texttt{AdapterError} by type, and you know which stage failed.
+
+To keep a whole run, record it. A \texttt{TraceRecorder} subscribes to the
+agent's bus and builds an \texttt{AgentRunTrace} you can save as JSON and
+load later. This function runs one question with prompt capture, two
+subscribers and a trace switched on:
+
+\begin{lstlisting}[language=Python]
+from fairlib import (
+    AbstractModelAdapter,
+    ChatModel,
+    ModelRequestEvent,
+    ReActPlanner,
+    SimpleAgent,
+    SimpleCalculatorTool,
+    ToolCallPostEvent,
+    ToolRegistry,
+    TraceRecorder,
+)
+
+
+def show_request(event: ModelRequestEvent) -> None:
+    print("The model receives:", event.rendered)
+
+
+def show_tool(event: ToolCallPostEvent) -> None:
+    print(event.tool_name, event.succeeded, event.observation)
+
+
+async def traced_run(adapter: AbstractModelAdapter, question: str):
+    llm = ChatModel(adapter, capture_rendered_prompt=True)
+    registry = ToolRegistry()
+    registry.register_tool(SimpleCalculatorTool())
+    agent = SimpleAgent(llm, ReActPlanner(llm, registry))
+    agent.events.subscribe(ModelRequestEvent, show_request)
+    agent.events.subscribe(ToolCallPostEvent, show_tool)
+
+    recorder = TraceRecorder(agent.events)
+    answer = await recorder.arun(agent, question)
+    await recorder.trace.save("run_trace.json")
+    return answer
+\end{lstlisting}
+
+Read the rendered prompt of a failing run before you add words to your own
+prompt. If a sentence you want to add explains how to read fairlib, such as
+what an observation or a refusal means, the gap is in fairlib's context,
+not in your prompt.
 
 That is one of the best habits this framework can teach. Think in pipelines,
 not in magic.
