@@ -113,7 +113,15 @@ nav:
       - Quickstart: get-started/first-agent.md
       - Provider keys: get-started/provider-keys.md
   - Concepts:
+      - concepts/index.md
       - The agent loop: concepts/agent-loop.md
+      - Planner: concepts/planner.md
+      - Prompts: concepts/prompts.md
+      - Tools: concepts/tools.md
+      - Models: concepts/models.md
+      - Memory: concepts/memory.md
+      - Events and errors: concepts/events.md
+      - Security: concepts/security.md
   - How-to:
       - How-to guides: how-to/index.md
   - Tutorials:

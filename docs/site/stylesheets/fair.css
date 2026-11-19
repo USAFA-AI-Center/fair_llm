@@ -28,8 +28,19 @@
   --fair-search-bg: var(--fair-bg);
   --fair-card-bg: var(--fair-surface);
   --fair-card-border: var(--fair-border);
-  --fair-card-shadow: 0 4px 14px #0018361a;
   --fair-logo-plate: transparent;
+
+  /* The tracker's content tabbar, table and .code-box colors. */
+  --fair-tabbar-border: #d1dce9;
+  --fair-tabbar-underline: var(--fair-blue);
+  --fair-tabbar-hover-underline: var(--fair-silver);
+  --fair-th-bg: #f1f2f3;
+  --fair-th-ink: #3d4a5c;
+  --fair-td-border: #e4e9f0;
+  --fair-row-hover: #f3f6fb;
+  --fair-code-bg: #f3f6fa;
+  --fair-code-ink: #304c6d;
+  --fair-code-border: #d9e1ec;
 
   /* The tracker's .notice colors. */
   --fair-info-bg: #edf4ff;
@@ -61,8 +72,8 @@
   --md-default-fg-color--lightest: #c3ccd866;
   --md-typeset-color: var(--fair-ink);
   --md-typeset-a-color: var(--fair-blue);
-  --md-code-fg-color: #1d2f48;
-  --md-code-bg-color: #f1f4f8;
+  --md-code-fg-color: var(--fair-code-ink);
+  --md-code-bg-color: var(--fair-code-bg);
   --md-code-hl-color: #1f6feb;
   --md-code-hl-color--light: #1f6feb1a;
   --md-footer-bg-color: var(--fair-navy);
@@ -92,8 +103,18 @@
   --fair-search-bg: #ffffff1f;
   --fair-card-bg: var(--fair-navy);
   --fair-card-border: #2d4565;
-  --fair-card-shadow: 0 4px 14px #00000059;
   --fair-logo-plate: #ffffff;
+
+  --fair-tabbar-border: var(--fair-border);
+  --fair-tabbar-underline: #8fb8ff;
+  --fair-tabbar-hover-underline: var(--fair-silver);
+  --fair-th-bg: var(--fair-bg);
+  --fair-th-ink: var(--fair-muted);
+  --fair-td-border: var(--fair-border);
+  --fair-row-hover: var(--fair-navy);
+  --fair-code-bg: var(--fair-bg);
+  --fair-code-ink: #dbe4f0;
+  --fair-code-border: var(--fair-border);
 
   --fair-info-bg: #0b2a55;
   --fair-info-border: #2d4f80;
@@ -127,8 +148,8 @@
   --md-default-fg-color--lightest: #8e9cb03d;
   --md-typeset-color: var(--fair-ink);
   --md-typeset-a-color: #9cc0ff;
-  --md-code-fg-color: #dbe4f0;
-  --md-code-bg-color: var(--fair-bg);
+  --md-code-fg-color: var(--fair-code-ink);
+  --md-code-bg-color: var(--fair-code-bg);
   --md-code-hl-color: #8fb8ff;
   --md-code-hl-color--light: #8fb8ff26;
   --md-footer-bg-color: var(--fair-navy);
@@ -245,10 +266,109 @@
   border-radius: 4px;
 }
 
+/* Code blocks: the tracker's .code-box. */
+.md-typeset pre > code {
+  padding: 18px;
+  border: 1px solid var(--fair-code-border);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.md-typeset .highlight span.filename {
+  border: 1px solid var(--fair-code-border);
+  border-bottom-color: var(--md-default-fg-color--lightest);
+  border-radius: 7px 7px 0 0;
+}
+
+.md-typeset .highlight span.filename + pre > code {
+  border-top: none;
+}
+
 .md-typeset .tabbed-set {
   border: 1px solid var(--fair-border);
   border-radius: 8px;
   padding: 0 0.6rem;
+}
+
+/* Content tabs: the tracker's .tabbar. Each tab draws its own underline. */
+.md-typeset .tabbed-labels {
+  --md-default-fg-color: var(--fair-tab-active);
+  gap: 25px;
+  border-bottom: 1px solid var(--fair-tabbar-border);
+  box-shadow: none;
+}
+
+.js .md-typeset .tabbed-labels::before {
+  display: none;
+}
+
+.md-typeset .tabbed-labels > label {
+  padding: 12px 4px;
+  font-size: 14px;
+  font-weight: 600;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+}
+
+.md-typeset .tabbed-labels > label:hover {
+  border-bottom-color: var(--fair-tabbar-hover-underline);
+}
+
+/* The checked tab. CSS reaches it only by position; eight cover every page. */
+.md-typeset .tabbed-set :is(
+  input:nth-child(1):checked ~ .tabbed-labels > :nth-child(1),
+  input:nth-child(2):checked ~ .tabbed-labels > :nth-child(2),
+  input:nth-child(3):checked ~ .tabbed-labels > :nth-child(3),
+  input:nth-child(4):checked ~ .tabbed-labels > :nth-child(4),
+  input:nth-child(5):checked ~ .tabbed-labels > :nth-child(5),
+  input:nth-child(6):checked ~ .tabbed-labels > :nth-child(6),
+  input:nth-child(7):checked ~ .tabbed-labels > :nth-child(7),
+  input:nth-child(8):checked ~ .tabbed-labels > :nth-child(8)
+) {
+  border-bottom-color: var(--fair-tabbar-underline);
+}
+
+.md-typeset .tabbed-set :is(
+  input:nth-child(1):checked ~ .tabbed-labels > :nth-child(1),
+  input:nth-child(2):checked ~ .tabbed-labels > :nth-child(2),
+  input:nth-child(3):checked ~ .tabbed-labels > :nth-child(3),
+  input:nth-child(4):checked ~ .tabbed-labels > :nth-child(4),
+  input:nth-child(5):checked ~ .tabbed-labels > :nth-child(5),
+  input:nth-child(6):checked ~ .tabbed-labels > :nth-child(6),
+  input:nth-child(7):checked ~ .tabbed-labels > :nth-child(7),
+  input:nth-child(8):checked ~ .tabbed-labels > :nth-child(8)
+):hover {
+  border-bottom-color: var(--fair-tab-active);
+}
+
+/* Tables: the tracker's th and td. */
+.md-typeset table:not([class]) {
+  font-size: 14px;
+  border-collapse: collapse;
+  border: 1px solid var(--fair-border);
+  border-radius: 10px;
+  background-color: var(--fair-surface);
+}
+
+.md-typeset table:not([class]) th {
+  padding: 11px 22px;
+  background-color: var(--fair-th-bg);
+  color: var(--fair-th-ink);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.md-typeset table:not([class]) td {
+  padding: 18px 22px;
+  border-top: 1px solid var(--fair-td-border);
+}
+
+.md-typeset table:not([class]) tbody tr:hover {
+  background-color: var(--fair-row-hover);
+  box-shadow: none;
 }
 
 .md-nav__link--active,
@@ -263,13 +383,13 @@
   background-color: var(--fair-card-bg);
   border: 1px solid var(--fair-card-border);
   border-radius: 10px;
-  padding: 1rem 1.15rem;
+  padding: 23px 25px;
 }
 
 .md-typeset .grid.cards > ul > li:hover,
 .md-typeset .grid > .card:hover {
   border-color: var(--md-typeset-a-color);
-  box-shadow: var(--fair-card-shadow);
+  box-shadow: none;
 }
 
 .md-typeset .grid.cards > ul > li > hr {

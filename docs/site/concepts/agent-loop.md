@@ -100,6 +100,7 @@ It lets the agent react to the results of its actions.
 
 A worker in a multi-agent team runs each delegation on a fresh session log.
 A caller that wants an unrelated run to start empty awaits `session_log.reset()`.
+The [Memory](memory.md) page covers the session log, compaction and retrieval.
 
 ### The planner
 
@@ -133,7 +134,8 @@ The second setting, `max_actions_per_turn`, bounds the tool calls in one reply.
 The default is 1.
 Above 1, a JSON reply may hold an `"actions"` array of independent calls.
 The agent dispatches them in one turn.
-A key-value planner takes one action per reply, and it refuses a larger count with `ConfigurationError`.
+A key-value planner takes one action per reply.
+It refuses a larger count with `ConfigurationError`.
 
 The planner reads each reply strictly.
 A reply that breaks the format raises `PlannerParseError`.
@@ -142,6 +144,7 @@ The setting `agent.max_parse_attempts` bounds the attempts.
 Its default is 2, counting the first.
 When they run out, `arun` raises `PlannerParseError`.
 The agent never acts on a reply it could not read.
+The [Planner](planner.md) page covers reply formats, constrained decoding and writing your own planner.
 
 ### The executor
 
@@ -162,7 +165,11 @@ Every other call runs alone, in order.
     A failed call never raises out of the batch.
     It becomes a `ToolCallResult` that carries a typed `ToolInvocationError`.
     Its observation is the error's text.
-    A call refused for security is the exception: `SimpleAgent` raises the refusal instead of observing it.
+    A refusal that ends the run is the exception, such as an authorizer's `Deny(reason, ends_run=True)`.
+    `SimpleAgent` raises it, and no model reads it.
+    The [Security](security.md#refusals-the-model-reads-and-refusals-that-end-the-run) page lists them.
+
+The [Tools](tools.md) page covers the tool contract, its declarations and the executor's checks in full.
 
 ## Debugging the loop
 
@@ -173,5 +180,7 @@ When an agent misbehaves, walk through the loop in order:
 3. Did the model return output in the format the planner expects?
 4. Did the executor call the intended tool with the intended input?
 5. Did the observation reach the session log in a way the next planning step can use?
+
+To answer the second question, read the exact prompt and each request, as the [Prompts](prompts.md#read-the-exact-context) page shows.
 
 The contracts behind the loop are in the [API reference](../reference/agent-and-planner.md).

@@ -346,9 +346,9 @@ acall. Adjacent calls whose tools declare READ\_ONLY or EXTERNAL\_READ may run
 at the same time. The setting tool\_dispatch.parallel\_read\_only (on by
 default) allows this. Every other call runs alone, in order. A failed call
 never raises out of the batch. It becomes a ToolCallResult that carries a
-typed ToolInvocationError, and its observation is the error's text. A call
-refused for security is the exception: SimpleAgent raises the refusal instead
-of observing it.
+typed ToolInvocationError, and its observation is the error's text. A refusal
+that ends the run is the exception, such as an authorizer's
+Deny(reason, ends\_run=True). SimpleAgent raises it, and no model reads it.
 
 \subsection{Completing the Loop: Memory and Observation}\label{completing-the-loop-memory-and-observation}
 
