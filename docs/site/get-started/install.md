@@ -1,4 +1,4 @@
-<!-- guide: ch01 "Getting Started: Your First FAIR Agent"; ch13 "Installing FAIR-LLM and Working Through the Demos" -->
+<!-- guide: ch01 "Getting Started: Your First fairlib Agent"; ch13 "Installing fairlib and Running the Demos" -->
 
 # Install and first agent
 

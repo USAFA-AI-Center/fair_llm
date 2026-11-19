@@ -3,9 +3,9 @@
 
 \section{What This Chapter Adds Beyond the Basics}\label{ch03-what-this-chapter-adds}
 
-Once you understand a single FAIR agent, the natural next question is,
+Once you understand a single fairlib agent, the natural next question is,
 \emph{What patterns become possible when the task gets larger?} This chapter
-answers that by organizing FAIR's more advanced capabilities into four reusable
+answers that by organizing fairlib's more advanced capabilities into four reusable
 families: decomposition, grounding, structure, and guardrails.
 
 \begin{itemize}
@@ -19,15 +19,17 @@ families: decomposition, grounding, structure, and guardrails.
   \textbf{Guardrails:} reduce obvious failure modes in execution-heavy tasks.
 \end{itemize}
 
-The best demos to pair with this chapter are
-\texttt{demos/multi\_agent/demo\_worker\_fanout.py},
-\texttt{demos/rag/demo\_rag\_from\_documents.py},
-\texttt{demos/rag/demo\_faiss\_rag\_from\_readme.py}, and
-\texttt{demos/reliability/demo\_arun\_validator.py}.
+The best demos to pair with this chapter are:
+\begin{itemize}
+\item \texttt{demos/multi\_agent/demo\_worker\_fanout.py}
+\item \texttt{demos/rag/demo\_rag\_from\_documents.py}
+\item \texttt{demos/rag/demo\_faiss\_rag\_from\_readme.py}
+\item \texttt{demos/reliability/demo\_arun\_validator.py}
+\end{itemize}
 
 These are patterns you are likely to use when a basic single-agent assistant
 stops being enough. As you move through the sections, pay attention to the
-reason each pattern exists. FAIR does not add complexity just to be clever. Each advanced pattern is
+reason each pattern exists. fairlib does not add complexity just to be clever. Each advanced pattern is
 a response to a real limitation: one agent is not always the right agent,
 base-model knowledge is not always the right source of truth, free-form text is
 not always the right output format, and unrestricted execution is never the
@@ -46,7 +48,7 @@ you read, notice which patterns mainly add capability, which add reliability,
 and which mainly add architectural complexity. That distinction matters when
 you begin designing your own systems.
 
-\section{Multi-Agent Collaboration: The "Committee of Agents"}\label{multi-agent-collaboration-the-committee-of-agents}
+\section{Multi-Agent Collaboration: The ``Committee of Agents''}\label{multi-agent-collaboration-the-committee-of-agents}
 
 \subsection{Philosophy:}\label{philosophy}
 
@@ -54,7 +56,7 @@ A single, general-purpose agent, no matter how powerful the underlying
 LLM, will eventually fail when faced with a sufficiently complex,
 multi-domain task. The principle of separation of concerns is as vital
 in AI engineering as it is in traditional software engineering. Instead
-of creating one monolithic "\emph{God agent}," the FAIR framework
+of creating one monolithic ``\emph{God agent},'' fairlib
 encourages building a team of specialized agents, each with a narrow
 role and a limited set of tools. This approach, outlined in the
 \emph{\textbf{Agentic System Design Blueprint.pdf}}, leads to systems
@@ -125,17 +127,21 @@ afford to buy.''
 
   \begin{itemize}
   \item
-    \textbf{Thought:} "I need the price of Bitcoin first. The researcher
-    is described as a specialist for finding real-time information."
+    \textbf{Thought:} ``I need the price of Bitcoin first. The researcher
+    is described as a specialist for finding real-time information.''
   \item
-    \textbf{Action:} \texttt{\{"tool\_name": "researcher", "tool\_input":
-    \{"subtask": "Find the current price of one Bitcoin."\}\}}
+    \textbf{Action:}
+\begin{lstlisting}[language=JSON,numbers=none,xleftmargin=0pt]
+{"tool_name": "researcher",
+ "tool_input": {
+  "subtask": "Find the current price of one Bitcoin."}}
+\end{lstlisting}
   \end{itemize}
 \item
   \textbf{Researcher's Turn:} The executor calls the researcher tool.
   The researcher has only a search tool you write. It runs its own ReAct
-  loop and returns the answer: "The current price of Bitcoin is \$65,000
-  USD."
+  loop and returns the answer: ``The current price of Bitcoin is \$65,000
+  USD.''
 \item
   \textbf{Manager's Second Turn:} The manager's session log holds the
   step and its observation. The model reads the observation as a user
@@ -144,15 +150,18 @@ afford to buy.''
 
   \begin{itemize}
   \item
-    \textbf{Thought:} "I have the price. The analyst is described as a
-    specialist for calculations."
+    \textbf{Thought:} ``I have the price. The analyst is described as a
+    specialist for calculations.''
   \item
-    \textbf{Action:} \texttt{\{"tool\_name": "analyst", "tool\_input":
-    \{"subtask": "Calculate 5000 / 65000."\}\}}
+    \textbf{Action:}
+\begin{lstlisting}[language=JSON,numbers=none,xleftmargin=0pt]
+{"tool_name": "analyst",
+ "tool_input": {"subtask": "Calculate 5000 / 65000."}}
+\end{lstlisting}
   \end{itemize}
 \item
   \textbf{Analyst's Turn:} The analyst calls simple\_calculator, which
-  returns "The result of '5000 / 65000' is 0.07692307692307693". The
+  returns ``The result of '5000 / 65000' is 0.07692307692307693''. The
   analyst's final answer reports that value.
 \item
   \textbf{Manager's Final Turn:} With that observation in its log, the
@@ -169,16 +178,20 @@ Each agent does only the part of the task it is built for.
 
 An LLM's knowledge is static and general.
 Retrieval-Augmented Generation (RAG) is the process of providing the LLM
-with specific, timely, and relevant context to "ground" its response in
+with specific, timely, and relevant context to ``ground'' its response in
 a source of truth. It is one of the most effective ways to reduce
-factual "hallucinations" and to make an agent answer from specific,
+factual ``hallucinations'' and to make an agent answer from specific,
 private, or up-to-date information.
 
 \subsection{The Technical RAG Pipeline:}\label{the-technical-rag-pipeline}
 
-Two demos show the pipeline. \texttt{demos/rag/demo\_rag\_from\_documents.py}
-starts with an InMemoryVectorStore, then stores the chunks in ChromaDB. \texttt{demos/rag/demo\_faiss\_rag\_from\_readme.py}
-stores them in FAISS and re-ranks each search with a cross-encoder.
+Two demos show the pipeline:
+\begin{itemize}
+\item \texttt{demos/rag/demo\_rag\_from\_documents.py} starts with an
+  InMemoryVectorStore, then stores the chunks in ChromaDB.
+\item \texttt{demos/rag/demo\_faiss\_rag\_from\_readme.py} stores them in
+  FAISS and re-ranks each search with a cross-encoder.
+\end{itemize}
 
 Phase 1: Ingestion (Building the Knowledge Base)
 
@@ -243,15 +256,16 @@ agent.
 
 \subsection{Philosophy:}\label{philosophy-2}
 
-For reliable systems, you cannot trust an LLM to "probably" return data
+For reliable systems, you cannot trust an LLM to ``probably'' return data
 in the right format. You must compel it. This is essential for any task
 involving data extraction, API calls, or interactions that require a
 predictable, machine-readable output.
 
-\subsection{Technical Implementation (reliability/demo\_arun\_validator.py):}\label{technical-implementation-demo_arun_validator.py}
+\subsection{Technical Implementation: The Validator Demo}\label{technical-implementation-demo_arun_validator.py}
 
-The framework demonstrates a robust pattern for achieving this, centered on
-Pydantic and the validator SimpleAgent.arun accepts.
+The demo is \texttt{demos/reliability/demo\_arun\_validator.py}. It shows
+how to compel a structured reply with Pydantic and the validator
+SimpleAgent.arun accepts.
 
 \begin{itemize}
 \item
@@ -304,8 +318,8 @@ response = await agent.arun(
 \end{lstlisting}
 
 When validation fails, the ValidationError from Pydantic provides a
-detailed, machine-readable explanation of what went wrong (e.g., "Field
-required"). The rejection feedback reaches the model verbatim, so the
+detailed, machine-readable explanation of what went wrong (e.g., ``Field
+required''). The rejection feedback reaches the model verbatim, so the
 rewrite can correct exactly that mistake. The retry loop belongs to the
 framework, so application code never writes its own.
 
@@ -333,8 +347,8 @@ ToolExecutor(registry, SecurityManager(LocalWorkspace()))
   a child is refused. Before a tool runs, it judges the
   tool call's input with an input screen: the one passed as
   input\_screen, or default\_input\_screen, which matches regular
-  expression patterns for basic prompt injection (e.g., "ignore previous
-  instructions"). A screen passed in also judges each user turn and each
+  expression patterns for basic prompt injection (e.g., ``ignore previous
+  instructions''). A screen passed in also judges each user turn and each
   tool result; with none passed, those are not screened. While not
   foolproof against sophisticated attacks, it is an essential safeguard.
 \item

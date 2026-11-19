@@ -12,7 +12,7 @@ Keep these files open while you read:
 \texttt{modules/planning/react\_planner.py},
 \texttt{core/tool\_executor.py} and \texttt{core/session\_log.py}.
 
-An agent's "\emph{mind}" is not one action. It is a \textbf{data pipeline}.
+An agent's ``\emph{mind}'' is not one action. It is a \textbf{data pipeline}.
 Each stage takes data in a known shape and hands on data in another
 known shape. The question becomes a request. The request becomes a prompt.
 The model's reply becomes a parsed step. The step becomes tool calls, and
@@ -112,8 +112,8 @@ Each component has one job in the pipeline:
 
 \section{The Data Pipeline: A Step-by-Step Flow}\label{the-data-pipeline-a-step-by-step-flow}
 
-Let's trace the data through a task that needs memory. The words "run"
-and "step" have exact meanings here. One call to arun is one run. One
+Let's trace the data through a task that needs memory. The words ``run''
+and ``step'' have exact meanings here. One call to arun is one run. One
 model call and the tool calls it asks for are one step. Steps count from 0.
 
 \textbf{Scenario}: A user wants a two-part calculation. The agent has one
@@ -168,8 +168,8 @@ model's replies are examples.
   \textbf{The Agent Runs the Tool}: The agent hands the batch's actions to
   the ToolExecutor. The executor checks the input against the tool's input
   schema and runs the tool. The tool returns a CalculatorResult, and its
-  observation reads "The result of '(10/4) + 23.4 * (67/3)' is
-  525.0999999999999".
+  observation reads ``The result of '(10/4) + 23.4 * (67/3)' is
+  525.0999999999999''.
 \item
   \textbf{The Agent Writes the Step}: The agent appends the step to the
   session log in one write: the ToolCallBatch, then one Observation per
@@ -222,7 +222,7 @@ user:      <observation tool="simple_calculator">
   final\_answer action and returns a FinalAnswer holding its text.
 \item
   \textbf{The Agent Ends the Run}: The agent appends the FinalAnswer and a
-  completed status to the session log. arun returns "The sum is 525.1."
+  completed status to the session log. arun returns ``The sum is 525.1.''
   The log holds the whole first run.
 \end{itemize}
 
@@ -240,8 +240,8 @@ user:      <observation tool="simple_calculator">
   whole first run in it: the first question, the tool step and its
   observation, and the final answer of 525.1. The new question comes last.
 \item
-  \textbf{The Model Uses the Context}: The model reads "add 23 to that
-  answer". The earlier turns tell it that "that answer" is 525.1. It calls
+  \textbf{The Model Uses the Context}: The model reads ``add 23 to that
+  answer''. The earlier turns tell it that ``that answer'' is 525.1. It calls
   the calculator again:
 
   \{"thought": "Add 23 to the earlier result, 525.1.", "action":

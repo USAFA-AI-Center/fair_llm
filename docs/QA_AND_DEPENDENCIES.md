@@ -89,7 +89,7 @@ falls back to the local `--no-git` tree scan (a different scan).
 | Dependency Review | Yes, when GitHub's dependency graph is readable | On a pull request to `main` it fails on a change that adds a dependency with an advisory of high severity or above; where the graph is empty or unreadable it records UNAVAILABLE in the run summary and exits 0, which is not a clean result, and pip-audit is the blocking audit |
 
 Demographic fairness / protected-attribute metric suites are **N/A** here
-(FAIR = Flexible, Agnostic, Interoperable Reasoning agent framework). Agent,
+(FAIR is the Falcon AI Research Lab; fairlib is its agent framework). Agent,
 tool, RAG, and MAL behavior are covered by the existing pytest suite under
 `tests/`.
 

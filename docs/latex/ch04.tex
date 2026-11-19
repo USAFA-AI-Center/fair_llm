@@ -60,7 +60,7 @@ In both cases, the system needs to:
 \end{enumerate}
 
 That is why this chapter belongs in the guide. It shows learners how to move
-from FAIR as a demo framework to FAIR as a design framework.
+from fairlib as a demo framework to fairlib as a design framework.
 
 \section{Architectural Blueprint: A Committee of Diagnosticians}\label{ch04-architectural-blueprint}
 
@@ -101,7 +101,7 @@ in the autograders. The manager-worker skeleton, a role for each agent, and
 most of the tools exist. What you write is the domain tools fairlib lacks and the
 orchestration policy: the manager's role and the order of its steps.
 
-\section{What FAIR Already Gives You for This Design}\label{ch04-what-fair-already-gives-you}
+\section{What fairlib Already Gives You for This Design}\label{ch04-what-fair-already-gives-you}
 
 The framework already provides several pieces you would reuse directly:
 \begin{itemize}
@@ -193,12 +193,16 @@ This framing matches each tool to one stage of the workflow.
 \section{Security and Realism}\label{ch04-security-and-realism}
 
 A self-diagnosing system becomes much more realistic once it can execute or
-test code, and much more dangerous if that execution is not sandboxed. FAIR's
+test code, and much more dangerous if that execution is not sandboxed. fairlib's
 \texttt{CodeExecutionTool}, \texttt{RunPythonTool} and \texttt{ShellTool}
 declare \texttt{exec\_isolation = IsolationLevel.ISOLATED}. They run only
 through a \texttt{ToolExecutor} whose \texttt{SecurityManager} has a workspace
-that reaches that level. With no security manager, or one whose workspace
-cannot reach it, the call is refused with \texttt{SandboxUnavailableError}. On
+that reaches that level. With no security manager, the call fails as a
+\texttt{ToolInvocationError} of kind \texttt{REFUSED} whose cause is a
+\texttt{SandboxUnavailableError}. The model reads that the call was refused,
+and the run goes on. With a security manager whose workspace cannot reach the
+level, the tool is refused when the run starts. The
+\texttt{SandboxUnavailableError} then ends the run, and no model reads it. On
 \texttt{LocalWorkspace} the isolated child runs on Linux x86\_64 with Landlock
 ABI 4 or later and seccomp, which confine it. That is one kernel's boundary,
 not the last word in safe execution. The grade from \texttt{CodeExecutionTool}
@@ -230,12 +234,12 @@ A student project could follow these steps:
   its schema by a validator on the manager's \texttt{arun}.
 \end{enumerate}
 
-That progression keeps the project grounded in existing FAIR patterns while
+That progression keeps the project grounded in existing fairlib patterns while
 still giving students room to build something genuinely new.
 
 \section{Why This Chapter Belongs in the Guide}\label{ch04-why-belongs}
 
-This chapter works best when seen as a bridge. Earlier chapters explain how FAIR
+This chapter works best when seen as a bridge. Earlier chapters explain how fairlib
 works. Later chapters explain specific architectural subsystems in more depth.
 This chapter shows what happens when those pieces are combined into a larger,
 more ambitious system design.

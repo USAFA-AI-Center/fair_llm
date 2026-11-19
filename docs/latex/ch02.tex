@@ -1,13 +1,17 @@
-\chapter{Under the Hood - How a FAIR Agent Thinks and Acts}\label{chapter-2-under-the-hood---how-a-fair-agent-thinks-and-acts}
+\chapter{Under the Hood - How a fairlib Agent Thinks and Acts}\label{chapter-2-under-the-hood---how-a-fair-agent-thinks-and-acts}
 
 
 \section{How to Read This Chapter Like a Builder}\label{ch02-how-to-read-like-builder}
 
-This is the chapter where FAIR becomes concrete. Keep the following files open
-while you read: \texttt{modules/agent/simple\_agent.py},
-\texttt{modules/planning/react\_planner.py}, and
-\texttt{core/prompts/}. Then compare them to the assembly pattern in
-\texttt{demos/getting\_started/demo\_single\_agent\_calculator.py}. The goal is
+This is the chapter where fairlib becomes concrete. Keep the following files open
+while you read:
+\begin{itemize}
+\item \texttt{modules/agent/simple\_agent.py}
+\item \texttt{modules/planning/react\_planner.py}
+\item \texttt{core/prompts/}
+\item \texttt{demos/getting\_started/demo\_single\_agent\_calculator.py}
+\end{itemize}
+Compare the first three to the assembly pattern in the demo. The goal is
 not merely to admire how the framework is organized. The goal is to be able to
 trace one request through the loop and say, with confidence, \emph{I know where
 the next decision comes from.}
@@ -15,7 +19,7 @@ the next decision comes from.}
 
 Chapter 1 gave us the architectural map. This chapter follows the actual path a
 request takes through the framework. If Chapter 1 answered, ``What are the main
-parts of a FAIR agent?'' this chapter answers, ``What happens when those parts
+parts of a fairlib agent?'' this chapter answers, ``What happens when those parts
 start working together?''
 
 For newer developers, this is an important turning point. Agentic systems can
@@ -59,7 +63,7 @@ session log. Then it repeats these steps:
   turn, request is None. When observations follow the request, the planner
   adds a short continuation turn. It asks the model to compare
   the request with the observations. It asks for final\_answer once the task
-  is done or cannot be completed. This is the moment the agent "thinks."
+  is done or cannot be completed. This is the moment the agent ``thinks.''
 \item
   \textbf{Decision Point:} The Planner returns one of two things:
 
@@ -95,11 +99,11 @@ This loop continues until the Planner returns a FinalAnswer. If it never does,
 the loop stops after max\_steps steps (10 by default) and arun raises
 MaxStepsExceeded.
 
-\section{\texorpdfstring{The Planner: The Agent's "\emph{Brain}"}{The Planner: The Agent's "Brain"}}\label{the-planner-the-agents-brain}
+\section{\texorpdfstring{The Planner: The Agent's ``\emph{Brain}''}{The Planner: The Agent's "Brain"}}\label{the-planner-the-agents-brain}
 
 The Planner is the most critical component for shaping an agent's behavior.
 Its job is to produce the next step by calling a Large Language Model. A
-planner implements \texttt{AbstractPlanner}. The FAIR framework ships one,
+planner implements \texttt{AbstractPlanner}. fairlib ships one,
 \texttt{ReActPlanner} (modules/planning/react\_planner.py), and two settings fit
 it to different models:
 
@@ -134,21 +138,21 @@ it to different models:
 \end{enumerate}
 
 The planner contains the logic for calling the LLM and parsing its
-response. Its "personality" and reasoning ability come almost
+response. Its ``personality'' and reasoning ability come almost
 entirely from its prompt. This brings us to the heart of the
-framework's "magic."
+framework's ``magic.''
 
 \section{The Art of Prompt Engineering: PromptBuilder and Prompt Items}\label{the-art-of-prompt-engineering-promptbuilder-and-prompt-items}
 
 Many frameworks treat prompts as simple f-strings. This quickly becomes
-messy and unmanageable. \textbf{The FAIR framework's
+messy and unmanageable. \textbf{fairlib's
 philosophy is that prompt engineering is a first-class architectural
 concern.} A well-structured prompt leads to a reliable and predictable
 agent.
 
-\texttt{PromptBuilder} builds the prompt. It and its items
-(\texttt{RoleDefinition}, \texttt{ToolInstruction}, \texttt{FormatInstruction}
-and \texttt{Example}) live in the \texttt{core/prompts/} package.
+\texttt{PromptBuilder} builds the prompt. The builder and its items live in
+the \texttt{core/prompts/} package. The items are \texttt{RoleDefinition},
+\texttt{ToolInstruction}, \texttt{FormatInstruction} and \texttt{Example}.
 
 \subsection{Anatomy of a Prompt}\label{anatomy-of-a-prompt}
 
@@ -159,8 +163,8 @@ examples, format.
 \begin{itemize}
 \item
   \textbf{RoleDefinition}: This is the highest-level instruction. It
-  tells the agent \emph{who it is} and its overall goal (e.g., "You are
-  an expert mathematical calculator.").
+  tells the agent \emph{who it is} and its overall goal (e.g., ``You are
+  an expert mathematical calculator.'').
 \item
   \textbf{ToolInstruction}: The planner generates one catalog entry for each
   tool in the ToolRegistry, on every call. An entry shows the tool's name,
@@ -171,7 +175,7 @@ examples, format.
 \item
   \textbf{FormatInstruction}: This is the most rigid part of the prompt.
   It states the rules for how the LLM must structure its reply (e.g.,
-  "Your entire response is exactly one JSON object").
+  ``Your entire response is exactly one JSON object'').
 \item
   \textbf{Example}: This provides few-shot examples of a good
   thought/action process. This is one of the most powerful ways to guide
@@ -181,13 +185,14 @@ examples, format.
   format.
 \end{itemize}
 
-\subsection{The "Magic" Revealed: Deconstructing the Key-Value Format Rules}\label{the-magic-revealed-deconstructing-a-default-prompt}
+\subsection{The ``Magic'' Revealed: Deconstructing the Key-Value Format Rules}\label{the-magic-revealed-deconstructing-a-default-prompt}
 
-Let's look at the format rules a \texttt{ReActPlanner} with
-\texttt{reply\_format=ReplyFormat.KEY\_VALUE} merges into its prompt
-(\texttt{key\_value\_format\_instructions} in
+Let's look at the format rules that a \texttt{ReActPlanner} merges into its
+prompt when its \texttt{reply\_format} is \texttt{ReplyFormat.KEY\_VALUE}.
+The function that returns them is
+\texttt{key\_value\_format\_instructions}. It lives in
 \texttt{modules/planning/key\_value\_reply.py}, beside the reader that parses
-the reply; long lines are wrapped here). The planner merges them ahead of your
+the reply. Long lines are wrapped here. The planner merges the rules ahead of your
 own format instructions, so you cannot remove them. Besides these rules, the
 planner adds only the tool catalog and the continuation turn. The default
 PromptBuilder is empty. So the role, the workflow guidance and the worked
@@ -232,9 +237,9 @@ that Action block.
   instructions and the framework's implementation is a key design
   principle that increases reliability.
 \item
-  \textbf{Reducing "Hallucination":} By providing a strict format and
-  clear examples, the prompt leaves very little room for the LLM to "get
-  creative" and generate conversational text when the planner is
+  \textbf{Reducing ``Hallucination'':} By providing a strict format and
+  clear examples, the prompt leaves very little room for the LLM to ``get
+  creative'' and generate conversational text when the planner is
   expecting a structured command.
 \item
   \textbf{Predictability:} The planner reads the reply strictly. A reply
@@ -245,7 +250,7 @@ that Action block.
   not read.
 \end{itemize}
 
-\section{Developer Customization: How to Change Your Agent's "Personality"}\label{developer-customization-how-to-change-your-agents-personality}
+\section{Developer Customization: How to Change Your Agent's ``Personality''}\label{developer-customization-how-to-change-your-agents-personality}
 
 Because the prompt is built from modular components, you have granular
 control over the agent's behavior. The most common
@@ -259,8 +264,7 @@ reaches the next call.
 \subsection{Changing the Agent's Role (The Easiest \& Most Common Override)}\label{changing-the-agents-role-the-easiest-most-common-override}
 
 You give your agent a persona by setting its RoleDefinition. A new planner
-has no role. This is demonstrated in
-demos/getting\_started/demo\_advanced\_calculator\_calculus.py:
+has no role. The advanced calculator demo shows how:
 
 
 \begin{lstlisting}[language=Python]
@@ -360,7 +364,7 @@ results of its actions.
 
 \section{A Debugging Checklist for the Core Loop}\label{ch02-debugging-checklist}
 
-When a FAIR agent misbehaves, the fastest debugging approach is usually to walk
+When a fairlib agent misbehaves, the fastest debugging approach is usually to walk
 through the loop in order.
 
 \begin{enumerate}
@@ -378,13 +382,13 @@ through the loop in order.
   planner step can use?
 \end{enumerate}
 
-If you can answer those five questions, most FAIR failures stop looking
+If you can answer those five questions, most fairlib failures stop looking
 mysterious.
 
 \section{Try This Next}\label{ch02-try-this-next}
 
-Take the single-agent calculator demo and instrument it. Print
-planner.render\_system\_prompt() before the run. After the run, print each
+Take the single-agent calculator demo and instrument it. Print the system
+prompt with planner.render\_system\_prompt() before the run. After the run, print each
 message of agent.transcript.messages: the planner's steps, the selected tools
 and the observations. That one exercise turns this chapter from theory into
 working intuition.

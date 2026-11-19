@@ -5,25 +5,27 @@
 
 For many newcomers, the hardest part of agentic development is not writing
 Python. It is building the right mental model. This chapter exists to give you
-that model early. If you understand this chapter well, the rest of FAIR stops
+that model early. If you understand this chapter well, the rest of fairlib stops
 feeling like a pile of modules and starts feeling like a coherent system.
 
 \textbf{Read this chapter with these demos nearby:}
-\texttt{getting\_started/demo\_single\_agent\_calculator.py},
-\texttt{getting\_started/demo\_advanced\_calculator\_calculus.py}, and
-\texttt{mcp/demo\_mcp\_agent\_tool\_calling.py}.
+\begin{itemize}
+\item \texttt{getting\_started/demo\_single\_agent\_calculator.py}
+\item \texttt{getting\_started/demo\_advanced\_calculator\_calculus.py}
+\item \texttt{mcp/demo\_mcp\_agent\_tool\_calling.py}
+\end{itemize}
 
 \textbf{By the end of the chapter, you should be able to answer:}
 \begin{itemize}
 \item what makes an agent different from a one-shot model call,
 \item why planners, memory, and tool execution belong in separate components,
   and
-\item how FAIR keeps local tools and MCP-backed tools under the same general
+\item how fairlib keeps local tools and MCP-backed tools under the same general
   mental model.
 \end{itemize}
 
 
-A helpful way to enjoy this chapter is to pick a lane. If you are brand new, read it as a guided tour and do not worry about memorizing class names. If you already build Python systems comfortably, read it as a decomposition exercise and ask why FAIR splits planning, memory, tools, and execution apart. If you may someday extend the framework itself, notice which parts look like stable contracts versus swappable policy decisions.
+A helpful way to enjoy this chapter is to pick a lane. If you are brand new, read it as a guided tour and do not worry about memorizing class names. If you already build Python systems comfortably, read it as a decomposition exercise and ask why fairlib splits planning, memory, tools, and execution apart. If you may someday extend the framework itself, notice which parts look like stable contracts versus swappable policy decisions.
 
 \section{What Is an AI Agent? (And Why You Need a Framework)}\label{part-1-what-is-an-ai-agent-and-why-you-need-a-framework}
 
@@ -63,47 +65,49 @@ whole system modular enough that you can change one piece without breaking the
 rest.
 
 That is why frameworks matter. A good framework does not remove engineering. It
-organizes it. FAIR gives you a set of reusable parts that make agentic systems
+organizes it. fairlib gives you a set of reusable parts that make agentic systems
 far easier to reason about, extend, and teach.
 
-\section{Introducing the FAIR Framework}\label{part-2-introducing-the-fair-framework}
+\section{Introducing fairlib}\label{part-2-introducing-the-fair-framework}
 
-The FAIR Agentic Framework is a Python-based system for building modular,
-tool-using, reasoning-oriented agents. In practice, FAIR revolves around a
-small set of reusable parts: model adapters, planners, prompt builders,
-session logs, tool registries, tool executors, and agents. You compose them
-into small demos and into larger systems.
+fairlib is a Python library for building modular, tool-using,
+reasoning-oriented agents. It comes from the Falcon AI Research Lab (FAIR).
+In practice, fairlib revolves around a small set of reusable parts: model
+adapters, planners, prompt builders, session logs, tool registries, tool
+executors, and agents.
+You compose them into small demos and into larger systems.
 
-The name FAIR captures the framework's core design posture:
+fairlib's design rests on four ideas:
 
 \begin{itemize}
 \item
-  \textbf{Flexible:} components are modular and meant to be recombined. You can
+  \textbf{Modular parts:} components are meant to be recombined. You can
   add tools, swap planners, change model providers, or alter memory behavior
   without rewriting the entire stack.
 \item
-  \textbf{Agnostic:} FAIR does not lock you into one language-model vendor.
-  Through the Model Abstraction Layer (MAL), the same agent architecture can be
-  used with OpenAI, Anthropic, Gemini, Ollama, and Hugging Face models.
+  \textbf{No vendor lock-in:} fairlib does not tie you to one language-model
+  vendor. Through the Model Abstraction Layer (MAL), the same agent
+  architecture can be used with OpenAI, Anthropic, Gemini, Ollama, and Hugging
+  Face models.
 \item
-  \textbf{Interoperable:} the framework is built around clear interfaces and
+  \textbf{Shared interfaces:} the framework is built around clear interfaces and
   shared message types, which makes it easier for planners, tools, memory, and
   orchestration logic to work together consistently.
 \item
-  \textbf{Reasoning:} FAIR is built around explicit reasoning loops such as
-  ReAct. Multi-step problem solving is a first-class concern, not an
+  \textbf{Explicit reasoning:} fairlib is built around explicit reasoning loops
+  such as ReAct. Multi-step problem solving is a first-class concern, not an
   afterthought.
 \end{itemize}
 
-For students and newer developers, FAIR offers a second benefit that is easy to
+For students and newer developers, fairlib offers a second benefit that is easy to
 overlook: it gives repeated architectural shape to different kinds of projects.
 A calculator demo, a RAG demo, a committee of grading agents, and an MCP demo
 all feel related because they are built from the same family of parts.
 
-\subsection{Why FAIR Is Friendly to New Builders}\label{why-fair-is-friendly-to-new-builders}
+\subsection{Why fairlib Is Friendly to New Builders}\label{why-fair-is-friendly-to-new-builders}
 
 A framework becomes beginner-friendly not because it hides everything, but
-because it introduces complexity in a controlled way. FAIR helps in several
+because it introduces complexity in a controlled way. fairlib helps in several
 practical ways:
 
 \begin{itemize}
@@ -125,9 +129,9 @@ practical ways:
   code.
 \end{itemize}
 
-\section{The Anatomy of a FAIR Agent}\label{part-3-the-anatomy-of-a-fair-agent}
+\section{The Anatomy of a fairlib Agent}\label{part-3-the-anatomy-of-a-fair-agent}
 
-The easiest way to understand FAIR is to think in terms of roles played by the
+The easiest way to understand fairlib is to think in terms of roles played by the
 major modules.
 
 \begin{itemize}
@@ -214,7 +218,7 @@ At a high level, MCP introduces a client-server style relationship.
   An \textbf{MCP client} connects to that server and makes those capabilities
   available to an application.
 \item
-  The \textbf{agent framework}, in this case FAIR, presents the server's tools
+  The \textbf{agent framework}, in this case fairlib, presents the server's tools
   to the planner. The agent may use them while solving a task.
 \end{itemize}
 
@@ -226,9 +230,9 @@ each of them. You do not need to memorize those transport details yet. The
 important beginner insight is that MCP gives the framework a well-defined
 bridge to external capabilities.
 
-\subsection{How MCP Fits into FAIR}\label{how-mcp-fits-into-fair}
+\subsection{How MCP Fits into fairlib}\label{how-mcp-fits-into-fair}
 
-FAIR tools do not have to come only from local Python classes. FAIR still works
+fairlib tools do not have to come only from local Python classes. fairlib still works
 very well with native, in-process tools such as a calculator or a custom Python
 utility. Those are often the best way to start because they are easy to inspect,
 modify, and debug. MCP extends that picture rather than replacing it.
@@ -240,7 +244,7 @@ served over SSE is one more tool with a name and a description. The planner can
 choose it, the executor runs it, and the agent reads its result as it reads a
 local tool's result.
 
-This is a powerful idea for students to absorb early. FAIR is not limited to
+This is a powerful idea for students to absorb early. fairlib is not limited to
 ``whatever tool classes happen to live in your current project.'' One
 registry can hold local tools, a retrieval tool, and the tools of MCP servers.
 That makes the framework much more realistic for modern agentic
@@ -248,7 +252,7 @@ engineering, where useful capabilities often live outside the immediate codebase
 
 \section{How It Works: The ReAct Cycle in Action}\label{part-4-how-it-works---the-react-cycle-in-action}
 
-The default FAIR execution pattern is the \textbf{Reason + Act} loop, usually
+The default fairlib execution pattern is the \textbf{Reason + Act} loop, usually
 called \textbf{ReAct}. In plain terms, the agent thinks about the next step,
 performs an action, inspects the result, and repeats until it has enough
 information to answer.
@@ -284,13 +288,13 @@ Consider a request you might type into the calculator demo:
 \end{enumerate}
 
 This loop is simple enough to understand quickly, but powerful enough to support
-many useful workflows. It is also the foundation on which more advanced FAIR
+many useful workflows. It is also the foundation on which more advanced fairlib
 patterns are built. Multi-agent systems, retrieval, and even MCP-backed
 tools still depend on this core rhythm of reasoning, action, and feedback.
 
-\section{Getting Started: Your First FAIR Agent}\label{part-5-getting-started---your-first-agent}
+\section{Getting Started: Your First fairlib Agent}\label{part-5-getting-started---your-first-agent}
 
-The best way to start with FAIR is to run a small demo, then read the code with
+The best way to start with fairlib is to run a small demo, then read the code with
 this chapter in mind. The calculator demos are especially good first stops
 because they expose the basic architecture without too many moving parts.
 
@@ -347,7 +351,7 @@ print(asyncio.run(agent.arun("What is (100 + 50) / 25?")))
 
 The calculator demo builds the same agent. It also sets a role and prints
 each tool call as it happens. That small block of code captures the heart of
-FAIR. Once you understand it,
+fairlib. Once you understand it,
 new capabilities feel like additions to the same architecture rather than a
 completely different framework.
 
@@ -370,7 +374,7 @@ As you work through the companion demos, ask the same questions each time:
 \end{itemize}
 
 That habit will help you move from copying examples to understanding design.
-FAIR becomes much easier once you recognize the recurring structure beneath the
+fairlib becomes much easier once you recognize the recurring structure beneath the
 surface differences between demos.
 
 \section{Common Beginner Mistakes}\label{ch01-common-beginner-mistakes}
@@ -380,7 +384,7 @@ once.
 
 \begin{itemize}
 \item
-  \textbf{Treating the LLM as the whole system.} In FAIR, the model is only one
+  \textbf{Treating the LLM as the whole system.} In fairlib, the model is only one
   component. The surrounding loop is what turns it into an agent.
 \item
   \textbf{Adding complexity too early.} If one tool and one agent solve the
@@ -388,7 +392,7 @@ once.
   before you understand the single-agent path.
 \item
   \textbf{Thinking MCP is magic.} MCP is powerful, but conceptually it is still
-  tool access. FAIR just lets those tools come from another process or service.
+  tool access. fairlib just lets those tools come from another process or service.
 \item
   \textbf{Expecting every reply to parse.} The planner expects a reply in
   its format, JSON or key-value lines. When the model writes something else,

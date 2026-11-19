@@ -1,4 +1,4 @@
-<!-- guide: ch01 "How It Works: The ReAct Cycle in Action", "Getting Started: Your First FAIR Agent", "Try This Next"; ch02 "How to Read This Chapter Like a Builder", "Try This Next"; code from demos/getting_started/demo_single_agent_calculator.py -->
+<!-- guide: ch01 "How It Works: The ReAct Cycle in Action", "Getting Started: Your First fairlib Agent", "Try This Next"; ch02 "How to Read This Chapter Like a Builder", "Try This Next"; code from demos/getting_started/demo_single_agent_calculator.py -->
 
 # Your first agent
 

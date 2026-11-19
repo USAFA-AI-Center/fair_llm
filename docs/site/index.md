@@ -3,7 +3,7 @@ hide:
   - toc
 ---
 
-<!-- guide: intro "Introduction: From Language Models to Autonomous Agents"; ch01 "Introducing the FAIR Framework", "The Anatomy of a FAIR Agent"; install facts from pyproject.toml -->
+<!-- guide: intro "Introduction: From Language Models to Autonomous Agents"; ch01 "Introducing fairlib", "The Anatomy of a fairlib Agent"; install facts from pyproject.toml -->
 
 # fairlib
 
@@ -12,7 +12,7 @@ An agent wraps a language model in software structure.
 That structure includes an execution loop, tool selection, memory and prompt composition.
 The model supplies reasoning ability, and the surrounding software supplies discipline.
 
-FAIR stands for Flexible, Agnostic, Interoperable, Reasoning.
+fairlib comes from the Falcon AI Research Lab (FAIR).
 The same agent can run on OpenAI, Anthropic, Ollama, Hugging Face models and other adapters.
 You add tools, swap planners or change model providers without rewriting the rest.
 

@@ -1,21 +1,21 @@
 \documentclass[12pt,openany]{book}
 
-% ── Encoding & fonts ──────────────────────────────────────────────────────────
+% --- Encoding and fonts ---
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
 \usepackage{lmodern}
 \usepackage{microtype}
 
-% ── Page geometry ─────────────────────────────────────────────────────────────
+% --- Page geometry ---
 \usepackage[top=1in,bottom=1in,left=1.25in,right=1.25in,headheight=14pt]{geometry}
 
-% ── Math ──────────────────────────────────────────────────────────────────────
+% --- Math ---
 \usepackage{amsmath,amssymb}
 
-% ── Colors ────────────────────────────────────────────────────────────────────
+% --- Colors ---
 \usepackage[dvipsnames,svgnames,x11names]{xcolor}
 
-% ── Graphics ──────────────────────────────────────────────────────────────────
+% --- Graphics ---
 \usepackage{graphicx}
 \makeatletter
 \def\maxwidth{\ifdim\Gin@nat@width>\linewidth\linewidth\else\Gin@nat@width\fi}
@@ -23,7 +23,7 @@
 \makeatother
 \setkeys{Gin}{width=\maxwidth,height=\maxheight,keepaspectratio}
 
-% ── Code listings ─────────────────────────────────────────────────────────────
+% --- Code listings ---
 \usepackage{listings}
 \usepackage{inconsolata}
 
@@ -81,22 +81,19 @@
             {9}{{\color{codenumber}9}}{1},
 }
 
-% ── Inline code style ─────────────────────────────────────────────────────────
-\newcommand{\inlinecode}[1]{\colorbox{codebg}{\small\texttt{#1}}}
+% --- Inline code style ---
+% Every texttt sits in a shaded box. A box never breaks across lines.
 \let\oldtexttt\texttt
 \renewcommand{\texttt}[1]{\colorbox{codebg}{\small\oldtexttt{#1}}}
 
-% ── Highlighting ──────────────────────────────────────────────────────────────
-\usepackage{soul}
-
-% ── Headers & footers ─────────────────────────────────────────────────────────
+% --- Headers and footers ---
 \usepackage{fancyhdr}
-% Fixed document identifier — right-aligned, three lines, on every page
+% Fixed document identifier: right-aligned, three lines, on every page
 \newcommand{\docheader}{%
   \begin{flushright}
     \small\textit{The FAIR Agentic Framework: A Comprehensive Guide}\\[-2pt]
-    \small\textit{Version 0.2.1}\\[-2pt]
-    \small\textit{Modified Draft April 17, 2026}
+    \small\textit{Version 1.0.0}\\[-2pt]
+    \small\textit{November 2026}
   \end{flushright}%
   \vspace{-15pt}%
   \noindent\rule{\textwidth}{0.4pt}}
@@ -117,14 +114,14 @@
   \fancyfoot[C]{\small\thepage}%
   \renewcommand{\footrulewidth}{0pt}}
 
-% ── Captions ──────────────────────────────────────────────────────────────────
+% --- Captions ---
 \usepackage{caption}
 
-% ── Section & TOC depth ───────────────────────────────────────────────────────
+% --- Section and TOC depth ---
 \setcounter{secnumdepth}{3}
 \setcounter{tocdepth}{2}
 
-% ── TOC, hyperlinks & bookmarks ───────────────────────────────────────────────
+% --- TOC, hyperlinks and bookmarks ---
 \usepackage{bookmark}
 \usepackage{hyperref}
 \hypersetup{%
@@ -136,20 +133,20 @@
 \usepackage{xurl}
 \urlstyle{same}
 
-% ── Chapter title style ───────────────────────────────────────────────────────
+% --- Chapter title style ---
 \usepackage{titlesec}
 \titleformat{\chapter}[display]
   {\normalfont\huge\bfseries}{\chaptertitlename\ \thechapter}{20pt}{\Huge}
 \titlespacing*{\chapter}{0pt}{40pt}{20pt}
 
-% ── Spacing ───────────────────────────────────────────────────────────────────
+% --- Spacing ---
 \providecommand{\tightlist}{%
   \setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
 \setlength{\parskip}{6pt plus 2pt minus 1pt}
 \setlength{\parindent}{0pt}
 \setlength{\emergencystretch}{3em}
 
-% ── LuaTeX guard ──────────────────────────────────────────────────────────────
+% --- LuaTeX guard ---
 \ifLuaTeX\usepackage{selnolig}\fi
 
 \begin{document}
@@ -161,7 +158,7 @@
   \includegraphics[width=0.55\linewidth]{media/image1.png}\\[2cm]
   {\Huge\bfseries The FAIR Agentic Framework\\[0.4em]
    \Large A Comprehensive Guide}\\[1.5cm]
-  {\large\itshape Flexible $\cdot$ Agnostic $\cdot$ Interoperable $\cdot$ Reasoning}\\[2cm]
+  {\large\itshape fairlib, from the Falcon AI Research Lab}\\[2cm]
   {\normalsize Code-aligned revision --- \texttt{fairlib} and
   the \texttt{demos/} folder of the fair\_llm source\\[0.3em](November 2026)}
   \vfill

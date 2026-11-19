@@ -1,4 +1,4 @@
-<!-- guide: ch02 "Under the Hood - How a FAIR Agent Thinks and Acts", sections "The Core Loop: A Walk Through SimpleAgent.arun()", "The Planner: The Agent's Brain", "Anatomy of a Prompt", "The Magic Revealed: Deconstructing the Key-Value Format Rules", "From Thought to Action: The ToolExecutor", "Completing the Loop: Memory and Observation", "A Debugging Checklist for the Core Loop", "Try This Next" -->
+<!-- guide: ch02 "Under the Hood - How a fairlib Agent Thinks and Acts", sections "The Core Loop: A Walk Through SimpleAgent.arun()", "The Planner: The Agent's Brain", "Anatomy of a Prompt", "The Magic Revealed: Deconstructing the Key-Value Format Rules", "From Thought to Action: The ToolExecutor", "Completing the Loop: Memory and Observation", "A Debugging Checklist for the Core Loop", "Try This Next" -->
 
 # The agent loop
 
