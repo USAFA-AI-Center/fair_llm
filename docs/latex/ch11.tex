@@ -1,44 +1,22 @@
 \chapter{The Agent's Toolkit: Building and Integrating Tools}\label{chapter-11-the-agents-toolkit-building-and-integrating-tools}
 
 
-\section{Why This Chapter Is So Important for Builders}\label{ch11-why-important-for-builders}
+Tools are how the model's reasoning touches the world. A new tool is often the
+first fairlib extension you write.
 
-If planners are the agent's reasoning machinery, then tools are how that
-reasoning touches the world. In practice, many first FAIR extensions are not new
-planners or new memory systems. They are new tools. That is why this chapter is
-one of the highest-value chapters in the guide.
+This chapter explains how fairlib tools work. It covers the
+\texttt{AbstractTool} contract, the declarations that tell fairlib what a tool
+touches, the registry, the executor that runs every call, the tool catalog the
+model reads, the built-in tools, and MCP. The goal is not only to show you the
+interface. The goal is to help you build tools that a model selects reliably and
+that developers can maintain safely.
 
 Read it with three questions in mind:
 \begin{itemize}
 \item What capability should be a tool rather than hard-coded logic?
-\item How do I describe a tool so the planner actually picks it correctly?
-\item How do I keep tool interfaces safe, small, and composable?
+\item How do I describe a tool so the model picks it correctly?
+\item How do I keep tools safe, small, and composable?
 \end{itemize}
-
-
-Tools are where an agent stops merely talking about work and begins doing work.
-A planner can reason beautifully, but without tools it remains confined to what
-the base model already knows and whatever it can express as text. The moment you
-add tools, the agent can calculate, retrieve, search, extract, grade, graph,
-read, write, and interact with systems beyond the model itself.
-
-For beginners, tool building is one of the most important topics in the whole
-guide because it changes how you think about agents. An agent is not just a
-prompt with a personality. It is a reasoning loop connected to capabilities. The
-quality of those capabilities, and the clarity with which you expose them to the
-planner, has a huge effect on how useful the agent becomes.
-
-This chapter explains how FAIR tools work, how to design them well, how to
-register them, and how MCP-based tools fit into the same overall picture. The
-goal is not only to show you the interface. The goal is to help you build tools
-that planners can select reliably and that developers can maintain safely.
-
-
-If you only take one practical lesson from this chapter, let it be this: build
-one small useful tool of your own. The moment an agent can do something real in
-your environment --- write a file, query a local dataset, inspect a document, or
-call a trusted service --- the idea of agentic development becomes much more
-concrete and much more exciting.
 
 \section{Why Tools Matter}\label{why-tools-matter}
 
@@ -48,7 +26,7 @@ Some tasks require exact arithmetic. Some require access to live information.
 Some require deterministic program logic. Some require reading from systems the
 model cannot otherwise see. Tools exist to close that gap.
 
-In FAIR, a tool can serve at least four major roles:
+In fairlib, a tool can serve at least four major roles:
 
 \begin{itemize}
 \item
@@ -56,7 +34,7 @@ In FAIR, a tool can serve at least four major roles:
   such as arithmetic or symbolic manipulation.
 \item
   \textbf{Access:} reach information or services outside the model's frozen
-  knowledge, such as weather, web search, or a document store.
+  knowledge, such as web search or a document store.
 \item
   \textbf{Control:} ensure that a complex or sensitive action happens through a
   bounded piece of code rather than through free-form model behavior.
@@ -69,61 +47,63 @@ When you are designing an agent, a good question to ask is not only ``What
 should this agent know?'' but also ``What should this agent be able to \emph{do}
 through tools?'' That shift in thinking often leads to better designs.
 
-\section{What a FAIR Tool Is}\label{what-a-fair-tool-is}
+\section{What a fairlib Tool Is}\label{what-a-fairlib-tool-is}
 
-At the local framework level, a FAIR tool is a Python class that follows the
-contract defined by \texttt{AbstractTool} in
-\texttt{fairlib/core/interfaces/tools.py}. That contract is intentionally simple.
-A tool exposes:
+A fairlib tool is a Python class that implements \texttt{AbstractTool}, the
+contract in \texttt{core/interfaces/tools.py}. The contract is simple on
+purpose. A tool declares:
 
 \begin{itemize}
 \item
-  a \texttt{name}, which is the identifier the planner will use;
+  a \texttt{name}, which the model calls the tool by;
 \item
-  a \texttt{description}, which tells the planner what the tool is for;
+  a \texttt{description}, which tells the model what the tool is for;
 \item
-  an \texttt{input\_schema} and an \texttt{output\_schema}, Pydantic
-  models of what it takes and what it returns (the output's
-  \texttt{render()} is the observation text);
+  an \texttt{input\_schema}, a Pydantic model whose named fields are what the
+  tool takes;
+\item
+  an \texttt{output\_schema}, a subclass of \texttt{ToolOutput} that holds what
+  the tool returns. Its \texttt{render()} gives the observation text the model
+  reads. \texttt{TextResult} renders its text as written; the default writes
+  the output as JSON; and
 \item
   a \texttt{side\_effect}, such as \texttt{SideEffect.READ\_ONLY} or
-  \texttt{SideEffect.MUTATING}; and
-\item
-  an \texttt{async def acall(self, tool\_input, context)} method, which
-  receives an input\_schema instance the executor has already validated,
-  performs the action, and returns an output\_schema instance.
+  \texttt{SideEffect.MUTATING}.
 \end{itemize}
 
-That simplicity is important. It means tools are easy to reason about and easy
-to register. It also means the planner can treat many capabilities uniformly.
-Whether the tool is a calculator, a retriever-backed knowledge query, a grading
-utility, or a plotting helper, the agent sees the same conceptual interface:
-choose a tool name, send it input, get back an observation.
+It implements one abstract method,
+\texttt{async def acall(self, tool\_input, context)}. It receives an
+\texttt{input\_schema} instance the executor has already validated, performs
+the action, and returns an \texttt{output\_schema} instance.
+\texttt{ToolRegistry} refuses a tool that lacks one of the five attributes. It
+raises \texttt{ConfigurationError}. The other declarations have defaults. A
+later section covers the main ones.
 
-\subsection{The Three Fields Every Beginner Should Care About}\label{the-three-fields-every-beginner-should-care-about}
+\subsection{The Three Parts Every Beginner Should Care About}\label{the-three-fields-every-beginner-should-care-about}
 
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
 \item
   \textbf{The tool name.}
   This should be stable, descriptive, and machine-friendly. Use snake case and
-  keep it clear enough that both humans and models can infer its purpose.
+  keep it clear enough that both humans and models can infer its purpose. The
+  name \texttt{final\_answer} is reserved: the planner uses it to end a task.
 \item
   \textbf{The description.}
-  This is often the single most important part of the tool. The planner chooses
-  tools largely by matching the user's need against the descriptions available
-  in the prompt. A vague description leads to vague tool usage.
+  This is often the single most important part of the tool. The model chooses
+  a tool largely by matching the user's need against the descriptions in its
+  tool catalog. A vague description leads to vague tool usage.
 \item
   \textbf{The \texttt{acall()} implementation.}
   This is where your deterministic program logic lives. It should check what
   the schema cannot, raise \texttt{ToolInvocationError} when it cannot finish,
-  and return a result the agent can reason over on the next loop.
+  and return a result the model can reason over on the next step.
 \end{enumerate}
 
-\section{The Tool Lifecycle in FAIR}\label{the-tool-lifecycle-in-fair}
+\section{The Tool Lifecycle}\label{the-tool-lifecycle}
 
 A good way to learn tools is to follow the full lifecycle from idea to use.
-Most FAIR tools pass through the same stages.
+Most tools pass through the same stages.
 
 \subsection{1. Identify the Capability}\label{identify-the-capability}
 
@@ -133,7 +113,7 @@ knowledge base? Safe code execution for a lab setting? External search?
 
 A tool should generally have a narrow and understandable purpose. Beginners are
 sometimes tempted to create one giant ``do everything'' tool. That usually makes
-life harder for both the planner and the human developer. Smaller, well-defined
+life harder for both the model and the human developer. Smaller, well-defined
 tools are easier to describe, easier to test, and easier to reuse.
 
 \subsection{2. Design the Interface}\label{design-the-interface}
@@ -144,7 +124,7 @@ Before writing code, decide:
 \item
   what the tool is called;
 \item
-  what kinds of requests should cause the planner to choose it;
+  what kinds of requests should lead the model to choose it;
 \item
   what fields its input schema holds; and
 \item
@@ -154,13 +134,13 @@ Before writing code, decide:
 That last point matters more than many newcomers expect. The output of a tool is
 not only for the human reader. It becomes context for the next reasoning step.
 A good tool observation should therefore be clear, informative, and easy for the
-planner to build on.
+model to build on.
 
 \subsection{3. Implement the Tool Class}\label{implement-the-tool-class}
 
-Here is a small example of a local FAIR tool that writes text into a controlled
-output directory. It is intentionally simple, but it illustrates the main ideas;
-fairlib's own \texttt{WriteFileTool} is the complete version.
+Here is a small tool that writes text into a controlled output directory. It is
+simple on purpose. fairlib's own \texttt{WriteFileTool} is the full version of
+the idea: it writes only under its root and never overwrites a file.
 
 \begin{lstlisting}[language=Python]
 import asyncio
@@ -201,10 +181,17 @@ class FileWriterTool(AbstractTool):
         )
 \end{lstlisting}
 
+The executor checks the model's input against \texttt{WriteInput} before
+\texttt{acall} runs. So \texttt{acall} checks only what the schema cannot: that
+the name has no directory part. When it cannot finish, it raises
+\texttt{ToolInvocationError} with its \texttt{tool\_name}. The file calls block,
+so the tool hands them to a thread with \texttt{asyncio.to\_thread}. The event
+loop stays free for other calls.
+
 \subsection{4. Register the Tool}\label{register-the-tool}
 
 A tool is not available to the agent until it has been placed in a
-\texttt{ToolRegistry}. The registry is the catalog of capabilities the planner
+\texttt{ToolRegistry}. The registry is the catalog of capabilities the model
 will see and the executor will use.
 
 \begin{lstlisting}[language=Python]
@@ -234,62 +221,229 @@ agent = SimpleAgent(
 print(asyncio.run(agent.arun("Save this summary as notes.txt: ...")))
 \end{lstlisting}
 
-Once the registry is passed into the planner, the tool descriptions become part
-of the planner's available-capability context. Once the same registry is passed
-into the executor, the action emitted by the planner can actually be carried
-out.
+The planner builds the tool catalog from the registry for every model request.
+The executor finds each call's tool by name in the same registry. A second tool
+under a name the registry already holds is refused with
+\texttt{ConfigurationError}, so a call always names exactly one tool.
 
 \subsection{5. Let the Agent Use It}\label{let-the-agent-use-it}
 
-If the user asks something like ``Save this summary as notes.txt,'' the planner
-can match that request against the \texttt{file\_writer} description, emit an
-action for that tool, and let the executor run it. On the next loop, the tool's
-result, or its error, becomes an observation. The planner then decides whether
-to continue, repair, or finalize.
+Say the user asks ``Save this summary as notes.txt.'' The model can match that
+request against the \texttt{file\_writer} entry in its catalog and reply with a
+call to it. The planner parses the reply into a \texttt{ToolCallBatch} holding
+one \texttt{Action}. The executor validates the input and runs the tool. The
+agent appends the step and its observation to the session log. On the next
+step the model reads the tool's result, or its failure, and decides whether to
+continue, repair the call, or give the final answer.
 
 This is the pattern to remember: \textbf{descriptions drive selection, code
 performs the work, observations drive the next step.}
 
+\section{What the Executor Does Around Every Call}\label{ch11-what-the-executor-does}
+
+\texttt{ToolExecutor} is the concrete class that runs tools. You do not write
+one. You pass it a registry, and the agent drives it. For each call, it does
+this work in order:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  It finds the tool by name. An unknown name fails the call, and the
+  observation lists the tool names.
+\item
+  It validates the input against \texttt{input\_schema}. A missing field, a
+  wrong type, or a key the schema does not declare is refused with
+  \texttt{ToolInputValidationError} before the tool runs. The observation
+  names the problem and shows the expected fields.
+\item
+  It asks the authorizers, if any, whether the call may run. The security
+  manager's authorizers ask first, then those passed to
+  \texttt{arun(authorizers=...)}. A \texttt{Deny} stops the call before the
+  tool runs.
+\item
+  It applies the security manager, when it holds one: the capability bag's
+  grants, the external-call budget, the input screen, and the egress check of
+  the tool's \texttt{network\_egress}.
+\item
+  It runs \texttt{acall}, in the agent's process or in a child, as its
+  declarations and the configured compute bounds ask.
+\item
+  It turns an untyped exception from \texttt{acall} into
+  \texttt{ToolInvocationError}. Every \texttt{ToolInvocationError} carries
+  \texttt{tool\_name}, so a caller routes on it without parsing text.
+\item
+  It renders the output with \texttt{render()} into the observation. The
+  setting \texttt{limits.observation.max\_result\_chars} caps its length; 0,
+  the default, means no cap.
+\end{enumerate}
+
+The security manager acts only when you pass one to the executor. With none,
+nothing is screened, and a tool that must run in a child is refused. Chapter 3
+covers the security manager. This is how an executor gets one:
+
+\begin{lstlisting}[language=Python]
+from fairlib import LocalWorkspace, SecurityManager, ToolExecutor
+
+executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
+\end{lstlisting}
+
+A batch of calls goes through \texttt{aexecute\_batch}. A reply holds several
+calls only under a planner built with \texttt{max\_actions\_per\_turn} above
+1. The default is 1, and only the JSON reply format allows more. Calls
+next to each other whose \texttt{side\_effect} is \texttt{READ\_ONLY} or
+\texttt{EXTERNAL\_READ} run at the same time when
+\texttt{tool\_dispatch.parallel\_read\_only} is on, the default. Every other
+call runs alone, in order. The results come back in call order, and a failed
+call is a result, not an exception.
+
+The executor also reports each call as typed events. Give the agent an
+\texttt{AgentEventBus} with \texttt{events=}. Each call then emits a
+\texttt{ToolCallPreEvent} before dispatch. Exactly one
+\texttt{ToolCallPostEvent} follows, even on failure. The post event holds
+\texttt{succeeded}, the \texttt{observation}, the typed \texttt{error}, and, on
+success, a copy of the \texttt{output}. Subscribe to these events rather than
+parsing observations.
+
+To prove a tool without a model, run fairlib's tool conformance suite on it.
+The suite holds the tool to the \texttt{AbstractTool} contract. It dispatches
+the tool through a real registry and executor, the way an agent does. Awaiting
+\texttt{acall} directly skips every check above.
+
+\begin{lstlisting}[language=Python]
+import asyncio
+from fairlib import ToolCase, check_conformance
+
+async def check_file_writer() -> None:
+    report = await check_conformance(ToolCase(
+        make=FileWriterTool,
+        example_input={"filename": "notes.txt", "content": "hello"},
+        failing_input={"filename": "../notes.txt", "content": "hello"},
+    ))
+    print(report.render())
+
+asyncio.run(check_file_writer())
+\end{lstlisting}
+
+\texttt{example\_input} is a call that must succeed. \texttt{failing\_input}
+is one the tool must refuse with \texttt{ToolInvocationError}. The report gives
+each check one line: passed, failed, not applicable, or not observed. For the
+file writer, one check is not observed. The \texttt{observation\_backstop}
+check needs an observation long enough to cut, and the file writer's is only 44
+characters. A report with a check not observed says ``not proven'' rather than
+``conforms''.
+
+\section{Declaring What a Tool Touches}\label{ch11-declaring-what-a-tool-touches}
+
+A tool tells fairlib what it touches through declarations on the class. The
+executor and the security manager read them. The tool does not enforce them
+itself.
+
+\begin{itemize}
+\item
+  \textbf{\texttt{side\_effect}} is required. Pick the first value that fits:
+  \texttt{MUTATING} if the tool changes local state at all;
+  \texttt{EXTERNAL\_READ} if it only reads from outside, such as a network
+  service, and repeating the call is harmless; \texttt{EXTERNAL} if it reaches
+  outside in any other way, such as sending a message or calling a model;
+  otherwise \texttt{READ\_ONLY}. The value decides which calls may run at the
+  same time.
+\item
+  \textbf{\texttt{reaches\_network} and \texttt{network\_egress}} belong to a
+  tool that opens network connections. It sets \texttt{reaches\_network =
+  True} and lists each \texttt{(host, port)} it connects to in
+  \texttt{network\_egress}. Before dispatch, the executor checks each target
+  against the security manager's egress allowlist and its capability bag. A
+  target the allowlist denies fails the call with
+  \texttt{NetworkEgressDeniedError}. A host the bag does not grant fails it as
+  a \texttt{ToolInvocationError} of kind \texttt{CAPABILITY\_DENIED}. With an
+  allowlist set, a tool that reaches the network without naming its hosts is
+  refused.
+\item
+  \textbf{\texttt{isolation}} says where \texttt{acall} itself runs. With
+  \texttt{None}, the default, it runs in the agent's process unless a compute
+  bound names it. A bound names a tool through a
+  \texttt{limits.compute.tools} entry or the manager's
+  \texttt{bounded\_tools=}. \texttt{IsolationLevel.BOUNDED} runs it in a
+  resource-bounded child once compute bounds are configured, in
+  \texttt{limits.compute} or the manager's \texttt{compute\_bounds=}.
+  \texttt{IsolationLevel.ISOLATED} always runs it in a confined child.
+\item
+  \textbf{\texttt{exec\_isolation}} belongs to a tool that runs commands or
+  programs through its call's workspace. Its \texttt{acall} stays in the
+  agent's process, and each program runs in a child at that level.
+  \texttt{ShellTool}, \texttt{CodeExecutionTool} and \texttt{RunPythonTool}
+  declare \texttt{exec\_isolation = IsolationLevel.ISOLATED}. A tool declares
+  \texttt{isolation} or \texttt{exec\_isolation}, never both.
+\item
+  \textbf{\texttt{path\_grants}} lists the host paths an isolated child may
+  read and write, as \texttt{PathGrants(read=..., write=...)}. Only a
+  \texttt{MUTATING} tool declares a write path. Under a capability bag, the
+  child gets only the part of each path that the bag also grants.
+\end{itemize}
+
+Here is a tool that reads a status page over HTTPS. It declares the one host it
+reaches:
+
+\begin{lstlisting}[language=Python]
+import asyncio
+import urllib.request
+from pydantic import BaseModel, Field
+from fairlib import AbstractTool, SideEffect, TextResult, ToolCallContext
+
+class StatusInput(BaseModel):
+    service: str = Field(description="The service name, such as 'builds'.")
+
+class LabStatusTool(AbstractTool):
+    name = "lab_status"
+    description = (
+        "Read the status of one lab service. "
+        "Use it when the user asks whether a service is up."
+    )
+    input_schema = StatusInput
+    output_schema = TextResult
+    side_effect = SideEffect.EXTERNAL_READ
+    reaches_network = True
+    network_egress = [("status.example.edu", 443)]
+
+    async def acall(
+        self, tool_input: StatusInput, context: ToolCallContext
+    ) -> TextResult:
+        url = f"https://status.example.edu/{tool_input.service}"
+        body = await asyncio.to_thread(
+            lambda: urllib.request.urlopen(url, timeout=10).read()
+        )
+        return TextResult(result=body.decode("utf-8"))
+\end{lstlisting}
+
+Registration refuses a malformed declaration. The executor refuses a call whose
+declarations the security manager cannot meet, before \texttt{acall} runs.
+
 \section{Why the Description Matters So Much}\label{why-the-description-matters-so-much}
 
-Many tool bugs are really description bugs. A developer may build a perfectly
-functional tool and then wonder why the planner never chooses it, chooses it at
-the wrong time, or feeds it the wrong kind of input. Often the issue is that the
-description does not teach the model enough about when and how to use the tool.
+The model never reads your class. It reads the tool catalog, which the planner
+generates from the registry. Each entry holds the tool's name, its
+description, and the fields of its \texttt{input\_schema} with their
+descriptions. For the file writer, the catalog entry reads:
 
-A good tool description usually answers three questions; the input format
-comes from the input schema, which the tool catalog renders beside it:
+\begin{lstlisting}[language={}]
+- file_writer: Write text content to a file inside the safe output
+  directory. Use it when the user asks you to save notes, text, reports,
+  or code.
+    filename (string, required): A plain file name, with no directory.
+    content (string, required): The text to write.
+    Example call: {"tool_name": "file_writer", "tool_input":
+      {"filename": "[filename]", "content": "[content]"}}
+\end{lstlisting}
 
-\begin{itemize}
-\item
-  \textbf{What does this tool do?}
-\item
-  \textbf{When should it be used?}
-\item
-  \textbf{What kinds of tasks or questions is it especially good for?}
-\end{itemize}
+The entry is one line per field in the real prompt; it is wrapped here to fit
+the page. Its Example call is in the default JSON reply format. You write two
+things: the \texttt{description}, and a \texttt{Field(description=...)} on each
+input field. Do not write a list of tools into a role or a prompt by hand. A
+hand-written list drifts from the code, and the catalog already gives the model
+every tool.
 
-Compare these two styles:
-
-\begin{itemize}
-\item
-  \textbf{Weak:} ``Writes a file.''
-\item
-  \textbf{Stronger:} ``Use this tool to write notes, reports, code, or text to a
-  file in the safe output directory. Use it when the user asks you to save or
-  export generated text.''
-\end{itemize}
-
-The second version gives the planner many more anchors: what the tool is for
-and what language is likely to signal it.
-
-\section{Complex Inputs: The Input Schema}\label{complex-inputs-why-json-is-a-common-pattern}
-
-A tool's input is its \texttt{input\_schema}, so a tool with several fields
-declares them there. The tool catalog shows those fields to the model, and the
-executor validates the model's input against the schema before the call; a
-rejected input returns to the model as an observation naming the schema, so
-\texttt{acall} never sees it. The pattern scales naturally:
+A tool with several inputs declares each one as a field of its
+\texttt{input\_schema}:
 
 \begin{itemize}
 \item
@@ -300,100 +454,112 @@ rejected input returns to the model as an observation naming the schema, so
   a grader may need the paths of a submission file, a rubric file, and the
   reviews written about the submission; and
 \item
-  a code-execution tool may need source code, language, and execution metadata.
+  a code-execution tool may need the path of the file to run.
 \end{itemize}
 
-Give each field a \texttt{Field(description=...)}; the catalog shows it.
+Compare these two descriptions:
+
+\begin{itemize}
+\item
+  \textbf{Weak:} ``Writes a file.''
+\item
+  \textbf{Stronger:} ``Use this tool to write notes, reports, code, or text to a
+  file in the safe output directory. Use it when the user asks you to save or
+  export generated text.''
+\end{itemize}
+
+The second version gives the model many more anchors: what the tool is for and
+what language is likely to signal it.
 
 \section{Dependency Injection and Reusable Tools}\label{dependency-injection-and-reusable-tools}
 
-Tools do not have to be stateless. In fact, many of the most useful FAIR tools
-are configured with dependencies when they are constructed. This is a healthy
-design pattern because it keeps the tool itself generic while letting the
-application decide what backend or resource it should use.
+Tools do not have to be stateless. Many of the most useful fairlib tools take
+their dependencies when they are constructed. This is a healthy design pattern
+because it keeps the tool itself generic while letting the application decide
+what backend or resource it should use.
 
-A good example is \texttt{RAGQueryTool}, which takes a retriever rather
-than being hardcoded to one storage backend. That means the same tool concept
-can sit on top of ChromaDB, FAISS, reranked retrieval, or some future retrieval
-path.
+A good example is \texttt{RAGQueryTool}, which takes a retriever rather than
+being hardcoded to one storage backend. Any \texttt{AbstractRetriever} works: a
+\texttt{SimpleRetriever} over an in-memory, ChromaDB or FAISS store, or a
+\texttt{CrossEncoderRerankingRetriever} wrapped around one.
 
 \begin{lstlisting}[language=Python]
-from fairlib import ToolRegistry, RAGQueryTool, SimpleRetriever
+from fairlib import (InMemoryVectorStore, RAGQueryTool,
+                     SentenceTransformerEmbedder, SimpleRetriever,
+                     ToolRegistry)
 
-retriever = SimpleRetriever(vector_store)
-rag_tool = RAGQueryTool(retriever)
+store = InMemoryVectorStore(SentenceTransformerEmbedder())
+rag_tool = RAGQueryTool(SimpleRetriever(store))
 
 registry = ToolRegistry()
 registry.register_tool(rag_tool)
 \end{lstlisting}
 
-This is worth noticing as a design lesson. A tool often represents a capability,
-not a single hardwired implementation.
-
 \section{Built-In Tools as Learning Examples}\label{built-in-tools-as-learning-examples}
 
-The FAIR codebase already contains several useful examples that new developers
-should study:
+fairlib ships several tools that new developers should study:
 
 \begin{itemize}
 \item
-  \textbf{\texttt{SimpleCalculatorTool}:} a clean example of a narrow,
-  deterministic tool.
+  \textbf{\texttt{SimpleCalculatorTool}} (\texttt{simple\_calculator}): a
+  clean example of a narrow, deterministic tool.
 \item
-  \textbf{\texttt{AdvancedCalculusTool}:} a more specialized mathematical tool
-  whose input is typed fields (the operation, the expression, the variable and
-  optional bounds) and whose output, \texttt{CalculusResult}, carries the
-  computed value.
+  \textbf{\texttt{AdvancedCalculusTool}:} a more specialized mathematical tool.
+  Its input is typed fields (the operation, the expression, the variable and
+  optional bounds). Its output, \texttt{CalculusResult}, carries the computed
+  value. It declares \texttt{isolation = IsolationLevel.BOUNDED}.
+\item
+  \textbf{The repository tools:} \texttt{ReadFileTool}, \texttt{ListDirTool},
+  \texttt{GlobTool} and \texttt{GrepTool} read; \texttt{WriteFileTool} creates
+  a new file; \texttt{EditFileTool} replaces one exact piece of text in a file;
+  \texttt{ReplaceFileTool} gives an existing file a new text. Each works only
+  under the root it is built with.
 \item
   \textbf{\texttt{RAGQueryTool}:} a retrieval-backed tool for RAG.
+  \texttt{RememberTool} and \texttt{RecallTool} write and read long-term
+  memory (Chapter 9).
 \item
   \textbf{\texttt{GradeEssayFromRubricTool}} and
-  \textbf{\texttt{GradeCodeFromRubricTool}:} examples of tools that wrap more
-  involved evaluation logic; each reads the rubric, the submission and the
-  reviews from files of its root, a case folder, named by the model as
-  relative paths.
+  \textbf{\texttt{GradeCodeFromRubricTool}:} tools that wrap more involved
+  evaluation logic. Each reads the rubric, the submission and the reviews from
+  files of its root, a case folder. The model names the files as relative
+  paths. The tool asks its model to combine them into a validated grade, so it
+  declares \texttt{SideEffect.EXTERNAL}.
 \item
   \textbf{\texttt{CodeExecutionTool}:} runs a pytest test file of its root in
-  an isolated child, against the code it imports by module name from the
-  same root; an important example for discussing
-  risk, validation, and sandboxing requirements.
+  an isolated child, against the code it imports by module name from the same
+  root. It is an important example for discussing risk, validation, and
+  sandboxing requirements.
 \item
   \textbf{\texttt{RunPythonTool}:} runs a script of its root in an isolated
   child on copies of the root's files.
 \item
-  \textbf{\texttt{ShellTool}:} runs shell commands in an isolated child that
-  writes only the paths its capability bag grants.
+  \textbf{\texttt{ShellTool}:} runs each shell command in an isolated child,
+  from its root. The command writes only the root, cut to the capability
+  bag's path prefixes.
+\item
+  \textbf{\texttt{WorkerAgentTool}:} wraps a whole agent as a tool
+  (Chapter 4).
 \end{itemize}
 
 Reading these tools is one of the fastest ways to build intuition for your own.
 Try to notice how their descriptions differ, how much validation they perform,
-and what kind of observation strings they return.
+what they declare, and what their output schemas render.
 
-Plotting and web data extraction are not fairlib tools: an agent that needs them
-takes them from an MCP server's tools, described with \texttt{MCPServerConfig}
-and fed to its registry through \texttt{MCPToolSource}, as the next section
-shows.
+\section{MCP Tools: Extending fairlib Beyond Local Classes}\label{mcp-tools-extending-fairlib-beyond-local-classes}
 
-\section{MCP Tools: Extending FAIR Beyond Local Classes}\label{mcp-tools-extending-fair-beyond-local-classes}
-
-FAIR's local tool pattern is only one half of the modern story. MCP support
-is now a first-class capability built directly into the \texttt{fairlib} package.
-An agent can work with tools provided by external or out-of-process MCP servers
-using the same planner, executor, and registry interfaces it uses for local tools.
-The entire MCP client and server infrastructure lives in
-\texttt{fairlib/modules/mcp/} and is importable directly from \texttt{fairlib}.
+A local class is one way to give an agent a tool. MCP is the other. fairlib
+ships an MCP client and an MCP server, both importable from \texttt{fairlib}.
+An agent uses the tools of an external MCP server through the same planner,
+registry and executor it uses for local tools.
 
 \subsection{The Big Idea Behind MCP}\label{the-big-idea-behind-mcp}
 
 \textbf{Model Context Protocol (MCP)} provides a standardized way for tools to
 be exposed by a server and consumed by a client. In practical terms, it means
 that another service can publish usable tools over a well-defined protocol, and
-your agent can bring those tools into its workflow without custom ad hoc glue
-for every new integration.
-
-For students, the most useful way to think about this: MCP turns tools into
-network-reachable or process-reachable capabilities that still look like ordinary
-FAIR tools to the planner.
+your agent can bring those tools into its workflow without custom glue for
+every new integration.
 
 \subsection{The MCP Module Inside fairlib}\label{the-mcp-module-inside-fairlib}
 
@@ -401,46 +567,63 @@ The MCP components an application uses are importable from \texttt{fairlib}:
 
 \begin{itemize}
 \item
-  \textbf{\texttt{MCPServerConfig}} --- a Pydantic config object that describes how
-  to connect to one MCP server. Set \texttt{transport} to \texttt{"stdio"} for
-  subprocess servers, \texttt{"streamable\_http"} for HTTP servers over the
-  Streamable HTTP transport, or \texttt{"sse"} for ones over the older SSE
-  transport. For stdio servers, provide \texttt{command} and \texttt{args}; for
-  HTTP servers, provide \texttt{url}, and \texttt{auth\_token} when the server
-  requires a bearer token (it is sent as the \texttt{Authorization} header on
-  every request and is never rendered) and \texttt{headers} for any other
-  request header. A config whose fields do not fit its transport is refused
-  when it is built.
+  \textbf{\texttt{MCPServerConfig}} is a Pydantic config object. It describes
+  how to connect to one MCP server. Set \texttt{transport} to
+  \texttt{"stdio"} for subprocess servers, \texttt{"streamable\_http"} for
+  HTTP servers over the Streamable HTTP transport, or \texttt{"sse"} for ones
+  over the older SSE transport. For stdio servers, provide \texttt{command}
+  and \texttt{args}. For HTTP servers, provide \texttt{url}.
+  \texttt{auth\_token} is sent as the \texttt{Authorization} bearer header and
+  is never rendered. \texttt{headers} holds any other request header. A config
+  whose fields do not fit its transport is refused when it is built.
+  \texttt{timeout} bounds each MCP operation, 30 seconds by default.
 \item
-  \textbf{\texttt{MCPToolSource}} --- a \texttt{ToolSource}
-  that connects to one or more MCP servers and wraps each discovered tool so it
-  satisfies \texttt{AbstractTool}. Use an
-  optional \texttt{tool\_prefix} to prevent name collisions with local tools.
+  \textbf{\texttt{MCPToolSource}} is a \texttt{ToolSource} that connects to
+  one or more MCP servers. It wraps each tool a server declares so it
+  satisfies \texttt{AbstractTool}, with \texttt{side\_effect} set to
+  \texttt{EXTERNAL}. An HTTP server's tools declare its host and port as their
+  \texttt{network\_egress}, so the egress checks apply to them. A stdio
+  server's tools open no connection on the agent's side, so their
+  \texttt{reaches\_network} is \texttt{False}. Its \texttt{tool\_prefix},
+  \texttt{"mcp"} by default, starts every tool's name, so an MCP tool cannot
+  collide with a local one.
 \item
-  \textbf{\texttt{ToolRegistry.add\_source}} --- feeds a registry from a
-  \texttt{ToolSource}. Hand the registry to the \texttt{ToolExecutor} and the
-  planner sees a unified tool list regardless of whether each tool comes from
-  a local class or a remote MCP server. A name held twice is refused.
+  \textbf{\texttt{ToolRegistry.add\_source}} feeds a registry from a
+  \texttt{ToolSource}. The executor reads the sources when a run starts and
+  before each step, so the model sees one tool list, whether each tool comes
+  from a local class or a remote MCP server. A name the registry or another
+  source already holds is refused with \texttt{ConfigurationError}.
+  \texttt{ToolSource} is an interface, so you can write one for another kind
+  of remote catalog. \texttt{check\_conformance} proves one too, given a
+  \texttt{ToolSourceCase} from \texttt{fairlib.conformance}.
 \item
-  \textbf{\texttt{MCPServer}} --- \emph{serves} the tools of a
-  \texttt{ToolExecutor} as an MCP server so that other MCP clients (including
-  Claude Desktop) can call them. It dispatches every call through that
-  executor, so the executor's security manager screens every call a client
-  makes:
-  \texttt{MCPServer(ToolExecutor(registry, SecurityManager(LocalWorkspace()))).run()}.
-  The executor must hold a security manager, since every caller is external;
-  an executor without one is refused with \texttt{ConfigurationError}.
+  \textbf{\texttt{MCPServer}} \emph{serves} the tools of a
+  \texttt{ToolExecutor} as an MCP server over stdio, so other MCP clients
+  (including Claude Desktop) can call them. It dispatches every call through
+  that executor, so the executor's security manager screens every call a
+  client makes. Every caller is external, so the executor must hold a
+  security manager. An executor without one is refused with
+  \texttt{ConfigurationError}.
 \end{itemize}
+
+Serving the tools of a registry takes two lines:
+
+\begin{lstlisting}[language=Python]
+from fairlib import LocalWorkspace, MCPServer, SecurityManager, ToolExecutor
+
+executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
+MCPServer(executor).run()
+\end{lstlisting}
 
 \subsection{Composing Local and MCP Tools}\label{two-mcp-integration-patterns}
 
 Register your local tools and add an \texttt{MCPToolSource} to the same
 registry. Each run connects to the servers and raises \texttt{MCPError} when one
-cannot be reached, and closes every connection at its end, which also ends a
+cannot be reached. It closes every connection at its end, which also ends a
 stdio server's child process. Hold the source with \texttt{async with} to keep
-the connections across runs:
+the connections across runs.
 
-\begin{lstlisting}
+\begin{lstlisting}[language=Python]
 from fairlib import (
     MCPServerConfig, MCPToolSource,
     ReActPlanner, SimpleCalculatorTool, ToolExecutor, ToolRegistry
@@ -462,64 +645,23 @@ executor = ToolExecutor(registry)
 \end{lstlisting}
 
 A hosted server over Streamable HTTP that requires a bearer token takes the
-same path, with the token read from the environment; a second source in one
+same path, with the token read from the environment. A second source in one
 registry takes its own \texttt{tool\_prefix}:
 
-\begin{lstlisting}
+\begin{lstlisting}[language=Python]
 import os
 
 registry.add_source(MCPToolSource([MCPServerConfig(
-    name="jetcentral",
+    name="docs",
     transport="streamable_http",
     url="https://mcp.example.edu/mcp",
-    auth_token=os.environ["JETCENTRAL_MCP_TOKEN"],
+    auth_token=os.environ["DOCS_MCP_TOKEN"],
     timeout=120,
 )], tool_prefix="hosted"))
 \end{lstlisting}
 
-The planner and executor use this registry identically to one with no source.
-The MCP complexity is entirely encapsulated behind the \texttt{ToolSource}
-contract.
-
-\subsection{Why This Matters Architecturally}\label{why-this-matters-architecturally}
-
-MCP matters because it widens the tool horizon without compromising the agent
-design. FAIR's planning loop, registry concept, and executor remain unchanged.
-What changes is where capabilities live. A classroom demo can start with one local
-tool; the same agent design can later pull in filesystem access, web search from
-a Brave Search Docker container, or any other MCP-compatible service with minimal
-code change.
-
-MCP is also a strong example of the interoperability principle: FAIR does not
-require every capability to be reimplemented in one style. Its job is to let
-agents reason over capabilities cleanly, whether those capabilities come from
-local classes, retrieval systems, or external tool servers.
-
-\section{Best Practices for Tool Builders}\label{best-practices-for-tool-builders}
-
-\begin{itemize}
-\item
-  \textbf{Keep each tool narrow.} A planner usually performs better with several
-  clear tools than with one sprawling, ambiguous tool.
-\item
-  \textbf{Write descriptions for the planner.} Think about how the model will
-  decide when to use the tool.
-\item
-  \textbf{Validate inputs aggressively.} Tool input is model-generated text. It
-  should be treated as untrusted.
-\item
-  \textbf{Return useful observations.} A good observation helps the next
-  reasoning step succeed.
-\item
-  \textbf{Raise \texttt{ToolInvocationError}, never return an error string.}
-  The executor turns it into an observation the planner can repair from.
-\item
-  \textbf{Put complex inputs in the input schema.} Named, typed fields are what
-  the executor validates.
-\item
-  \textbf{Test tools outside the agent first.} If a tool is unreliable by
-  itself, it will be worse once a planner starts using it automatically.
-\end{itemize}
+The planner and executor use this registry exactly as they use one with no
+source. The MCP details stay behind the \texttt{ToolSource} contract.
 
 \section{Security Notes You Should Take Seriously}\label{security-notes-you-should-take-seriously}
 
@@ -528,15 +670,21 @@ is where risks become concrete.
 
 \begin{itemize}
 \item
-  \textbf{Filesystem and code tools are sensitive.} Restrict paths, validate
-  arguments, and avoid broad privileges.
+  \textbf{The security manager acts only when the executor holds one.} Pass a
+  \texttt{SecurityManager} to every \texttt{ToolExecutor} whose tools touch
+  files, programs or the network.
+\item
+  \textbf{Filesystem and code tools are sensitive.} Give them a narrow root,
+  grant only the paths they need, and avoid broad privileges.
 \item
   \textbf{Execution tools run confined, and the confinement has limits.}
-  \texttt{CodeExecutionTool}, \texttt{RunPythonTool} and \texttt{ShellTool} run in a child confined by
-  Landlock and seccomp on Linux; the grants you give them decide what that child
-  reaches, and one kernel's confinement is the whole boundary. If execution
-  matters in a higher-trust environment, add isolation such as containers or
-  microVMs around the agent.
+  \texttt{CodeExecutionTool}, \texttt{RunPythonTool} and \texttt{ShellTool}
+  run only under a security manager whose workspace reaches the isolated
+  level. \texttt{LocalWorkspace} confines the child with Landlock and seccomp
+  on Linux. The grants you give decide what that child reaches, and the
+  host kernel's confinement is the whole boundary. Where a stronger boundary is
+  needed, write a container or microVM backend as an
+  \texttt{AbstractWorkspace} and pass it to the \texttt{SecurityManager}.
 \item
   \textbf{Least privilege should be the default.} A tool should only be able to
   do the one job it was created to do.
@@ -546,29 +694,24 @@ is where risks become concrete.
   Be deliberate about which servers you trust and what they expose.
 \end{itemize}
 
-\section{Closing Perspective}\label{closing-perspective}
-
-Learning to build tools changes the kind of systems you can build with FAIR. It
-is the difference between a model that can speak and a system that can act in a
-bounded, inspectable, and reusable way. Once you become comfortable designing
-capabilities as tools, the rest of the framework starts making even more sense.
-Planners choose among capabilities. Executors carry them out. Observations feed
-back into reasoning. That cycle is the heart of agentic development, and tools
-are the bridge that make it useful.
-
-
 \section{A Tool Builder Checklist}\label{ch11-tool-builder-checklist}
 
-Before adding a new tool to FAIR, it is worth asking:
+Before adding a new tool, ask:
 \begin{enumerate}
 \item Is this really a reusable capability, or should it stay local to one
-  script?
-\item Is the input small, explicit, and easy for the planner to form?
+  script? Is it narrow? A model does better with several clear tools than
+  with one sprawling tool.
+\item Is the input small, explicit, and easy for the model to form? Does each
+  field carry a description? The input is model-written, so treat it as
+  untrusted: the schema validates it, and \texttt{acall} checks the rest.
 \item Is the description specific enough to distinguish it from nearby tools?
-\item What should happen on failure, and how will that be surfaced back to the
-  agent as an observation?
+\item What should happen on failure? Raise \texttt{ToolInvocationError},
+  never return an error string. The executor turns it into an observation
+  the model can repair from.
+\item What does the tool touch? Declare it: the right \texttt{side\_effect},
+  its network targets, and its isolation.
+\item Have you run \texttt{check\_conformance(ToolCase(...))} on it? A tool
+  that is unreliable by itself is worse once a model calls it.
 \item Does this tool need additional safety boundaries before it should be used
   in anything beyond a demo?
 \end{enumerate}
-
-Those questions prevent a great deal of confusion later.
