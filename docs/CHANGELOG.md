@@ -8,6 +8,12 @@ project follows Semantic Versioning 2.0.0 as
 
 ## [Unreleased]
 
+### Added
+- The `code` extra (`pip install "fair-llm[code]"`) installs pytest for `CodeExecutionTool`, and `fair-llm[all]` includes it.
+
+### Changed
+- `CodeExecutionTool` without pytest installed raises `MissingExtraError(extra="code", package="pytest")` when it is built. Migration: install `fair-llm[code]`; code that caught `ConfigurationError` from the tool's first call for a missing pytest catches `MissingExtraError` at construction.
+
 ## [1.0.0] - 2026-11-17
 
 ### Added

@@ -59,6 +59,7 @@ pip install "fair-llm[rag]"           # + vector stores, embedders, rerankers
 pip install "fair-llm[documents]"     # + DocumentProcessor (PDF, Office, images)
 pip install "fair-llm[mcp]"           # + Model Context Protocol client and server
 pip install "fair-llm[math]"          # + AdvancedCalculusTool
+pip install "fair-llm[code]"          # + CodeExecutionTool (pytest)
 pip install "fair-llm[all]"           # every extra above
 ```
 
@@ -76,6 +77,7 @@ Extras combine: `pip install "fair-llm[openai,rag]"`. `from fairlib import *` re
 | `documents` | pdfplumber, pdf2image, pytesseract, pillow, python-docx, python-pptx, pandas, openpyxl | `DocumentProcessor` |
 | `mcp` | mcp | `MCPToolSource`, `MCPServer` |
 | `math` | sympy | `AdvancedCalculusTool` |
+| `code` | pytest | `CodeExecutionTool` |
 | `all` | every extra above | everything |
 
 Dependencies are version ranges, not pins, so fair-llm installs beside the versions your project already uses; your own lock file pins the environment. What the 1.x releases keep stable, and how a deprecation is announced, is in the versioning and deprecation policy (docs/VERSIONING.md in the source distribution).
@@ -527,7 +529,9 @@ answer = result.value if result.completed else result.raised.text
   pytest exited 0 and every collected test ran and passed; a skipped or
   expected-failure test is not a pass. The grade is what the confined run
   reports, not a tamper-proof one, because the code under test shares the
-  interpreter with pytest and the driver.
+  interpreter with pytest and the driver. pytest comes with the `code`
+  extra (`pip install "fair-llm[code]"`); without it the tool raises
+  `MissingExtraError` when it is built.
 - `RunPythonTool(root, wall_seconds=...)` runs a file of `root` as a script,
   as `python <file>` would from `root`, in an isolated child and returns its
   exit code, its output and whether it timed out. The script can import the
