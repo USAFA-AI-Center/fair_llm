@@ -67,7 +67,6 @@ from fairlib import (
     ToolCallContext,
     ToolCallPostEvent,
     ToolCallPreEvent,
-    ToolExecutor,
     ToolOutput,
     ToolRegistry,
     WorkerAgentTool,
@@ -124,7 +123,6 @@ def create_worker(
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
         role_description=role,
     )
 

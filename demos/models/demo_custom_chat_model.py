@@ -65,7 +65,6 @@ from fairlib import (
     SimpleCalculatorTool,
     TextDelta,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
     Usage,
     check_conformance,
@@ -311,7 +310,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=model,
         planner=ReActPlanner(model, registry),
-        tool_executor=ToolExecutor(registry),
         max_steps=4,
     )
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)

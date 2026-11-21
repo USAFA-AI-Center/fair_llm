@@ -62,7 +62,6 @@ from fairlib import (
     RoleDefinition,
     SimpleAgent,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
     VerificationContext,
     VerificationResult,
@@ -212,7 +211,6 @@ async def main() -> None:
         agent = SimpleAgent(
             llm=llm,
             planner=planner,
-            tool_executor=ToolExecutor(tool_registry),
             compactor=WindowCompactor(30),
             max_steps=12,
             action_verifier=check.verify,  # here we pass the callable verifying all tool outputs

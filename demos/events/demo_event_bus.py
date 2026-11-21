@@ -51,7 +51,6 @@ from fairlib import (
     SummarizingCompactor,
     ToolCallPostEvent,
     ToolCallPreEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -208,7 +207,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tool_registry),
         compactor=compactor,
         max_steps=6,
         events=bus,

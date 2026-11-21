@@ -59,7 +59,6 @@ from fairlib import (
     RoleDefinition,
     SimpleAgent,
     SimpleCalculatorTool,
-    ToolExecutor,
     ToolRegistry,
     TraceEventRecord,
     TraceRecorder,
@@ -115,7 +114,6 @@ def build_agent(llm: ChatModel, bus: AgentEventBus) -> SimpleAgent:
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
         events=bus,
         max_steps=6,
     )
