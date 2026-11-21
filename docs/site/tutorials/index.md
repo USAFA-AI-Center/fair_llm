@@ -20,7 +20,8 @@ The larger applications and conformance come last.
 A folder the guide's order does not name sits beside the topic it extends.
 
 A learner who first understands how one `SimpleAgent` is assembled will recognize the larger demos.
-They combine the same parts: a model, a planner, a tool registry, an executor, and the agent's run loop.
+They combine the same parts: a model, a tool registry, a planner and the agent.
+The agent builds its executor and runs the loop.
 
 <div class="grid cards" markdown>
 
