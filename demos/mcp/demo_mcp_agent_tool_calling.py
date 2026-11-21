@@ -59,7 +59,6 @@ from fairlib import (
     RoleDefinition,
     SimpleAgent,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -116,7 +115,6 @@ def build_agent(
     return SimpleAgent(
         llm,
         planner,
-        tool_executor=ToolExecutor(registry),
         max_steps=8,
         events=bus,
     )

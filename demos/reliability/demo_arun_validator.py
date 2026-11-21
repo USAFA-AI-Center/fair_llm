@@ -55,7 +55,6 @@ from fairlib import (
     RoleDefinition,
     SimpleAgent,
     SimpleCalculatorTool,
-    ToolExecutor,
     ToolRegistry,
     ValidatorError,
     ValidatorRejectedError,
@@ -159,7 +158,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tool_registry),
         compactor=WindowCompactor(30),
         max_steps=4,
     )

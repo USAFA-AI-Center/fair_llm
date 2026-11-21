@@ -54,7 +54,6 @@ from fairlib import (
     ReActPlanner,
     SimpleAgent,
     SimpleCalculatorTool,
-    ToolExecutor,
     ToolRegistry,
     ToolResultBlock,
     WorkerAgentTool,
@@ -114,7 +113,6 @@ def build_analyst(llm: ChatModel) -> SimpleAgent:
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
         role_description="Analyst: works out one math question with a calculator.",
     )
 

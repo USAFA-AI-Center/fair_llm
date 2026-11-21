@@ -68,7 +68,6 @@ from fairlib import (
     ResourceBoundExceededError,
     SecurityManager,
     SimpleAgent,
-    ToolExecutor,
     ToolRegistry,
     Validator,
     ValidatorRejectedError,
@@ -97,7 +96,6 @@ def build_agent(llm: ChatModel) -> SimpleAgent:
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
         max_steps=3,
     )
 

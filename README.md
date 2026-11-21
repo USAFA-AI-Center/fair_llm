@@ -59,6 +59,7 @@ pip install "fair-llm[rag]"           # + vector stores, embedders, rerankers
 pip install "fair-llm[documents]"     # + DocumentProcessor (PDF, Office, images)
 pip install "fair-llm[mcp]"           # + Model Context Protocol client and server
 pip install "fair-llm[math]"          # + AdvancedCalculusTool
+pip install "fair-llm[code]"          # + CodeExecutionTool (pytest)
 pip install "fair-llm[all]"           # every extra above
 ```
 
@@ -76,6 +77,7 @@ Extras combine: `pip install "fair-llm[openai,rag]"`. `from fairlib import *` re
 | `documents` | pdfplumber, pdf2image, pytesseract, pillow, python-docx, python-pptx, pandas, openpyxl | `DocumentProcessor` |
 | `mcp` | mcp | `MCPToolSource`, `MCPServer` |
 | `math` | sympy | `AdvancedCalculusTool` |
+| `code` | pytest | `CodeExecutionTool` |
 | `all` | every extra above | everything |
 
 Dependencies are version ranges, not pins, so fair-llm installs beside the versions your project already uses; your own lock file pins the environment. What the 1.x releases keep stable, and how a deprecation is announced, is in the versioning and deprecation policy (docs/VERSIONING.md in the source distribution).
@@ -190,7 +192,6 @@ from fairlib import (
     OpenAIAdapter,
     ToolRegistry,
     SimpleCalculatorTool,
-    ToolExecutor,
     ReActPlanner,
     SimpleAgent,
 )
@@ -211,18 +212,16 @@ async def main():
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SimpleCalculatorTool())
 
-    # 3. The "Hands": Create an executor that uses the toolbelt
-    executor = ToolExecutor(tool_registry)
-
-    # 4. The "Mind": Create the planner that uses the brain and tools
+    # 3. The "Mind": Create the planner that uses the brain and tools
     planner = ReActPlanner(llm, tool_registry)
 
-    # 5. Assemble the Agent: Combine all parts into a functional unit. The
-    # agent keeps the conversation in a session log of its own.
-    agent = SimpleAgent(llm=llm, planner=planner, tool_executor=executor)
+    # 4. Assemble the Agent: Combine all parts into a functional unit. The
+    # agent builds its executor from the planner's registry. It keeps the
+    # conversation in a session log of its own.
+    agent = SimpleAgent(llm=llm, planner=planner)
     print(" Agent created. Ask a math question or type 'exit'.")
 
-    # 6. Run the agent in a loop
+    # 5. Run the agent in a loop
     while True:
         try:
             user_input = input("\n You: ")
@@ -527,7 +526,9 @@ answer = result.value if result.completed else result.raised.text
   pytest exited 0 and every collected test ran and passed; a skipped or
   expected-failure test is not a pass. The grade is what the confined run
   reports, not a tamper-proof one, because the code under test shares the
-  interpreter with pytest and the driver.
+  interpreter with pytest and the driver. pytest comes with the `code`
+  extra (`pip install "fair-llm[code]"`); without it the tool raises
+  `MissingExtraError` when it is built.
 - `RunPythonTool(root, wall_seconds=...)` runs a file of `root` as a script,
   as `python <file>` would from `root`, in an isolated child and returns its
   exit code, its output and whether it timed out. The script can import the

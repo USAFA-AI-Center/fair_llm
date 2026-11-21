@@ -63,7 +63,6 @@ from fairlib import (
     SentenceTransformerEmbedder,
     SimpleAgent,
     SimpleRetriever,
-    ToolExecutor,
     ToolRegistry,
     escape_grounding_delimiters,
 )
@@ -139,7 +138,7 @@ def build_agent(llm: ChatModel, rag_tool: RAGQueryTool) -> SimpleAgent:
         "You answer questions about the lab's equipment. Search the knowledge "
         "base before you answer, and answer from what it returns."
     )
-    return SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
+    return SimpleAgent(llm, planner)
 
 
 async def main() -> None:

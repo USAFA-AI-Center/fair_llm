@@ -68,7 +68,6 @@ from fairlib import (
     ReActPlanner,
     ReplyFormat,
     SimpleAgent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -89,7 +88,6 @@ def build_agent(llm: ChatModel, max_parse_attempts: int | None) -> SimpleAgent:
             reply_format=ReplyFormat.KEY_VALUE,
             constrained_decoding=False,
         ),
-        tool_executor=ToolExecutor(registry),
         max_steps=4,
         max_parse_attempts=max_parse_attempts,
     )

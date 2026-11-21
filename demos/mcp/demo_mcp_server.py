@@ -60,7 +60,6 @@ from fairlib import (
     ReActPlanner,
     SimpleAgent,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -112,12 +111,11 @@ async def main() -> None:
 
         for request in REQUESTS:
             # A fresh agent per request, so each answer rests on its own call.
-            # This client's executor holds no security manager of its own, so
+            # This client's agent holds no security manager of its own, so
             # every call reaches the server, and any refusal is the server's.
             agent = SimpleAgent(
                 llm=llm,
                 planner=ReActPlanner(llm, registry),
-                tool_executor=ToolExecutor(registry),
                 max_steps=4,
             )
             agent.events.subscribe(ToolCallPostEvent, on_tool_call)

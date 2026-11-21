@@ -212,11 +212,9 @@ async def main() -> None:
     show_generated_catalog(planner)
     await show_validation_rejection(registry)
 
-    executor = ToolExecutor(registry)
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=executor,
         max_steps=8,
     )
 

@@ -9,7 +9,7 @@ Overview:
 
 Teaches:
     - ChatModel(HuggingFaceAdapter(...)): the language model
-    - ToolRegistry, SimpleCalculatorTool, ToolExecutor: the tools and what runs them
+    - ToolRegistry, SimpleCalculatorTool: the tools the agent can use
     - ReActPlanner: the reasoning step
     - SimpleAgent.arun: one user turn through the reason-act loop
 
@@ -40,7 +40,6 @@ from fairlib import (
     SimpleAgent,
     SimpleCalculatorTool,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -79,15 +78,11 @@ async def main():
         f"Agent's tools: {[tool.name for tool in tool_registry.get_all_tools().values()]}"
     )
 
-    # c) The "Hands": The Tool Executor
-    # This component is responsible for actually running the tool that the agent decides to use.
-    executor = ToolExecutor(tool_registry)
-
-    # d) The "Memory": The Agent's Session Log
+    # c) The "Memory": The Agent's Session Log
     # The agent keeps the current conversation in a session log of its own,
     # so there is nothing to build here.
 
-    # e) The "Mind": The Planner
+    # d) The "Mind": The Planner
     # The ReActPlanner is responsible for the agent's reasoning process. It takes
     # the user's request and the conversation history and decides what to do next.
     # The model replies in the default JSON reply format, one action per turn.
@@ -100,11 +95,11 @@ async def main():
 
     # --- Step 3: Create the Agent ---
     # Now we assemble all the pieces into a complete agent. The SimpleAgent
-    # class ties everything together into a functional unit.
+    # class ties everything together into a functional unit. The agent builds
+    # its executor from the planner's registry. The executor runs each tool call.
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=executor,
         max_steps=10,  # We give it a limit to prevent it from running forever.
     )
     # Observability: the agent publishes a typed event after every tool call.

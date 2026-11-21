@@ -52,7 +52,6 @@ from fairlib import (
     ToolCallContext,
     ToolCallPostEvent,
     ToolCallRetryEvent,
-    ToolExecutor,
     ToolInvocationError,
     ToolOutput,
     ToolRegistry,
@@ -123,7 +122,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
         max_steps=4,
         max_tool_retries=2,
     )

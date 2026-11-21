@@ -26,7 +26,7 @@ You will see:
     demos/autograders/outputs/coding_autograder/.
 
 Prerequisites:
-    - Packages: pip install "fair-llm[local]" pytest
+    - Packages: pip install "fair-llm[local,code]"
     - Hardware: a GPU with about 30 GB
     - Sandbox: Linux x86_64 with Landlock ABI 4 or later and seccomp; elsewhere
         the run is refused and the report says so

@@ -73,7 +73,6 @@ from fairlib import (
     SimpleCalculatorTool,
     Status,
     ToolCallBatch,
-    ToolExecutor,
     ToolRegistry,
     check_conformance,
     checked_batch,
@@ -235,7 +234,6 @@ def build_agent(llm: ChatModel, session_log: SessionLog) -> SimpleAgent:
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
         max_steps=6,
         session_log=session_log,
     )

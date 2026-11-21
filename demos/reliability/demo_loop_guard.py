@@ -77,7 +77,6 @@ from fairlib import (
     TextResult,
     ToolCallContext,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolOutput,
     ToolRegistry,
     settings_overlay,
@@ -115,7 +114,6 @@ def build_agent(llm: ChatModel) -> SimpleAgent:
     agent = SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
         max_steps=5,
         repeated_call_threshold=2,
     )
