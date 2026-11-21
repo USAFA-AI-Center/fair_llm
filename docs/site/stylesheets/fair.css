@@ -112,7 +112,7 @@
   --fair-th-ink: var(--fair-muted);
   --fair-td-border: var(--fair-border);
   --fair-row-hover: var(--fair-navy);
-  --fair-code-bg: var(--fair-bg);
+  --fair-code-bg: var(--fair-navy);
   --fair-code-ink: #dbe4f0;
   --fair-code-border: var(--fair-border);
 
@@ -178,8 +178,14 @@
   box-shadow: 0 2px 10px #00183614;
 }
 
+/* The logo shows at every width, after the menu button on a narrow screen. */
 .md-header__button.md-logo {
+  display: inline-block;
   padding: 0.2rem;
+}
+
+.md-header__button[for="__drawer"] {
+  order: -1;
 }
 
 .md-header__button.md-logo img {
@@ -266,9 +272,9 @@
   border-radius: 4px;
 }
 
-/* Code blocks: the tracker's .code-box. */
+/* Code blocks: the tracker's .code-box. The right padding scrolls a line's end clear of the copy button. */
 .md-typeset pre > code {
-  padding: 18px;
+  padding: 18px 44px 18px 18px;
   border: 1px solid var(--fair-code-border);
   font-size: 12px;
   line-height: 1.7;
@@ -290,6 +296,22 @@
   padding: 0 0.6rem;
 }
 
+/* The copy button reads in both schemes. Its plate is opaque, so a long line scrolls beneath it. */
+.md-code__button {
+  color: var(--fair-muted);
+}
+
+/* The plate sits in the corner inside the border and covers the first line, so no code shows
+   beside or under it. Its height is the code box's top padding plus one line. */
+.md-code__nav,
+:hover > .md-code__nav {
+  top: 1px;
+  right: 1px;
+  height: calc(18px + 1.7 * 12px);
+  border-radius: 0 6px;
+  background-color: var(--fair-code-bg);
+}
+
 /* Content tabs: the tracker's .tabbar. Each tab draws its own underline. */
 .md-typeset .tabbed-labels {
   --md-default-fg-color: var(--fair-tab-active);
@@ -302,12 +324,24 @@
   display: none;
 }
 
+/* A keyboard-focused tab set takes the tracker's focus ring. */
+.md-typeset .tabbed-set:has(> input.focus-visible) {
+  outline: 3px solid var(--fair-focus);
+  outline-offset: 2px;
+}
+
 .md-typeset .tabbed-labels > label {
   padding: 12px 4px;
   font-size: 14px;
   font-weight: 600;
   border-bottom: 3px solid transparent;
   border-radius: 0;
+}
+
+/* Material pads the link inside each label; the link covers the label's padding instead. */
+.md-typeset .tabbed-labels > label > a {
+  margin: -12px -4px;
+  padding: 12px 4px;
 }
 
 .md-typeset .tabbed-labels > label:hover {
@@ -364,6 +398,11 @@
 .md-typeset table:not([class]) td {
   padding: 18px 22px;
   border-top: 1px solid var(--fair-td-border);
+}
+
+/* A name in a cell stays whole; a wide table scrolls instead. */
+.md-typeset table:not([class]) td code {
+  white-space: nowrap;
 }
 
 .md-typeset table:not([class]) tbody tr:hover {
@@ -465,4 +504,53 @@
 .doc-object > .doc-heading {
   border-top: 1px solid var(--fair-border);
   padding-top: 0.6rem;
+}
+
+/* Symbol chips and labels: the tracker's .badge, in the brand blue and the muted gray. */
+.md-typeset code.doc-symbol {
+  color: var(--fair-info-ink);
+  background-color: var(--fair-info-bg);
+  border-radius: 5px;
+}
+
+.md-typeset .doc-label code {
+  padding: 3px 8px;
+  border-radius: 5px;
+  background-color: var(--fair-hover-bg);
+  color: var(--fair-muted);
+  font: 600 12px var(--md-text-font-family);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+/* Phone width. The header keeps the logo and drops the title text. Material bleeds tab labels,
+   tab controls and code blocks to the screen edge: tabs stay inside the bordered set, and a bled
+   code block drops its side borders. Table cells take the tracker's narrow padding. */
+@media screen and (max-width: 44.984375em) {
+  .md-header__title {
+    visibility: hidden;
+  }
+
+  [dir] .md-content__inner > .tabbed-set .tabbed-labels {
+    max-width: 100%;
+    margin: 0;
+    padding-inline: 0;
+  }
+
+  [dir] .md-content__inner > .tabbed-set .tabbed-labels ~ .tabbed-control {
+    margin-inline: 0;
+    padding-inline: 0;
+  }
+
+  .md-content__inner > .highlight pre > code {
+    border-inline-width: 0;
+  }
+
+  .md-content__inner > .highlight .md-code__nav {
+    right: 0;
+  }
+
+  .md-typeset table:not([class]) :is(td, th) {
+    padding-inline: 15px;
+  }
 }
