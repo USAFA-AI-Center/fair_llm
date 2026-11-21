@@ -31,7 +31,7 @@ A newcomer benefits from a concrete plan. Here is a good first session:
 \begin{enumerate}
 \item set up the environment and check that \texttt{fairlib} imports,
 \item run the calculator demo in \texttt{demos/getting\_started/},
-\item trace the assembly: model, tool registry, executor, planner, agent,
+\item trace the assembly: model, tool registry, planner, agent,
 \item change one visible thing, such as the agent's role, and
 \item rerun the demo and see what changed.
 \end{enumerate}
@@ -105,8 +105,8 @@ pip install fair-llm
 The base install is small: \texttt{httpx}, \texttt{pydantic} and
 \texttt{pyyaml}. It runs the agent loop, the planner, the security manager
 and every shipped tool except two: \texttt{AdvancedCalculusTool} needs the
-\texttt{math} extra, and \texttt{CodeExecutionTool} needs \texttt{pytest}
-from the \texttt{test} extra. Of the model adapters, it runs
+\texttt{math} extra, and \texttt{CodeExecutionTool} needs the
+\texttt{code} extra. Of the model adapters, it runs
 \texttt{OllamaAdapter} and \texttt{LoadBalancerAdapter}. Every other backend
 is an optional extra.
 
@@ -142,6 +142,7 @@ need in brackets, for example \texttt{pip install "fair-llm[local,rag]"}.
   image files.
 \item \texttt{mcp}: the Model Context Protocol client and server.
 \item \texttt{math}: \texttt{AdvancedCalculusTool}, through SymPy.
+\item \texttt{code}: \texttt{CodeExecutionTool}, through pytest.
 \item \texttt{all}: every extra above.
 \end{itemize}
 
@@ -151,8 +152,8 @@ When a feature needs an extra you did not install, fairlib raises
 \subsection{Full Demo Environment Setup}
 
 For the full learning experience, clone the repository and install fairlib
-from it with every extra. The \texttt{test} extra adds the test tools, and
-the coding grader needs its \texttt{pytest}. The \texttt{docs} extra adds
+from it with every extra. The \texttt{test} extra adds the test tools. The
+\texttt{docs} extra adds
 the tools that build the documentation site. Neither extra is part of
 \texttt{all}.
 
@@ -323,10 +324,10 @@ If you want to know the smallest fairlib agent that still feels real, study
 this demo first.
 
 \textbf{What it teaches.} The script walks through the anatomy of a basic
-fairlib application. It wraps a model adapter in a \texttt{ChatModel},
-registers a tool in a \texttt{ToolRegistry}, and wraps that registry in a
-\texttt{ToolExecutor}. It builds a \texttt{ReActPlanner} and gives it a role.
-Then it assembles the parts into a \texttt{SimpleAgent}. The agent keeps the
+fairlib application. It wraps a model adapter in a \texttt{ChatModel} and
+registers a tool in a \texttt{ToolRegistry}. It builds a \texttt{ReActPlanner}
+and gives it a role. Then it assembles the parts into a \texttt{SimpleAgent}.
+The agent builds its \texttt{ToolExecutor} from the planner's registry. It keeps the
 conversation in a session log of its own, so the script builds no memory.
 Here is the assembly, shortened from the demo:
 
@@ -340,7 +341,6 @@ from fairlib import (
     RoleDefinition,
     SimpleAgent,
     SimpleCalculatorTool,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -354,7 +354,6 @@ planner.prompt_builder.role_definition = RoleDefinition(
 agent = SimpleAgent(
     llm=llm,
     planner=planner,
-    tool_executor=ToolExecutor(registry),
     max_steps=10,
 )
 

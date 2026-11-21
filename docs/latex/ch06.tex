@@ -165,8 +165,7 @@ class Reminder(ContextProvider):
         return [Message.user(self.text)]
 
 reminder = Reminder("Cite the source file for every claim.")
-agent = SimpleAgent(llm, planner, tool_executor=executor,
-                    context_providers=[reminder])
+agent = SimpleAgent(llm, planner, context_providers=[reminder])
 \end{lstlisting}
 
 

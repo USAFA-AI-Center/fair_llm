@@ -197,7 +197,7 @@ class Reminder(ContextProvider):
 
 
 reminder = Reminder("Cite the source file for every claim.")
-agent = SimpleAgent(llm, planner, tool_executor=executor, context_providers=[reminder])
+agent = SimpleAgent(llm, planner, context_providers=[reminder])
 ```
 
 The agent asks each provider for messages on every model request.
@@ -222,7 +222,7 @@ from fairlib import AgentEventBus, ChatModel, ModelRequestEvent, SimpleAgent
 llm = ChatModel(adapter, capture_rendered_prompt=True)  # (1)!
 events = AgentEventBus()
 events.subscribe(ModelRequestEvent, lambda event: print(event.rendered))
-agent = SimpleAgent(llm, planner, tool_executor=executor, events=events)
+agent = SimpleAgent(llm, planner, events=events)
 ```
 
 1.  Capture is off by default, because the text carries user data.

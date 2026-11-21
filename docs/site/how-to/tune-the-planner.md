@@ -99,9 +99,7 @@ from fairlib import PlannerCase, check_conformance
 report = await check_conformance(PlannerCase(make=LinePlanner))
 print(report.render())
 
-agent = SimpleAgent(
-    llm, LinePlanner(llm, registry), tool_executor=ToolExecutor(registry)
-)
+agent = SimpleAgent(llm, LinePlanner(llm, registry))
 print(await agent.arun("What is 4821 * 37?"))
 ```
 

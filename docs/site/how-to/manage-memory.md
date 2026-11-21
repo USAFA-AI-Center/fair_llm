@@ -35,7 +35,7 @@ compactor = SummarizingCompactor(
     overhead_token_count=1500,  # (3)!
     observation_snip_chars=2000,  # (4)!
 )
-agent = SimpleAgent(llm, planner, tool_executor=executor, compactor=compactor)
+agent = SimpleAgent(llm, planner, compactor=compactor)
 ```
 
 1.  A view of more than 10 messages compacts.
@@ -93,7 +93,6 @@ from fairlib import (
     RecallContextProvider,
     RememberTool,
     SentenceTransformerEmbedder,
-    ToolExecutor,
     VectorLongTermMemory,
 )
 
@@ -102,7 +101,6 @@ registry.register_tool(RememberTool(memory))
 agent = SimpleAgent(
     llm,
     planner,
-    tool_executor=ToolExecutor(registry),
     context_providers=[RecallContextProvider(memory)],
 )
 

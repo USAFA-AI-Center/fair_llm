@@ -72,7 +72,7 @@ async def no_negative(context: VerificationContext) -> VerificationResult:
     return VerificationResult.approve()
 
 
-agent = SimpleAgent(llm, planner, tool_executor=executor, action_verifier=no_negative)
+agent = SimpleAgent(llm, planner, action_verifier=no_negative)
 ```
 
 A rejection joins the observation the model reads.
@@ -97,7 +97,7 @@ raise ToolInvocationError(
 Build the agent with a retry budget:
 
 ```python
-agent = SimpleAgent(llm, planner, tool_executor=executor, max_tool_retries=2)
+agent = SimpleAgent(llm, planner, max_tool_retries=2)
 ```
 
 The agent re-dispatches a `READ_ONLY` or `EXTERNAL_READ` call that fails this way, up to 2 times in one turn.

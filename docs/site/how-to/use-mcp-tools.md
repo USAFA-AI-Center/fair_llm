@@ -35,14 +35,12 @@ registry.add_source(source)  # (2)!
 
 ## 2. Build the agent on that registry
 
-The planner and the executor use the registry as they use one with no source:
+The planner and the agent's executor use the registry as they use one with no source:
 
 ```python
-from fairlib import ReActPlanner, SimpleAgent, ToolExecutor
+from fairlib import ReActPlanner, SimpleAgent
 
-agent = SimpleAgent(
-    llm, ReActPlanner(llm, registry), tool_executor=ToolExecutor(registry)
-)
+agent = SimpleAgent(llm, ReActPlanner(llm, registry))
 print(await agent.arun("Save this note: Dentist moved to Friday at 3pm."))
 ```
 

@@ -40,7 +40,6 @@ from fairlib import (
     SimpleAgent,
     SimpleCalculatorTool,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
     TraceRecorder,
 )
@@ -59,9 +58,7 @@ def on_tool(event: ToolCallPostEvent) -> None:
 
 registry = ToolRegistry()
 registry.register_tool(SimpleCalculatorTool())
-agent = SimpleAgent(
-    llm, ReActPlanner(llm, registry), tool_executor=ToolExecutor(registry)
-)
+agent = SimpleAgent(llm, ReActPlanner(llm, registry))
 agent.events.subscribe(AgentStepEvent, on_step)
 agent.events.subscribe(ToolCallPostEvent, on_tool)
 

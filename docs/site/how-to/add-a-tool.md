@@ -72,16 +72,17 @@ It checks only what the schema cannot.
 ## 3. Register it
 
 Put the tool in a `ToolRegistry`.
-Give the same registry to the planner and the executor:
+Give the registry to the planner.
+The agent builds its executor from the planner's registry:
 
 ```python
-from fairlib import ReActPlanner, SimpleAgent, ToolExecutor, ToolRegistry
+from fairlib import ReActPlanner, SimpleAgent, ToolRegistry
 
 registry = ToolRegistry()
 registry.register_tool(RoomFinderTool())
 
 planner = ReActPlanner(llm, registry)
-agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
+agent = SimpleAgent(llm, planner)
 ```
 
 `llm` is the `ChatModel` from the [Quickstart](../get-started/first-agent.md).

@@ -197,7 +197,6 @@ will see and the executor will use.
 \begin{lstlisting}[language=Python]
 from fairlib import (
     ToolRegistry,
-    ToolExecutor,
     SimpleAgent,
     ReActPlanner,
     ChatModel,
@@ -210,13 +209,11 @@ llm = ChatModel(OpenAIAdapter(model_name="gpt-4o"))
 registry = ToolRegistry()
 registry.register_tool(FileWriterTool())
 
-executor = ToolExecutor(registry)
 planner = ReActPlanner(llm, registry)
 
 agent = SimpleAgent(
     llm=llm,
     planner=planner,
-    tool_executor=executor,
 )
 print(asyncio.run(agent.arun("Save this summary as notes.txt: ...")))
 \end{lstlisting}
@@ -279,12 +276,14 @@ this work in order:
 
 The security manager acts only when you pass one to the executor. With none,
 nothing is screened, and a tool that must run in a child is refused. Chapter 3
-covers the security manager. This is how an executor gets one:
+covers the security manager. This is how an executor gets one. Pass that
+executor to the agent as \texttt{tool\_executor=}:
 
 \begin{lstlisting}[language=Python]
-from fairlib import LocalWorkspace, SecurityManager, ToolExecutor
+from fairlib import LocalWorkspace, SecurityManager, SimpleAgent, ToolExecutor
 
 executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
+agent = SimpleAgent(llm, planner, tool_executor=executor)
 \end{lstlisting}
 
 A batch of calls goes through \texttt{aexecute\_batch}. A reply holds several
@@ -626,7 +625,7 @@ the connections across runs.
 \begin{lstlisting}[language=Python]
 from fairlib import (
     MCPServerConfig, MCPToolSource,
-    ReActPlanner, SimpleCalculatorTool, ToolExecutor, ToolRegistry
+    ReActPlanner, SimpleCalculatorTool, ToolRegistry
 )
 
 registry = ToolRegistry()
@@ -640,7 +639,6 @@ registry.add_source(MCPToolSource([MCPServerConfig(
     args=["your_mcp_server.py"]
 )]))
 planner = ReActPlanner(llm, registry)
-executor = ToolExecutor(registry)
 # ... build the agent and run it
 \end{lstlisting}
 

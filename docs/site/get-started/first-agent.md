@@ -7,7 +7,7 @@ The agent has one model and one calculator tool.
 
 ## The idea
 
-A first agent joins a model, its tools, a tool executor and a planner in one `SimpleAgent`.
+A first agent joins a model, its tools and a planner in one `SimpleAgent`.
 Every larger demo repeats this pattern.
 
 ## Why it matters
@@ -27,7 +27,6 @@ from fairlib import (
     ReActPlanner,
     SimpleAgent,
     SimpleCalculatorTool,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -36,13 +35,11 @@ llm = ChatModel(HuggingFaceAdapter("qwen25-7b", do_sample=False))  # (1)!
 registry = ToolRegistry()
 registry.register_tool(SimpleCalculatorTool())  # (2)!
 
-executor = ToolExecutor(registry)  # (3)!
-planner = ReActPlanner(llm, registry)  # (4)!
+planner = ReActPlanner(llm, registry)  # (3)!
 
 agent = SimpleAgent(
     llm=llm,
-    planner=planner,
-    tool_executor=executor,
+    planner=planner,  # (4)!
     max_steps=10,  # (5)!
 )
 print(asyncio.run(agent.arun("What is (100 + 50) / 25?")))  # (6)!
@@ -51,8 +48,10 @@ print(asyncio.run(agent.arun("What is (100 + 50) / 25?")))  # (6)!
 1.  The model. A `ChatModel` drives one adapter, and the rest of the agent talks only to the `ChatModel`.
     This line needs the `local` extra and a GPU with about 16 GB.
 2.  The tools. The calculator's name is `simple_calculator`.
-3.  The executor finds a tool in the registry, checks the input against the tool's schema, and runs it.
-4.  The planner decides the next step. fairlib ships one planner, `ReActPlanner`.
+3.  The planner decides the next step. fairlib ships one planner, `ReActPlanner`.
+4.  The agent builds its `ToolExecutor` from the planner's registry.
+    The executor finds a tool in the registry, checks the input against the tool's schema, and runs it.
+    Pass `tool_executor=` only to configure one, for example with a `SecurityManager`.
 5.  A run that takes more steps than this ends in `MaxStepsExceeded`.
 6.  One user turn through the loop. It returns the answer text.
 

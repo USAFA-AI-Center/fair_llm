@@ -103,7 +103,7 @@ def on_compaction(event: MemorySummarizedEvent) -> None:
 
 bus = AgentEventBus()
 bus.subscribe(MemorySummarizedEvent, on_compaction)
-agent = SimpleAgent(llm, planner, tool_executor=executor, events=bus,
+agent = SimpleAgent(llm, planner, events=bus,
                     compactor=WindowCompactor(max_size=6))
 
 budget = Message.user("My total budget is 900 USD.", importance="pinned")
@@ -238,7 +238,7 @@ faiss_store = FaissVectorStore(
 await faiss_store.load()  # False while the directory holds no index
 
 registry.register_tool(RAGQueryTool(SimpleRetriever(faiss_store)))
-agent = SimpleAgent(llm, planner, tool_executor=executor, session_log=log)
+agent = SimpleAgent(llm, planner, session_log=log)
 \end{lstlisting}
 
 This turns the RAG system from a global knowledge base into a personal one.
@@ -289,12 +289,12 @@ schemas, so you write no prompt example by hand.
 \begin{lstlisting}[language=Python]
 from fairlib import (InMemoryVectorStore, RecallContextProvider, RecallTool,
                      RememberTool, SentenceTransformerEmbedder, SimpleAgent,
-                     ToolExecutor, VectorLongTermMemory)
+                     VectorLongTermMemory)
 
 memory = VectorLongTermMemory(InMemoryVectorStore(SentenceTransformerEmbedder()))
 registry.register_tool(RememberTool(memory))
 registry.register_tool(RecallTool(memory))
-agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry),
+agent = SimpleAgent(llm, planner,
                     context_providers=[RecallContextProvider(memory)])
 \end{lstlisting}
 

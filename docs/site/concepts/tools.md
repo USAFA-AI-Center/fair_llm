@@ -91,16 +91,17 @@ class FileWriterTool(AbstractTool):
 3.  The file calls block, so the tool hands them to a thread.
     The event loop stays free for other calls.
 
-Register the tool, then give the same registry to the planner and the executor:
+Register the tool, then give the registry to the planner.
+The agent builds its executor from the planner's registry:
 
 ```python
-from fairlib import ReActPlanner, SimpleAgent, ToolExecutor, ToolRegistry
+from fairlib import ReActPlanner, SimpleAgent, ToolRegistry
 
 registry = ToolRegistry()
 registry.register_tool(FileWriterTool())
 
 planner = ReActPlanner(llm, registry)
-agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry))
+agent = SimpleAgent(llm, planner)
 ```
 
 `ToolRegistry` refuses a tool that lacks one of the five attributes.

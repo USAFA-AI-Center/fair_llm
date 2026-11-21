@@ -15,7 +15,6 @@ from fairlib import (
     ReActPlanner,
     SimpleAgent,
     SimpleCalculatorTool,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -27,7 +26,6 @@ def create_worker(llm, tools, role):
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
         role_description=role,
     )
 

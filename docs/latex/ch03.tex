@@ -94,15 +94,14 @@ demos/multi\_agent/demo\_worker\_fanout.py. Two pieces build it:
 
 \begin{lstlisting}[language=Python]
 from fairlib import (ReActPlanner, SideEffect, SimpleAgent,
-                     SimpleCalculatorTool, ToolExecutor, ToolRegistry,
-                     WorkerAgentTool, build_worker_manager)
+                     SimpleCalculatorTool, ToolRegistry, WorkerAgentTool,
+                     build_worker_manager)
 
 def create_worker(llm, tools, role):
     registry = ToolRegistry()
     for tool in tools:
         registry.register_tool(tool)
     return SimpleAgent(llm, ReActPlanner(llm, registry),
-                       tool_executor=ToolExecutor(registry),
                        role_description=role)
 
 analyst = create_worker(llm, [SimpleCalculatorTool()],

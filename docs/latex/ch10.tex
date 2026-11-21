@@ -170,7 +170,6 @@ from fairlib import (
     ReActPlanner,
     SimpleAgent,
     SimpleCalculatorTool,
-    ToolExecutor,
     ToolRegistry,
     WorkerAgentTool,
     build_worker_manager,
@@ -183,7 +182,6 @@ async def run_team(llm: ChatModel) -> None:
     analyst = SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
         role_description="Analyst: works out one math question with a calculator.",
     )
     analyst_tool = WorkerAgentTool(

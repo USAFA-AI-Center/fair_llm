@@ -59,7 +59,7 @@ budget = CostBudget(
     ledger=FileCostLedger("./data/day_ledger.json"),
     estimated_completion_tokens=256,  # (3)!
 )
-agent = SimpleAgent(llm, planner, tool_executor=executor, budget=budget)
+agent = SimpleAgent(llm, planner, budget=budget)
 ```
 
 1.  What this budget may spend, across every run of the agent.

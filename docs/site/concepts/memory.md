@@ -54,7 +54,6 @@ bus.subscribe(MemorySummarizedEvent, on_compaction)
 agent = SimpleAgent(
     llm,
     planner,
-    tool_executor=executor,
     events=bus,
     compactor=WindowCompactor(max_size=6),  # (1)!
 )
@@ -142,7 +141,7 @@ from fairlib import FileSessionStore, SessionLog, SimpleAgent
 
 sessions = FileSessionStore("./data/sessions")
 log = await SessionLog.open(sessions, "user_12345")
-agent = SimpleAgent(llm, planner, tool_executor=executor, session_log=log)
+agent = SimpleAgent(llm, planner, session_log=log)
 ```
 
 ### Retrieval
@@ -242,7 +241,6 @@ from fairlib import (
     RememberTool,
     SentenceTransformerEmbedder,
     SimpleAgent,
-    ToolExecutor,
     VectorLongTermMemory,
 )
 
@@ -252,7 +250,6 @@ registry.register_tool(RecallTool(memory))
 agent = SimpleAgent(
     llm,
     planner,
-    tool_executor=ToolExecutor(registry),
     context_providers=[RecallContextProvider(memory)],
 )
 ```

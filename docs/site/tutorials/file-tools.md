@@ -45,8 +45,8 @@ python demos/file_tools/demo_agentic_search.py
 
 - **One root for every tool.** Each tool is built with the folder `build_fixture` filled. The agent can move freely inside it and cannot reach anything above it. `ReadFileTool(root, max_bytes=READ_MAX_BYTES)` also caps one read at 4096 bytes.
 - **Typed results.** `on_tool_call` reads `event.output`, the typed result a `ToolCallPostEvent` carries. It branches on the result's type and prints its fields: a `DirListing` with its entries, `GlobMatches` with the paths, a `GrepResult` with each matching line, and a `FileContent` with its lines. A failed call has no output, so `on_tool_call` prints the observation the model read.
-- **A fresh agent for each question.** The loop builds a new `SimpleAgent`, with its own session log, for every question. Nothing found for an earlier question is in context, so the agent must search for each answer. The planner and the executor are shared.
-- **One bus.** An executor serves one event bus, and every agent shares the executor. So the demo makes one `AgentEventBus`, subscribes `on_tool_call` once, and passes the bus to each agent as `events=`.
+- **A fresh agent for each question.** The loop builds a new `SimpleAgent`, with its own session log, for every question. Nothing found for an earlier question is in context, so the agent must search for each answer. The planner is shared.
+- **One bus.** Each agent builds its executor on the bus it is given. So the demo makes one `AgentEventBus`, subscribes `on_tool_call` once, and passes the bus to each agent as `events=`.
 - **The answers.** Each answer names the files the agent drew on. A question the agent cannot finish in 12 steps raises `MaxStepsExceeded`, and the demo prints it and moves on.
 
 ## Fix a bug and run the check

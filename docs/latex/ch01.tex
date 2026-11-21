@@ -307,12 +307,14 @@ A typical first agent setup follows a recognizable pattern:
 \item
   create a \texttt{ToolRegistry} and register one or more tools;
 \item
-  create a \texttt{ToolExecutor};
-\item
   create a planner using the model and registry; and
 \item
   assemble everything into a \texttt{SimpleAgent}.
 \end{enumerate}
+
+The agent builds its \texttt{ToolExecutor} from the planner's registry. Pass
+\texttt{tool\_executor=} only to configure one, for example with a
+\texttt{SecurityManager}.
 
 You will see this pattern in the demo scripts again and again. That is not an
 accident. Repetition is how the framework teaches you its architecture.
@@ -326,7 +328,6 @@ from fairlib import (
     ChatModel,
     HuggingFaceAdapter,
     ToolRegistry,
-    ToolExecutor,
     SimpleAgent,
     ReActPlanner,
     SimpleCalculatorTool,
@@ -337,13 +338,11 @@ llm = ChatModel(HuggingFaceAdapter("qwen25-7b", do_sample=False))
 registry = ToolRegistry()
 registry.register_tool(SimpleCalculatorTool())
 
-executor = ToolExecutor(registry)
 planner = ReActPlanner(llm, registry)
 
 agent = SimpleAgent(
     llm=llm,
     planner=planner,
-    tool_executor=executor,
     max_steps=10,
 )
 print(asyncio.run(agent.arun("What is (100 + 50) / 25?")))

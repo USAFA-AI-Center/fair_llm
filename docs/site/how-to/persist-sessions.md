@@ -46,7 +46,7 @@ Pass the log as `session_log=`:
 ```python
 from fairlib import SimpleAgent
 
-agent = SimpleAgent(llm, planner, tool_executor=executor, session_log=log)
+agent = SimpleAgent(llm, planner, session_log=log)
 print(await agent.arun("My budget is 900 USD."))
 ```
 
@@ -58,7 +58,7 @@ An agent over that log carries on where the conversation ended:
 ```python
 sessions = FileSessionStore("./data/sessions")
 log = await SessionLog.open(sessions, "user_12345")
-agent = SimpleAgent(llm, planner, tool_executor=executor, session_log=log)
+agent = SimpleAgent(llm, planner, session_log=log)
 
 for message in agent.transcript.messages:  # (1)!
     print(message.role, message.text)

@@ -23,13 +23,15 @@ To run a demo on another model, set `FAIR_LLM_DEMO_MODEL`, as [Provider keys](..
 
 ## The pattern
 
-A first agent is assembled in five steps:
+A first agent is assembled in four steps:
 
 1. Choose a model adapter.
 2. Create a `ToolRegistry` and register one or more tools.
-3. Create a `ToolExecutor`.
-4. Create a planner from the model and the registry.
-5. Assemble everything into a `SimpleAgent`.
+3. Create a planner from the model and the registry.
+4. Assemble everything into a `SimpleAgent`.
+
+The agent builds its `ToolExecutor` from the planner's registry.
+Pass `tool_executor=` only to configure one, for example with a `SecurityManager`.
 
 You will see this pattern in the demos again and again.
 Repetition is how the framework teaches its architecture.

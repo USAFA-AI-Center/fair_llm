@@ -41,13 +41,11 @@ A tool that must run in a child is refused.
 This agent holds it, with no manager:
 
 ```python
-from fairlib import ReActPlanner, RunPythonTool, SimpleAgent, ToolExecutor, ToolRegistry
+from fairlib import ReActPlanner, RunPythonTool, SimpleAgent, ToolRegistry
 
 registry = ToolRegistry()
 registry.register_tool(RunPythonTool("./scratch_project", wall_seconds=10))
-agent = SimpleAgent(
-    llm, ReActPlanner(llm, registry), tool_executor=ToolExecutor(registry)
-)
+agent = SimpleAgent(llm, ReActPlanner(llm, registry))
 ```
 
 When the model calls the tool, the call fails as a `ToolInvocationError` of kind `REFUSED`.
@@ -60,7 +58,7 @@ process at the isolated level, and none can be started for it here. It has no
 result, and the same call will be refused again.
 ```
 
-Pass `SecurityManager(LocalWorkspace())` as the executor's second argument.
+Build `ToolExecutor(registry, SecurityManager(LocalWorkspace()))` and pass it to the agent as `tool_executor=`.
 Then, on a host that reaches the isolated level, the call runs in an isolated child.
 
 ## The full picture
