@@ -47,7 +47,6 @@ from fairlib import (
     ReActPlanner,
     SimpleAgent,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -67,7 +66,6 @@ def build_agent(llm: ChatModel, registry: ToolRegistry) -> SimpleAgent:
     return SimpleAgent(
         llm=llm,
         planner=ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
         max_steps=4,
     )
 

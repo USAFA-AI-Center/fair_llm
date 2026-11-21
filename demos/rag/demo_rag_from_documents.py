@@ -66,7 +66,6 @@ from fairlib import (
     SimpleAgent,
     SimpleRetriever,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -227,7 +226,6 @@ async def demo_chroma_rag_agent() -> None:
     tool_registry.register_tool(rag_tool)
 
     planner = ReActPlanner(llm, tool_registry)
-    executor = ToolExecutor(tool_registry)
 
     # The role reaches the model through the planner's prompt builder, the
     # seam every planner renders its system prompt from.
@@ -237,7 +235,7 @@ async def demo_chroma_rag_agent() -> None:
         "the framework, its principles, or its architecture. "
         "Answer only from what the returned passages say, never from memory."
     )
-    rag_agent = SimpleAgent(llm, planner, tool_executor=executor)
+    rag_agent = SimpleAgent(llm, planner)
     rag_agent.events.subscribe(ToolCallPostEvent, on_tool_call)
     print("RAG agent created.")
 

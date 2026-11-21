@@ -46,7 +46,6 @@ from fairlib import (
     TextResult,
     ToolCallContext,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolOutput,
     ToolRegistry,
 )
@@ -119,7 +118,6 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
 
     registry = ToolRegistry()
     registry.register_tool(TutorRedirectTool(pool))
-    executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You relay tutor redirects for a math teacher. For each request, get "
@@ -129,7 +127,6 @@ async def demo_pool_in_agent(pool: ResponsePool) -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=executor,
         max_steps=6,
     )
     # Each tool call prints the redirect the pool rendered for it.

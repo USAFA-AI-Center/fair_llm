@@ -56,7 +56,6 @@ from fairlib import (
     SimpleAgent,
     SimpleRetriever,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
     VectorStoreCase,
     check_conformance,
@@ -221,7 +220,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
         max_steps=4,
     )
     agent.events.subscribe(ToolCallPostEvent, on_tool_call)

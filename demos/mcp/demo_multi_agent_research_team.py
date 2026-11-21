@@ -64,7 +64,6 @@ from fairlib import (
     ToolBatchScheduledEvent,
     ToolCallPostEvent,
     ToolCallPreEvent,
-    ToolExecutor,
     ToolRegistry,
     WorkerAgentTool,
     build_worker_manager,
@@ -109,8 +108,8 @@ def create_worker_agent(
            of local tools, or one fed by an MCPToolSource of the tools a server
            declares)
         2. Create a Planner with the registry
-        3. Create a ToolExecutor with the planner's registry
-        4. Assemble into a SimpleAgent, which keeps its own session log
+        3. Assemble into a SimpleAgent. It builds its executor from the
+           planner's registry and keeps its own session log
 
     Nothing here is manager-specific: this is the same construction a
     standalone agent uses. A worker only becomes delegable when it is
@@ -128,12 +127,9 @@ def create_worker_agent(
     if role is not None:
         planner.prompt_builder.role_definition = RoleDefinition(role)
 
-    executor = ToolExecutor(planner.tool_registry)
-
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=executor,
         max_steps=max_steps,
     )
 
