@@ -58,7 +58,6 @@ from fairlib import (
     TextResult,
     ToolCallContext,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolOutput,
     ToolRegistry,
     load_agent,
@@ -112,7 +111,6 @@ def build_agent(llm: ChatModel) -> SimpleAgent:
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
         max_steps=5,
     )
 

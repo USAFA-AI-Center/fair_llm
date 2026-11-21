@@ -48,7 +48,6 @@ from fairlib import (
     SimpleAgent,
     SimpleCalculatorTool,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -96,14 +95,11 @@ async def main():
         f"Registered tools: {[tool.name for tool in tool_registry.get_all_tools().values()]}"
     )
 
-    # === (c) Hands: Tool Executor ===
-    executor = ToolExecutor(tool_registry)
-
-    # === (d) Memory: Conversation Context ===
+    # === (c) Memory: Conversation Context ===
     # The agent keeps the conversation in a session log of its own, so there
     # is nothing to build here; a compactor= would bound what the model reads.
 
-    # === (e) Mind: Reasoning Engine ===
+    # === (d) Mind: Reasoning Engine ===
     # The ReActPlanner turns the request and the conversation so far into the
     # next step. The model replies in the default JSON reply format, one
     # action per turn.
@@ -116,11 +112,11 @@ async def main():
         "powers as x**2."
     )
 
-    # === (f) Assemble the Agent ===
+    # === (e) Assemble the Agent ===
+    # The agent builds its executor from the planner's registry.
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=executor,
         max_steps=10,  # Limit reasoning loops to prevent runaway execution
     )
 
@@ -138,7 +134,7 @@ async def main():
     print("  - 'd/dx x**2 + sin(x)'                    (symbolic derivative)")
     print("\nType 'exit' or 'quit' to end the session.")
 
-    # === (g) Interaction Loop ===
+    # === (f) Interaction Loop ===
     while True:
         try:
             user_input = input("You: ")

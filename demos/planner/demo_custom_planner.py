@@ -57,8 +57,8 @@ Teaches:
         conformance suite builds the planner as LinePlanner(llm, registry)
         over a scripted model, scripts the replies the planner itself
         renders, and reports each row of the contract with what it saw
-    - SimpleAgent(llm, planner): the agent checks that the planner
-        shares its llm and its executor's registry
+    - SimpleAgent(llm, planner): the agent runs tool calls from the
+        planner's registry and checks that the planner shares its llm
 
 You will see:
     The conformance report, one line per row: each passed, and the filter
@@ -98,7 +98,6 @@ from fairlib import (
     SimpleCalculatorTool,
     Thought,
     ToolCallBatch,
-    ToolExecutor,
     ToolRegistry,
     check_conformance,
     coalesce_user_turns,
@@ -259,7 +258,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm,
         planner,
-        tool_executor=ToolExecutor(registry),
         max_steps=4,
     )
     print(f"\nQuestion: {QUESTION}")

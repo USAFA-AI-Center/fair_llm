@@ -51,7 +51,6 @@ from fairlib import (
     RoleDefinition,
     SimpleAgent,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -177,8 +176,6 @@ async def main():
         print(f"Tools: {[name for name in registry.get_all_tools()]}")
         print(f"Search root: {root}\n")
 
-        executor = ToolExecutor(registry)
-
         # Initialize the ReActPlanner and give the agent a defined role
         planner = ReActPlanner(llm, registry)
         planner.prompt_builder.role_definition = RoleDefinition(
@@ -186,8 +183,7 @@ async def main():
             "by searching its files."
         )
 
-        # One bus for every question's agent: the executor is shared, and an
-        # executor serves one bus, so the ticker subscribes once.
+        # One bus for every question's agent, so the ticker subscribes once.
         bus = AgentEventBus()
         bus.subscribe(ToolCallPostEvent, on_tool_call)
 
@@ -200,7 +196,6 @@ async def main():
             agent = SimpleAgent(
                 llm=llm,
                 planner=planner,
-                tool_executor=executor,
                 max_steps=12,
                 events=bus,
             )

@@ -38,7 +38,7 @@ Use a virtual environment.
 
 #### Use fairlib in a project
 
-The base install is what fairlib's core imports: `httpx`, `pydantic` and `pyyaml`. It runs the agent loop, the planner, the security manager and every shipped tool except two: `AdvancedCalculusTool` needs the `math` extra, and `CodeExecutionTool` needs `pytest` from the `test` extra. Of the model adapters, it runs `OllamaAdapter` and `LoadBalancerAdapter`. Every other backend is an extra. A feature whose extra is not installed raises `MissingExtraError` when it is imported or constructed. The error's `extra` field names the extra to install.
+The base install is what fairlib's core imports: `httpx`, `pydantic` and `pyyaml`. It runs the agent loop, the planner, the security manager and every shipped tool except two: `AdvancedCalculusTool` needs the `math` extra, and `CodeExecutionTool` needs the `code` extra. Of the model adapters, it runs `OllamaAdapter` and `LoadBalancerAdapter`. Every other backend is an extra. A feature whose extra is not installed raises `MissingExtraError` when it is imported or constructed. The error's `extra` field names the extra to install.
 
 ```bash
 pip install fair-llm                  # the base: Ollama, the load balancer, the agent loop
@@ -51,6 +51,7 @@ pip install "fair-llm[rag]"           # + vector stores, embedders, rerankers
 pip install "fair-llm[documents]"     # + DocumentProcessor (PDF, Office, images)
 pip install "fair-llm[mcp]"           # + Model Context Protocol client and server
 pip install "fair-llm[math]"          # + AdvancedCalculusTool
+pip install "fair-llm[code]"          # + CodeExecutionTool (pytest)
 pip install "fair-llm[all]"           # every extra above
 ```
 
@@ -68,6 +69,7 @@ Extras combine: `pip install "fair-llm[openai,rag]"`. Importing a name needs onl
 | `documents` | pdfplumber, pdf2image, pytesseract, pillow, python-docx, python-pptx, pandas, openpyxl | `DocumentProcessor` |
 | `mcp` | mcp | `MCPToolSource`, `MCPServer` |
 | `math` | sympy | `AdvancedCalculusTool` |
+| `code` | pytest | `CodeExecutionTool` |
 | `all` | every extra above | everything |
 
 Dependencies are version ranges, not pins, so fair-llm installs beside the versions your project already uses. Your own lock file pins the environment. The versioning policy is docs/VERSIONING.md in the source distribution. It says what the 1.x releases keep stable and how a deprecation is announced.
@@ -125,7 +127,6 @@ from fairlib import (
     ReActPlanner,
     SimpleAgent,
     SimpleCalculatorTool,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -136,9 +137,9 @@ async def main() -> None:
     registry = ToolRegistry()
     registry.register_tool(SimpleCalculatorTool())
 
-    executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
-    agent = SimpleAgent(llm=llm, planner=planner, tool_executor=executor)
+    # The agent builds its executor from the planner's registry.
+    agent = SimpleAgent(llm=llm, planner=planner)
 
     answer = await agent.arun("What is (100 + 50) / 25?")
     print(answer)

@@ -57,7 +57,6 @@ from fairlib import (
     SimpleAgent,
     SimpleCalculatorTool,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolGroupNotFoundError,
     ToolLookupError,
     ToolNotFoundError,
@@ -179,15 +178,14 @@ async def main() -> None:
         )
 
         # The agent's toolset is the group view and nothing else. It is a
-        # ToolRegistry, so it powers the executor and planner like any registry,
-        # but it cannot reach list_dir outside the group.
+        # ToolRegistry, so it powers the planner like any registry. The agent
+        # builds its executor from it. The group cannot reach list_dir.
         toolset = registry.get_group("price_check")
         print(f"Agent toolset (price_check group): {list(toolset.get_all_tools())}")
         print(f"Search root: {root}\n")
 
         show_refused_lookups(registry, toolset)
 
-        executor = ToolExecutor(toolset)
         planner = ReActPlanner(llm, toolset)
         planner.prompt_builder.role_definition = RoleDefinition(
             "You are a codebase navigator. You answer questions about a project "
@@ -198,7 +196,6 @@ async def main() -> None:
         agent = SimpleAgent(
             llm=llm,
             planner=planner,
-            tool_executor=executor,
             max_steps=12,
         )
         agent.events.subscribe(ToolCallPostEvent, on_tool_call)

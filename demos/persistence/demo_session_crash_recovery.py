@@ -55,7 +55,6 @@ from fairlib import (
     SimpleCalculatorTool,
     SqliteSessionStore,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -72,7 +71,6 @@ def build_calculator_agent(llm: ChatModel, session_log: SessionLog) -> SimpleAge
     """Assemble a small calculator agent on llm and the log it is given."""
     registry = ToolRegistry()
     registry.register_tool(SimpleCalculatorTool())
-    executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful calculator assistant."
@@ -80,7 +78,6 @@ def build_calculator_agent(llm: ChatModel, session_log: SessionLog) -> SimpleAge
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=executor,
         max_steps=6,
         session_log=session_log,
     )

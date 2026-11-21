@@ -79,7 +79,6 @@ from fairlib import (
     SimpleCalculatorTool,
     Thought,
     ToolCallBatch,
-    ToolExecutor,
     ToolRegistry,
     load_prompts_into_agent,
     save_agent_config,
@@ -143,7 +142,6 @@ def build_agent(llm: ChatModel, planner: ReActPlanner) -> SimpleAgent:
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(planner.tool_registry),
         max_steps=5,
     )
 

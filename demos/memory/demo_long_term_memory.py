@@ -55,7 +55,6 @@ from fairlib import (
     RoleDefinition,
     SentenceTransformerEmbedder,
     SimpleAgent,
-    ToolExecutor,
     ToolRegistry,
     VectorLongTermMemory,
 )
@@ -89,7 +88,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
         max_steps=4,
         events=bus,
         context_providers=[RecallContextProvider(memory)],

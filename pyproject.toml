@@ -93,7 +93,9 @@ documents = [
 # The 2.x line fails the MCP suite.
 mcp = ["mcp>=1.30,<2"]
 math = ["sympy>=1.13.1"]
-all = ["fair-llm[openai,anthropic,gemini,local,grammar,rag,documents,mcp,math]"]
+# CodeExecutionTool runs pytest in its isolated child.
+code = ["pytest>=9.1.1"]
+all = ["fair-llm[openai,anthropic,gemini,local,grammar,rag,documents,mcp,math,code]"]
 test = [
     # Sandboxed code in the security suite imports matplotlib as a
     # cache-writing library; fairlib itself never imports it.

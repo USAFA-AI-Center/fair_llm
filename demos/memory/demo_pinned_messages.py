@@ -48,7 +48,6 @@ from fairlib import (
     SimpleCalculatorTool,
     SummarizingCompactor,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -92,7 +91,6 @@ def build_agent(
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
         compactor=compactor,
         max_steps=8,
         events=bus,

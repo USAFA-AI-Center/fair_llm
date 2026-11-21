@@ -57,7 +57,6 @@ from fairlib import (
     ReActPlanner,
     SimpleAgent,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -178,7 +177,6 @@ async def main() -> None:
         agent = SimpleAgent(
             llm=llm,
             planner=ReActPlanner(llm, registry),
-            tool_executor=ToolExecutor(registry),
             max_steps=4,
         )
         agent.events.subscribe(ToolCallPostEvent, on_tool_call)

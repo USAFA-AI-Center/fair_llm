@@ -746,8 +746,6 @@ class AgentFactory:
         description = worker_doc.description
         if description is None:
             description = worker.role_description
-        if description is None:
-            description = worker_name
         return WorkerAgentTool(worker, name=worker_name, description=description)
 
     def _build_tool_registry(self, tool_names: list[str]) -> ToolRegistry:

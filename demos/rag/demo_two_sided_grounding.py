@@ -74,7 +74,6 @@ from fairlib import (
     SimpleAgent,
     SourceLookupResult,
     SourceLookupStatus,
-    ToolExecutor,
     ToolRegistry,
     extract_citations,
 )
@@ -190,7 +189,7 @@ async def main() -> None:
     bus.subscribe(CitationVerificationEvent, on_citation_verification)
 
     # The agent's anatomy: one RAG tool numbering its passages with
-    # numbered_sources, its default grounder, an executor, and a planner.
+    # numbered_sources, its default grounder, and a planner.
     rag_tool = RAGQueryTool(InMemoryRetriever(KNOWLEDGE_BASE), top_k=2, event_bus=bus)
     tool_registry = ToolRegistry()
     tool_registry.register_tool(rag_tool)
@@ -204,7 +203,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(tool_registry),
         max_steps=6,
         events=bus,
     )

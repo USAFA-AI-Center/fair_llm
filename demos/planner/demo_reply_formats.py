@@ -23,8 +23,8 @@ Teaches:
     - ReActPlanner(reply_format=..., constrained_decoding=False): the format a
         text-path call asks for, fixed for the planner's lifetime
     - SimpleAgent.planner = ...: installs another planner under the
-        construction checks; it must share the agent's llm and the executor's
-        registry, and the history it reads renders in its format
+        construction checks; it must share the agent's llm and the registry
+        of the agent's executor, and the history it reads renders in its format
     - agent.session_log.reset(): run before each run, so neither run reads
         the other's turns
     - SimpleAgent.transcript: messages, the history rendered in the planner's
@@ -61,7 +61,6 @@ from fairlib import (
     SimpleAgent,
     SimpleCalculatorTool,
     ToolCallBatch,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -103,7 +102,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm,
         key_value,
-        tool_executor=ToolExecutor(registry),
         max_steps=4,
     )
     requests: List[ModelRequestEvent] = []

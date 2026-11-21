@@ -201,6 +201,10 @@ jobs:
             python-version: "3.12"
             tests: >-
               tests/modules/action/tools/test_advanced_calculator_tool.py
+          - extra: code
+            python-version: "3.12"
+            tests: >-
+              tests/modules/action/tools/test_code_execution_tool.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

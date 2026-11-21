@@ -43,7 +43,6 @@ from fairlib import (
     RoleDefinition,
     SimpleAgent,
     SimpleCalculatorTool,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -66,7 +65,6 @@ async def main() -> None:
 
     registry = ToolRegistry()
     registry.register_tool(SimpleCalculatorTool())
-    executor = ToolExecutor(registry)
     planner = ReActPlanner(llm, registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         "You are a helpful assistant with a calculator. "
@@ -75,7 +73,6 @@ async def main() -> None:
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=executor,
         max_steps=8,
     )
 

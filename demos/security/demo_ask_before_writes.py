@@ -182,7 +182,6 @@ def build_scribe(llm: ChatModel, bus: AgentEventBus) -> SimpleAgent:
     return SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        tool_executor=ToolExecutor(registry),
         events=bus,
         max_steps=4,
         role_description="Scribe: saves the note it is asked to save.",

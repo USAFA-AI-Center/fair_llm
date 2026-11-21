@@ -43,7 +43,6 @@ from fairlib import (
     RoleDefinition,
     SimpleAgent,
     SimpleCalculatorTool,
-    ToolExecutor,
     ToolRegistry,
 )
 
@@ -58,15 +57,13 @@ def create_calculator_agent(llm: ChatModel, agent_id: int) -> SimpleAgent:
     tool_registry = ToolRegistry()
     tool_registry.register_tool(SimpleCalculatorTool())
 
-    executor = ToolExecutor(tool_registry)
-
     planner = ReActPlanner(llm, tool_registry)
     planner.prompt_builder.role_definition = RoleDefinition(
         f"You are Calculator Agent #{agent_id}. Perform mathematical calculations. "
         "Use the simple_calculator tool to compute results."
     )
 
-    return SimpleAgent(llm=llm, planner=planner, tool_executor=executor, max_steps=5)
+    return SimpleAgent(llm=llm, planner=planner, max_steps=5)
 
 
 async def main() -> None:

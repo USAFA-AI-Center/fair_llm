@@ -91,7 +91,6 @@ from fairlib import (
     SimpleRetriever,
     TextExtractorCase,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
     check_conformance,
     settings_overlay,
@@ -208,11 +207,7 @@ def build_agent(rag_tool: RAGQueryTool) -> SimpleAgent:
         "You answer questions from the lab's uploaded documents. Search the "
         "knowledge base before you answer, and answer from what it returns."
     )
-    agent = SimpleAgent(
-        llm,
-        planner,
-        tool_executor=ToolExecutor(registry),
-    )
+    agent = SimpleAgent(llm, planner)
     agent.events.subscribe(ToolCallPostEvent, on_search)
     return agent
 
