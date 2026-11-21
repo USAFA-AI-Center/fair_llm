@@ -51,7 +51,6 @@ from fairlib import (
     SimpleAgent,
     SimpleCalculatorTool,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
     WorkerAgentTool,
     build_worker_manager,
@@ -78,7 +77,6 @@ def build_worker(llm: ChatModel, tool: AbstractTool, role: str) -> SimpleAgent:
     return SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
         max_steps=5,
     )
 

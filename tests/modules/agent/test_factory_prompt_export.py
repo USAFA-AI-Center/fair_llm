@@ -1378,6 +1378,39 @@ async def test_worker_description_empty_string_round_trips(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prompts", "expected"),
+    [
+        ({"role_definition": "Researches."}, "Researches."),
+        ({}, "A helpful AI assistant."),
+    ],
+    ids=["role", "no_role"],
+)
+async def test_a_worker_with_no_description_is_described_by_its_role(
+    tmp_path, prompts, expected
+):
+    from fairlib.modules.agent.worker_tool import WorkerAgentTool
+
+    path = tmp_path / "team.json"
+    worker = {"version": "1.0", "type": "agent", "prompts": prompts, "agent": {}}
+    path.write_text(
+        json.dumps(
+            {
+                "version": "1.0",
+                "type": "multi_agent",
+                "manager": {"prompts": {}, "agent": {"tools": []}},
+                "workers": {"w": worker},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = await load_multi_agent(str(path), ChatModel(ScriptedAdapter([])))
+    tool = _tools_of(loaded)["w"]
+    assert isinstance(tool, WorkerAgentTool)
+    assert tool.description == expected
+
+
+@pytest.mark.asyncio
 async def test_yaml_float_version_coerces(tmp_path):
     path = tmp_path / "float_ver.yaml"
     path.write_text(

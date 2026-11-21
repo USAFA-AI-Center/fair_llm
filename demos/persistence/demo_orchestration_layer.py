@@ -66,7 +66,6 @@ from fairlib import (
     SimpleAgent,
     SimpleCalculatorTool,
     ToolCallPostEvent,
-    ToolExecutor,
     ToolRegistry,
     WorkQueue,
 )
@@ -107,7 +106,6 @@ def build_grader(llm: ChatModel, budget: CostBudget, worker_id: str) -> SimpleAg
     agent = SimpleAgent(
         llm=llm,
         planner=planner,
-        tool_executor=ToolExecutor(registry),
         max_steps=4,
         budget=budget,
     )
