@@ -179,7 +179,8 @@ class MCPServer:
     to a call from an external client as it does to an agent's. A result's
     media blocks follow its text as image or audio content.
 
-    Usage:
+    To serve tools, build a server on an executor and run it.
+
         registry = ToolRegistry()
         registry.register_tool(SimpleCalculatorTool())
         executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))

@@ -200,8 +200,8 @@ def _applied_overlay(
             setattr(live, name, getattr(original, name))
 
 
-# The validated settings singleton the rest of the framework imports.
 settings = load_settings()
+"""The validated settings singleton the rest of the framework imports."""
 
 
 T = TypeVar("T")

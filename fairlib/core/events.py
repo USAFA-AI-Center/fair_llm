@@ -914,14 +914,14 @@ class BoundedRunEvent(FairlibEvent):
     ManagedWorkspace that holds a bus emits exactly one per call of exec or
     run_entry_point, on every outcome from the point the call has a level and
     bounds to name; a call with no level and bounds that cannot be computed
-    emit nothing.
+    emits nothing.
     The event names the entry point and never carries its arguments or its
     result.
 
     Attributes:
         entry_point: The package.module:function string the run named. For a
-            ManagedWorkspace.exec it is exec: and the program name, cut to 200
-            characters.
+            ManagedWorkspace.exec it is exec: followed by the program name, the
+            name cut to 200 characters.
         required: The isolation level the caller required of the run.
         achieved: The level the run reached, which satisfies required. A
             COMPLETED or RAISED run always names it; a BOUND_TRIPPED run

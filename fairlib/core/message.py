@@ -98,7 +98,7 @@ def observation_text(tool_name: str, text: str) -> str:
         the result text
         </observation>
 
-    So the model sees where the tool's output starts and ends. Any
+    The lines show the model where the tool's output starts and ends. Any
     </observation in the text is written with a backslash before its slash,
     so a result cannot close its block early. NAME is written as
     quoted_tool_name writes it.
@@ -373,8 +373,8 @@ class ToolResultBlock:
         )
 
 
-# One piece of a message's content.
 Block = Union[TextBlock, MediaBlock, ThinkingBlock, ToolCallBlock, ToolResultBlock]
+"""One piece of a message's content."""
 
 _BLOCK_TYPES = (TextBlock, MediaBlock, ThinkingBlock, ToolCallBlock, ToolResultBlock)
 
@@ -850,7 +850,7 @@ class Message:
         Raises:
             ConfigurationError: When data is not a Mapping or cannot be read,
                 role is missing or not a str, content is missing or not a list
-                of blocks to_dict wrote (see _block_from_dict), provenance names
+                of blocks to_dict wrote, provenance names
                 no Provenance member, or a retired key is present.
         """
         if not exact_isinstance(data, Mapping):

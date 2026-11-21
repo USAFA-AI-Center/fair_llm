@@ -33,7 +33,7 @@ else:
 
 
 class SentenceTransformerEmbedder(AbstractEmbedder):
-    """An AbstractEmbedder that turns text into vectors with a sentence-transformers model.
+    """An AbstractEmbedder backed by a sentence-transformers model.
 
     It needs the rag extra.
     """

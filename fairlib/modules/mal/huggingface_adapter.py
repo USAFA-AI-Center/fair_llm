@@ -1010,7 +1010,13 @@ class HuggingFaceAdapter(AbstractModelAdapter):
             param.data = param.data.to(dtype=target_dtype)
 
     def control_token_texts(self) -> frozenset[str]:
-        """The tokenizer's control-token texts (see _tokenizer_control_texts), read once."""
+        """The tokenizer's control-token texts, read once.
+
+        They are its special tokens, its added tokens marked special, and the
+        other added tokens its chat template names. Every added token counts
+        when the tokenizer has no template text to read. A whitespace-only
+        token never counts.
+        """
         if self._control_texts is None:
             self._control_texts = _tokenizer_control_texts(self.tokenizer)
         return self._control_texts

@@ -84,17 +84,15 @@ validation:
     absolute_links: warn
     unrecognized_links: warn
 
+# The API reference pages come from docs/gen_reference.py, which reads fairlib.__all__.
+hooks:
+  - docs/gen_reference.py
+
 plugins:
   - search
-  # The API reference pages come from docs/gen_reference.py, which reads fairlib.__all__.
-  - gen-files:
-      scripts:
-        - docs/gen_reference.py
   - mkdocstrings:
       handlers:
         python:
-          # A page names an object by its full path, as fairlib.core.interfaces.agent.AbstractAgent.
-          paths: [.]
           options:
             # fairlib docstrings are plain prose, with Google-style sections where a
             # docstring has them.

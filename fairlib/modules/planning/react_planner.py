@@ -887,21 +887,19 @@ class ReActPlanner(AbstractPlanner):
         """Build the prompt, invoke the LLM, and parse the response.
 
         messages is the conversation the model reads. request None is a
-        continuation step: the prompt then ends on the continuation turn
-        (_continuation_prompt). step, the agent loop step, is stamped onto
-        stream events when streaming is enabled, and generation_options,
-        the call's provider-neutral generation options (max_tokens,
-        temperature, ...), are forwarded to the model as keyword arguments.
-        The call's path is
-        decided first (_call_path): a constrained call also carries the
-        action schema as response_schema and no boundary stop, a text call
-        adds the boundary stop (_with_boundary_stop); a streamed call runs
-        the filter for its path (_filter_for), so its answer text is
-        published as ModelStreamAnswerEvent. A parse failure carries the
-        usage of the call that produced the text, so a caller can tell a
-        truncated turn from a malformed one. A step the parser reads is
-        returned carrying that usage, so the agent can judge a tool call
-        whose model call reports done_reason LENGTH.
+        continuation step: the prompt then ends on the continuation turn.
+        step, the agent loop step, is stamped onto stream events when
+        streaming is enabled. generation_options, the call's provider-neutral
+        generation options (max_tokens, temperature, ...), are forwarded to
+        the model as keyword arguments. The call's path is decided first. A
+        constrained call also carries the action schema as response_schema
+        and no boundary stop. A text call adds the action boundary as a stop
+        sequence. A streamed call runs the stream filter for its path, so its
+        answer text is published as ModelStreamAnswerEvent. A parse failure
+        carries the usage of the call that produced the text, so a caller can
+        tell a truncated turn from a malformed one. A step the parser reads is
+        returned carrying that usage, so the agent can judge a tool call whose
+        model call reports done_reason LENGTH.
         """
         path = self._call_path(step=step, announce=True)
         prepared = self._prepare_and_build_messages(messages, request, path)
@@ -947,13 +945,15 @@ class ReActPlanner(AbstractPlanner):
         return dataclasses.replace(planned, usage=usage, raw_text=content)
 
     def stream_filter(self) -> AbstractStreamFilter:
-        """A fresh filter for the path a call would take now (_filter_for).
+        """A fresh stream filter for the path a call would take now.
 
-        The path is read with announce off, so asking fires no
-        ConstrainedDecodingDeclinedEvent.
+        The filter reads key-value text on a key-value text path, and JSON
+        otherwise. Asking fires no ConstrainedDecodingDeclinedEvent.
 
         Raises:
-            ConfigurationError: As _call_path.
+            ConfigurationError: When the model's refusal check raises something
+                that is not a fairlib error, or the action schema cannot be
+                built from the catalog.
         """
         return self._filter_for(self._call_path())
 

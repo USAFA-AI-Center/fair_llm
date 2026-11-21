@@ -165,7 +165,7 @@ class PromptContent(BaseModel):
     A format instruction is either a plain string or a named entry
     ({"name": ..., "text": ...}); both load, and a builder entry exports in
     the named form only when it carries a name. An example is a structured
-    document (_example_document): a plain string is refused, since an
+    document of its name, user and steps. A plain string is refused, since an
     example is its steps, never text.
     """
 

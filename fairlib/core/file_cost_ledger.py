@@ -68,18 +68,19 @@ class FileCostLedger(AbstractCostLedger):
     call that arrives after the wait ran out waits in full again. A reserve the
     lock or the write refuses raises DayLedgerBusyError.
 
-    An apply that a busy or failing write cannot land goes to a file of its own in
-    the folder named for the ledger's path plus .deferred, durable, and answers totals that include it; when that file
-    cannot be written it raises DayLedgerBusyError. The next write of any process
-    folds each such file into the ledger exactly once, on the day it was written
-    for (see _fold_side_files). The ledger records the files it folded under the
-    key "folded" until they are removed, and counts its writes under the key "seq".
+    An apply that a busy or failing write cannot land goes to a durable file of
+    its own, in a folder beside the ledger named after it plus .deferred. That
+    apply answers totals that include it. When that file cannot be written, the
+    apply raises DayLedgerBusyError. The next write of any process folds each
+    such file into the ledger exactly once, on the day it was written for. The
+    ledger records the files it folded under the key "folded" until they are
+    removed, and counts its writes under the key "seq".
 
     Every write runs on the path's own thread, in order. spent takes no lock and
     does not wait for a write: every write is an atomic rename, so a read sees a
-    whole file, and a read crossed by a write is read again (see
-    _read_day_spent_unlocked). A write cancelled while it runs, as an event loop's
-    shutdown does, waits for its step and gives its answer, so what it did is known.
+    whole file, and a read crossed by a write is read again. A write cancelled
+    while it runs, as an event loop's shutdown does, waits for its step and
+    gives its answer, so what it did is known.
 
     The ledger, its side files and its lock file are opened without following a
     symbolic link: a path that is a link is refused, and so is a ledger holding a

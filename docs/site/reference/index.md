@@ -12,7 +12,7 @@ Each page is built from the source docstrings when the site builds.
 Every name imports from the top level, as `from fairlib import SimpleAgent`.
 
 The Interfaces page holds the contracts.
-To extend fairlib, implement a contract and pass your component to the part that takes it.
+To extend fairlib, implement a contract and pass your component to the class or seam that takes it.
 The other pages hold the concrete classes, value types, events and errors, grouped by topic.
 
 <div class="grid cards" markdown>
@@ -93,7 +93,7 @@ The other pages hold the concrete classes, value types, events and errors, group
 
     ---
 
-    FairlibError and the typed errors under it.
+    FairlibError and the typed errors under it, plus MissingExtraError (an ImportError) and the GrantKind enum.
 
     [:octicons-arrow-right-24: Errors](errors.md)
 
@@ -149,7 +149,7 @@ The other pages hold the concrete classes, value types, events and errors, group
 
     ---
 
-    Document processing, chunking, the response pool and JSON file helpers.
+    Document processing, chunking, the response pool, strict JSON data and atomic text writes.
 
     [:octicons-arrow-right-24: Utilities](utilities.md)
 

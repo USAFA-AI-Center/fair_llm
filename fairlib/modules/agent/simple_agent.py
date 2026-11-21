@@ -949,7 +949,9 @@ class SimpleAgent(AbstractAgent):
     def role_description(self) -> str:
         """The agent's description of itself, shown to a manager for a worker.
 
-        A value the agent holds wins; otherwise it is _default_role_description.
+        A value the agent holds wins. Otherwise it is the role_definition the
+        planner's prompt capture reports, or "A helpful AI assistant." when
+        the planner has none.
         """
         if self._role_description is not None:
             return self._role_description

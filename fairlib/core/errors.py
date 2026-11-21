@@ -218,7 +218,7 @@ class DegradedResponse(AdapterError):
     retryable and should_compress are independent axes: retryable means
     resending the unchanged request may succeed, should_compress means the
     context must shrink first (such failures are retryable=False). Both come
-    from the per-kind _POLICY table, never from the caller.
+    from the kind, never from the caller.
 
     Attributes:
         kind: The Kind classification.
@@ -1441,10 +1441,10 @@ class ValidatorRejectedError(FairlibError):
 
 
 class ValidatorError(FairlibError):
-    """Raised when the consumer-supplied validator itself raises; that exception is its cause.
+    """Raised when the consumer-supplied validator itself raises.
 
-    The retry loop aborts because a raising validator is a consumer bug, not
-    a signal to retry.
+    The exception the validator raised is its cause. The retry loop aborts
+    because a raising validator is a consumer bug, not a signal to retry.
 
     Attributes:
         attempt: The attempt the validator raised on; 1 is the original validation.
@@ -1456,7 +1456,9 @@ class ValidatorError(FairlibError):
 
 
 class ActionVerificationError(FairlibError):
-    """Raised when the consumer-supplied action verifier itself raises; that exception is its cause and the run aborts.
+    """Raised when the consumer-supplied action verifier itself raises.
+
+    The exception the verifier raised is its cause, and the run aborts.
 
     Attributes:
         step: Agent loop step when the verifier raised.
@@ -1470,7 +1472,10 @@ class ActionVerificationError(FairlibError):
 
 
 class LifecycleHookError(FairlibError):
-    """Raised when a lifecycle hook raises anything but a FairlibError, or answers what its point does not allow; a raised exception is its cause.
+    """Raised when a lifecycle hook fails.
+
+    A hook fails when it raises anything but a FairlibError, or answers what its
+    point does not allow. A raised exception is its cause.
 
     It ends the run; a FairlibError the hook raises ends it too, as raised. A
     post-tool hook's fault ends it before the step commits, so the session log
@@ -1488,7 +1493,9 @@ class LifecycleHookError(FairlibError):
 
 
 class ContextProviderError(FairlibError):
-    """Raised when a context provider raises anything but a FairlibError; that exception is its cause and the run aborts.
+    """Raised when a context provider raises anything but a FairlibError.
+
+    The exception the provider raised is its cause, and the run aborts.
 
     Attributes:
         provider_id: The id of the provider that raised.

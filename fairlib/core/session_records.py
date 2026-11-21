@@ -1238,6 +1238,7 @@ class Answered(_RecordStamp, FairlibEvent):
 
 
 LogRecord = Union[Commit, Range, Rewound, Reset, Status, Pending, Answered]
+"""One record of a session log."""
 
 # Every record type, once. Both the wire form and SessionLog.append read this.
 SESSION_RECORD_TYPES: Tuple[type, ...] = (

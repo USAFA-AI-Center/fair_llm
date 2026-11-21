@@ -33,9 +33,11 @@ if TYPE_CHECKING:
 # Characters of a tool's own declaration quoted in a refusal of it.
 _DECLARED_TEXT_CHARS = 200
 
-# Sentinel a tool declares when it opens no TCP connection on the agent's side;
-# stdio MCP is one such case.
 VERIFIED_NO_AGENT_SIDE_EGRESS = object()
+"""The sentinel a tool declares when it opens no TCP connection on the agent's side.
+
+A stdio MCP tool is one such case.
+"""
 
 
 def is_verified_no_agent_side_egress(egress: object) -> bool:

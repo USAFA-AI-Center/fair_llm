@@ -40,11 +40,11 @@ class RememberTool(AbstractTool):
 
     The message carries the call's run_id and the run's taint as metadata.
     The taint is clean, unknown or untrusted, and unknown counts as tainted.
-    So memory.forget({"run_id": ...}) undoes what one run kept, and
-    forget({"taint": "untrusted"}) undoes what every untrusted run kept. It
-    is MUTATING: an authorizer that refuses mutating calls in a tainted run
-    refuses it once anything untrusted, a recall included, has reached the
-    run.
+    A call of memory.forget({"run_id": ...}) removes what one run kept. A
+    call of forget({"taint": "untrusted"}) removes what every untrusted run
+    kept. It is MUTATING: an authorizer that refuses mutating calls in a
+    tainted run refuses it once anything untrusted, a recall included, has
+    reached the run.
     """
 
     name = "remember"
