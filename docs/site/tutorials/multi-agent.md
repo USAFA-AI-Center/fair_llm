@@ -1,8 +1,8 @@
-<!-- guide: ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", sections "Multi-Agent Collaboration: The ``Committee of Agents''", "Technical Implementation:"; ch10 "The Network - Architecting Agent Communication", section "Implicit Communication: Orchestration-Driven Workflows"; ch11 "The Agent's Toolkit: Building and Integrating Tools", section "What the Executor Does Around Every Call"; ch13 "Installing fairlib and Running the Demos", sections "What Each Demo Family Needs", "Multi-Agent Coordination Demos", "demo_worker_fanout.py", "demo_multi_agent_load_balancer.py"; code from demos/multi_agent/demo_worker_fanout.py, demos/multi_agent/demo_multi_agent_load_balancer.py -->
+<!-- guide: ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", sections "Multi-Agent Collaboration: The "Committee of Agents"", "Technical Implementation:"; ch10 "The Network - Architecting Agent Communication", section "Implicit Communication: Orchestration-Driven Workflows"; ch11 "The Agent's Toolkit: Building and Integrating Tools", section "What the Executor Does Around Every Call"; ch13 "Installing fairlib and Running the Demos", sections "What Each Demo Family Needs", "Multi-Agent Coordination Demos", "demo_worker_fanout.py", "demo_multi_agent_load_balancer.py"; code from demos/multi_agent/demo_worker_fanout.py, demos/multi_agent/demo_multi_agent_load_balancer.py -->
 
 # Multi-agent teams
 
-One general agent fails on a task that spans several domains.
+One general agent eventually fails on a complex task that spans several domains.
 fairlib builds a team instead: narrow agents, each with a small role and its own tools.
 This tutorial reads two demos.
 The first is the clearest introduction to multi-agent work: a manager delegates two subtasks to two workers at once.
@@ -54,7 +54,7 @@ python demos/multi_agent/demo_worker_fanout.py
 
 - **Two ways to give a role.** `create_worker` passes `role_description=` to the researcher. The analyst is built without one, so its role first reads the default, `A helpful AI assistant.` The `role_description` setter then gives it a role. Each worker's role is also the description the manager reads for it.
 - **The refused build.** The first `build_worker_manager` call gets a security manager that carries a capability bag, but no `capability_bag=`. It raises `ConfigurationError`, and the message says to pass `capability_bag=`. The team runs under one `CapabilityBag`. It grants the worker names, the workers' tools and the model.
-- **The per-turn count.** `max_actions_per_turn=2` lets the manager ask for two delegations in one reply. A reply that holds several calls is `{"thought", "actions": [...]}`.
+- **The per-turn count.** `max_actions_per_turn=2` lets the manager ask for two delegations in one reply. A JSON reply then holds an `"actions"` array of up to two calls.
 - **The scheduler's groups.** `on_schedule` prints each `ToolBatchScheduledEvent`. Both workers are declared `READ_ONLY`, so a turn with both delegations prints one `PARALLEL` group, and the executor runs them at once. The default side effect of `WorkerAgentTool` is `EXTERNAL`, which runs delegations one at a time.
 - **Times.** `on_pre` and `on_post` time each delegation from `ToolCallPreEvent` and `ToolCallPostEvent`. The demo prints the wall-clock time against the combined worker time, and the peak number of delegations in flight.
 - **The manager's transcript.** Each worker runs on a fresh session log, and only its final answer comes back. The manager's transcript holds one observation per delegation, in call order, each inside an `<observation tool="...">` frame.

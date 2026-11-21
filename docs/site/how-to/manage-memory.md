@@ -8,7 +8,7 @@ The [Memory](../concepts/memory.md) page explains the three ideas behind it.
 
 ## 1. Pin what the whole session depends on
 
-Pin a constraint the user states once, so its message group survives every compaction verbatim:
+Pin a constraint the user states once:
 
 ```python
 from fairlib import Message
@@ -16,6 +16,8 @@ from fairlib import Message
 budget = Message.user("My total budget is 900 USD.", importance="pinned")
 await agent.arun(budget)
 ```
+
+[Compaction](../concepts/memory.md#compaction) says what a pin keeps.
 
 ## 2. Give the agent a summarizing compactor
 
@@ -38,8 +40,8 @@ agent = SimpleAgent(llm, planner, tool_executor=executor, compactor=compactor)
 
 1.  A view of more than 10 messages compacts.
 2.  A token estimate over this budget compacts too.
-3.  The tokens outside the view, such as the system prompt and the tool catalog, counted against the budget.
-4.  An observation longer than 2000 characters outside a pinned group keeps its first and last 1000.
+3.  The tokens outside the view, such as the system prompt and the tool catalog, count against the budget.
+4.  An observation longer than 2000 characters outside the request group and the pinned groups keeps its first and last 1000.
     The shipped setting is 0, which never snips.
 
 ## 3. Watch each compaction
@@ -109,7 +111,7 @@ await agent.session_log.reset()  # (1)!
 print(await agent.arun("Which build server do I use?"))
 ```
 
-1.  The view is empty now, but the memory still holds the fact.
+1.  The view is empty, but the memory still holds the fact.
 
 ## The result
 

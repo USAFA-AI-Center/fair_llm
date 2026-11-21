@@ -59,7 +59,7 @@ The shell runs each command in an isolated child, and only the host programs the
 
 ??? example "demos/file_tools/demo_sandboxed_edit_run.py"
 
-    ```python title="demos/file_tools/demo_sandboxed_edit_run.py"
+    ```python
     --8<-- "demos/file_tools/demo_sandboxed_edit_run.py"
     ```
 
@@ -77,7 +77,7 @@ python demos/file_tools/demo_sandboxed_edit_run.py
 - **One capability bag.** `CapabilityBag.from_grants` grants the tools by the capability they require (`shell.exec`, `filesystem.read` and `filesystem.write`), the project root and the agent's model. `security.with_capability_bag(bag)` gives the executor a manager that holds the bag. Each tool declares its root as its path grant, and the bag's prefixes cut that grant down.
 - **A timeout from settings.** `settings_overlay` sets `limits.shell.default_timeout_seconds` to 60 for the run. A shell call that passes no timeout of its own runs under it.
 - **Each call.** `on_tool_call` prints a shell run as its command, exit code, `timed_out`, stdout and stderr, from the `ShellResult`. It prints an edit as its path, the bytes written and the new text, from the `EditResult`. `on_bounded_run` prints a `BoundedRunEvent` for each shell call, with the level required and the level the child reached.
-- **The ground truth.** `keep_shell_result` keeps every `ShellResult`, so the demo prints the last check's result whole. Then it prints `app/calculator.py` as it is on disk, so you see the change the agent really made.
+- **The ground truth.** `keep_shell_result` keeps every `ShellResult`, so the demo prints the last check's result whole. Then it prints `app/calculator.py` as it is on disk, so you see the change the agent made.
 - **A read with no bag.** Last, an isolated `ReadFileTool` runs under a manager with no bag. Its declaration alone applies: the demo prints its `path_grants`, the root, read only. The read inside the root runs in a child. The read of a file outside the root is refused, and the demo prints the typed error.
 
 ## The other demos in this folder

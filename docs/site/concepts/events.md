@@ -134,7 +134,7 @@ The hooks and the verifier are passed to the run: `agent.arun(..., lifecycle_hoo
 
 ### The errors a run raises
 
-`arun` returns the final answer text.
+`arun` returns the final answer text, or a `NeedsInput` when a call waits for a person.
 Otherwise it raises one of these:
 
 | Error | When |

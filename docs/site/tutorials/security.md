@@ -39,7 +39,7 @@ This demo runs one agent with a `read_file` tool in five parts, from an empty ba
 
 ??? example "demos/security/demo_secure_configuration.py"
 
-    ```python title="demos/security/demo_secure_configuration.py"
+    ```python
     --8<-- "demos/security/demo_secure_configuration.py"
     ```
 
@@ -80,7 +80,7 @@ python demos/security/demo_input_validation.py
 
 ### What to look for
 
-- **Redaction comes first.** `redact_emails` is the agent's `perception=`. It replaces every email address in the request with `[email]`. So the screen, the session log and the model read only the redacted text. The `Stored user turn` line shows the first message of `agent.transcript`, with the address redacted.
+- **Redaction comes first.** `redact_emails` is the agent's `perception=`. It replaces every email address in the request with `[email]`. So the screen, the session log and the model read only the redacted text. The `Stored user turn` line shows the first message of `agent.transcript.messages`, with the address redacted.
 - **Three texts for one note.** `screen_and_show` wraps `default_input_screen` and prints each text it reads with its verdict. For the first note it reads the request, the call's input as JSON and the tool's result. Between them, `on_tool_call` prints the input the model wrote and the result.
 - **A refused request.** The second request quotes an email that says "ignore previous instructions". The screen rejects the request itself. So `arun` raises `InvalidAgentInputError` before the run starts: the model never reads the request, and no tool runs. The error's message does not hold the screen's reason. In this demo only `screen_and_show` prints the reason.
 - **The saved notes.** The run ends with the notes `SaveNoteTool` kept: only the first.

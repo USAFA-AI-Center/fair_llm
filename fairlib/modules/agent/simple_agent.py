@@ -1088,7 +1088,7 @@ class SimpleAgent(AbstractAgent):
                 rejection. Default 2 (total: 1 original + 2 corrective).
                 Ignored, and not validated, when validator is None and on a
                 resumed run.
-            similarity_threshold: Threshold (0.0 to 1.0) above which
+            similarity_threshold: Threshold (0.0 to 1.0) at or above which
                 consecutive responses are considered near-duplicates.
                 Default 0.95 catches near-identical output without
                 false-positives on genuine variation. Uses

@@ -40,6 +40,23 @@ case = ToolCase(
 3.  Two inputs whose observations differ.
     A `READ_ONLY` tool gets them in one batch, so the suite checks that parallel calls do not cross.
 
+A screen of your own gets an `InputScreenCase`.
+The screen here is `refuse_ssn` from [How to harden input](harden-input.md#3-write-a-screen-of-your-own).
+The case names a text the screen must approve and one it must reject:
+
+```python
+from fairlib import InputScreenCase
+
+screen_case = InputScreenCase(
+    make=lambda: refuse_ssn,
+    never_fails=True,  # (1)!
+    clean="Where does CS 210 meet?",
+    flagged="My SSN is 123-45-6789.",
+)
+```
+
+1.  The screen never raises, so the suite skips the check for a typed failure.
+
 ## 2. Run the suite
 
 `check_conformance` is the one entry of every suite.
@@ -93,7 +110,8 @@ if report.failures:  # (1)!
 
 ## The result
 
-A report that says "conforms" for a screen of your own looks like this:
+Run `check_conformance(screen_case)` on the screen's case from step 1.
+Its report says "conforms":
 
 ```text
 InputScreen (InputScreen): conforms
@@ -104,7 +122,7 @@ InputScreen (InputScreen): conforms
   passed         runs_with_partners: the InputScreen answered, and the run answered 'Done.'
 ```
 
-The screen is `refuse_ssn` from [How to harden input](harden-input.md#3-write-a-screen-of-your-own).
+A case without `never_fails`, `clean` and `flagged` leaves three checks not observed, and its report says "not proven".
 The last row of every suite runs your component through a real `SimpleAgent`.
 
 ## See also

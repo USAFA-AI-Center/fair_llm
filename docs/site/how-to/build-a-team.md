@@ -1,4 +1,4 @@
-<!-- guide: ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", sections "Multi-Agent Collaboration: The ``Committee of Agents''", "Technical Implementation:"; ch10 "The Network - Architecting Agent Communication", section "Where a Communicator Plugs In" -->
+<!-- guide: ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", sections "Multi-Agent Collaboration: The "Committee of Agents"", "Technical Implementation:"; ch10 "The Network - Architecting Agent Communication", section "Where a Communicator Plugs In" -->
 
 # How to build a team
 
@@ -105,7 +105,7 @@ CS 210 meets in Fairchild 2E12, and 37 * 43 is 1591.
 ```
 
 A worker that fails becomes a failure observation for the manager.
-A security refusal is the exception: it ends the manager's run.
+A security refusal that ends the worker's run is the exception: it ends the manager's run too.
 
 ??? note "Collect each worker's summary"
     In step 3, add `communicator=mail`.

@@ -80,7 +80,7 @@ Each line comes from a `ToolCallPostEvent` callback that prints `tool_name`, `su
     `MCPServerConfig` caps what one server adds to the catalog: `max_tool_description_chars`, `max_tool_schema_properties` and `max_tools_per_server`.
     `ToolExecutor(registry, max_observation_chars=...)` caps each tool result.
     Every cap is 0, off, by default.
-    Caps and text hygiene bound and clean the text.
+    Caps bound the text.
     They do not judge what a tool result claims.
 
 ??? note "Serve your own tools over MCP"

@@ -1,4 +1,4 @@
-<!-- guide: ch02 "Under the Hood - How a fairlib Agent Thinks and Acts", section "The Planner: The Agent's "Brain""; ch06 "The Prompt Engineering Workbench - Advanced Techniques", sections "Adding Your Own Format Rules", "Example: Adding an Answer-Style Instruction", "Context Reinforcement: Keeping the Agent on Track" -->
+<!-- guide: ch02 "Under the Hood - How a fairlib Agent Thinks and Acts", section "The Planner: The Agent's "Brain""; ch06 "The Prompt Engineering Workbench - Advanced Techniques", sections "Adding Your Own Format Rules", "Example: Adding an Answer-Style Instruction" -->
 
 # How to tune the planner
 
@@ -69,7 +69,9 @@ Turn on the Current Time section of the builder:
 planner.prompt_builder.temporal_context = True
 ```
 
-The prompt then holds a section such as `Current time: 2026-11-19T20:41:35+00:00 (Thursday)`, read from the local clock on each call unless the setting `prompts.temporal_context_time` pins it.
+The prompt then holds a line such as `Current time: 2026-11-19T20:41:35+00:00 (Thursday)`.
+The line reads the local clock on each call.
+The setting `prompts.temporal_context_time` pins it.
 The setting `prompts.temporal_context`, off by default, does the same for every builder.
 
 ## 6. Or write your own planner

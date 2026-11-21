@@ -1,4 +1,4 @@
-<!-- guide: ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", sections "Multi-Agent Collaboration: The ``Committee of Agents''", "Technical Implementation:"; ch04 "The Expert's Guide - Building a Self-Diagnosing Agent", sections "A Better Grounding Point: Start from the Autograder Committees", "What fairlib Already Gives You for This Design"; ch06 "The Prompt Engineering Workbench - Advanced Techniques", section "Assembling Complex Prompts with PromptBuilder"; ch13 "Installing fairlib and Running the Demos", sections "demo_committee_of_agents_essay_autograder.py", "demo_committee_of_agents_coding_autograder.py" -->
+<!-- guide: ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", sections "Multi-Agent Collaboration: The "Committee of Agents"", "Technical Implementation:"; ch04 "The Expert's Guide - Building a Self-Diagnosing Agent", sections "A Better Grounding Point: Start from the Autograder Committees", "What fairlib Already Gives You for This Design"; ch06 "The Prompt Engineering Workbench - Advanced Techniques", section "Assembling Complex Prompts with PromptBuilder"; ch13 "Installing fairlib and Running the Demos", sections "demo_committee_of_agents_essay_autograder.py", "demo_committee_of_agents_coding_autograder.py" -->
 
 # How to grade with a committee of agents
 
@@ -8,7 +8,9 @@ The grade is a validated `FinalGrade`, not free text.
 
 ## 1. Fill a case folder
 
-Put the submission `solution.py`, the rubric `rubric.txt` and an empty `reviews/` folder in one case folder, which every tool of the committee reads by relative path.
+Put the submission `solution.py`, the rubric `rubric.txt` and the test results `reviews/test_results.txt` in one case folder.
+Every tool of the committee reads the case folder by relative path.
+The reviews go into `reviews/` as well.
 
 ## 2. Build the reviewers
 
@@ -54,7 +56,7 @@ committee = [
 
 ## 3. Add the grading tool and the manager
 
-`GradeCodeFromRubricTool` reads the rubric, the code and the reviews from the case folder.
+`GradeCodeFromRubricTool` reads the rubric, the code, the test results and the reviews from the case folder.
 It asks its model to combine them into a grade:
 
 ```python
@@ -121,8 +123,8 @@ The grader writes each criterion's score and justification and the `overall_feed
 A score outside 0 to `max_score` fails validation, and the tool asks its model again.
 
 ??? note "Run the student's tests in a confined child"
-    The grading tool also reads a test results file, `test_results_file`.
-    Write it yourself, or let a `code_runner` worker run the tests.
+    You write `reviews/test_results.txt` by hand in step 1.
+    A `code_runner` worker can run the tests and write it instead.
     A `code_runner` worker holds `CodeExecutionTool(case, wall_seconds=...)`, which runs a pytest file of the case folder.
     Student code is untrusted, so the worker's executor holds a `SecurityManager` and a `CapabilityBag`.
     Each test run then happens in an isolated child, and a submission that loops forever is reported as timed out.

@@ -49,7 +49,7 @@ python demos/persistence/demo_save_load_single_agent.py
 ### What to look for
 
 - **The first answer.** `on_tool_call` prints the `multiply` call, then the demo prints the answer to "What is 25 times 4?".
-- **The saved file.** `save_agent_config(agent, str(path))` writes `demos/persistence/outputs/calculator_agent.yaml`. The path's suffix picks the format: a `.yaml` or `.yml` path writes YAML, and any other path writes JSON.
+- **The saved file.** `await save_agent_config(agent, str(path))` writes `demos/persistence/outputs/calculator_agent.yaml`. The path's suffix picks the format: a `.yaml` or `.yml` path writes YAML, and any other path writes JSON.
 - **The sections a person edits.** The demo prints two sections of the file. `agent` holds the tools, the step limit and the planner. `prompts.content` holds the role, the format instructions and the examples. `prompts.rendered` is the full prompt as the model saw it, kept for reading and diffing. The `model` section records the model the agent ran on. Load uses neither: it builds the prompt from `prompts.content` and runs on the model you pass.
 - **The edit.** The demo sets `role_definition` in the file to `WORDS_ROLE`, the way a person would in an editor, and prints the new role line.
 - **The refusal.** `load_agent` builds only the shipped tools. The file names `MultiplyTool`, so `load_agent` raises `ConfigurationError`, and the message names the unknown tool.
@@ -77,10 +77,10 @@ python demos/persistence/demo_save_load_multi_agent.py
 
 ### What to look for
 
-- **One file.** `save_multi_agent_config(manager, str(path))` writes the manager and every worker to `demos/persistence/outputs/math_team.yaml`.
+- **One file.** `await save_multi_agent_config(manager, str(path))` writes the manager and every worker to `demos/persistence/outputs/math_team.yaml`.
 - **A typed document.** `AgentFactory.read_document` parses the file. It gives an `AgentConfigDocument` for one agent's file and a `MultiAgentConfigDocument` for a team's, and the demo prints which one it got.
 - **The outline.** Each worker sits under `manager.workers` by name. For each one the demo prints its description, its tools and its role, rather than the whole file.
-- **Each delegation.** `load_multi_agent(str(path), llm)` rebuilds the team on the model you pass. The demo subscribes `on_delegation` to `ToolCallPostEvent` on the loaded manager. It prints the worker, the task it was given and what came back. The manager should send the arithmetic question to the Calculator and the derivative question to the Calculus worker.
+- **Each delegation.** `await load_multi_agent(str(path), llm)` rebuilds the team on the model you pass. The demo subscribes `on_delegation` to `ToolCallPostEvent` on the loaded manager. It prints the worker, the task it was given and what came back. The manager should send the arithmetic question to the Calculator and the derivative question to the Calculus worker.
 - **Which tools a file can name.** Load builds each tool from its class name with no arguments. By default a file may name `SimpleCalculatorTool` and `AdvancedCalculusTool`.
 
 ## Recover a session after a crash

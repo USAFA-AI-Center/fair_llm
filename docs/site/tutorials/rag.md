@@ -16,7 +16,7 @@ The [Memory](../concepts/memory.md#retrieval) page explains each part, and [Add 
 
 ## Before you start
 
-RAG demos need the `rag` extra, and usually `documents` and `local` as well.
+Most RAG demos need the `rag` extra, and usually `documents` and `local` as well.
 
 | Demo | Extras | Needs | Default model |
 |---|---|---|---|

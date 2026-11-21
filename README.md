@@ -38,7 +38,7 @@ Use a virtual environment.
 
 #### Use fairlib in a project
 
-The base install is what fairlib's core imports: `httpx`, `pydantic` and `pyyaml`. It runs the agent loop, the planner, the security manager, the conformance suites, `OllamaAdapter`, `LoadBalancerAdapter` and every shipped tool except `AdvancedCalculusTool`, which needs the `math` extra. Every other backend is an extra. A feature whose extra is not installed raises `MissingExtraError` when it is imported or constructed. The error's `extra` field names the extra to install.
+The base install is what fairlib's core imports: `httpx`, `pydantic` and `pyyaml`. It runs the agent loop, the planner, the security manager and every shipped tool except two: `AdvancedCalculusTool` needs the `math` extra, and `CodeExecutionTool` needs `pytest` from the `test` extra. Of the model adapters, it runs `OllamaAdapter` and `LoadBalancerAdapter`. Every other backend is an extra. A feature whose extra is not installed raises `MissingExtraError` when it is imported or constructed. The error's `extra` field names the extra to install.
 
 ```bash
 pip install fair-llm                  # the base: Ollama, the load balancer, the agent loop
@@ -76,7 +76,7 @@ OCR in `DocumentProcessor` also needs the `poppler` and `tesseract` system progr
 
 #### Develop fairlib
 
-To change fairlib itself, install a checkout of the source in editable mode, so your edits under `fairlib/` take effect at once. This command installs the locked environment CI uses, with every extra and the test tools:
+To change fairlib itself, install a checkout of the source in editable mode, so your edits under `fairlib/` take effect without a reinstall. This command installs the locked environment CI uses, with every extra and the test tools:
 
 ```bash
 cd fair_llm
@@ -289,4 +289,4 @@ Questions, security reports and code of conduct concerns go to austin.w@ardentin
 
 ## Contributing
 
-Contributions are welcome. CONTRIBUTING.md in the source distribution says how a change is designed (interface first). It holds the per-PR design checklist, the conformance suite each new implementation passes, the checks you run (`make qa-fast`, `make qa`) and the ones the maintainer runs, and how to sign off your commits. Everyone taking part follows the code of conduct, CODE_OF_CONDUCT.md (Contributor Covenant 2.1). docs/QA_AND_DEPENDENCIES.md describes the gates, the coverage floor and the dependency-update policy. It is also in the source distribution.
+Contributions are welcome. CONTRIBUTING.md in the source distribution says how a change is designed (interface first). It holds the per-PR design checklist and the conformance suite each new implementation passes. It names the checks you run (`make qa-fast`, `make qa`) and the ones the maintainer runs. It also says how to sign off your commits. Everyone taking part follows the code of conduct, CODE_OF_CONDUCT.md (Contributor Covenant 2.1). docs/QA_AND_DEPENDENCIES.md describes the gates, the coverage floor and the dependency-update policy. It is also in the source distribution.

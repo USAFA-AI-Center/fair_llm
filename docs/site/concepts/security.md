@@ -22,7 +22,7 @@ from fairlib import LocalWorkspace, SecurityManager, ToolExecutor
 executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
 ```
 
-The manager takes a workspace: where its child processes run.
+The manager takes a workspace, which runs its child processes.
 `LocalWorkspace` runs them on this host.
 
 ## Why it matters
@@ -103,7 +103,7 @@ manager = SecurityManager(LocalWorkspace(), input_screen=screen)
 
 A screen you pass also judges each user turn and each tool result.
 With none passed, those are not screened.
-This hardening is opt-in, and off by default.
+This hardening is off by default.
 
 ### Where a tool runs
 
@@ -182,7 +182,7 @@ The request carries the call's `taint`: how far the text in the run's context ca
 A run whose `RecallContextProvider` recalls anything is tainted from its first step.
 
 fairlib ships no taint authorizer, so you write one.
-This one refuses every mutating call in a tainted run:
+This one refuses every mutating call in a run that read untrusted text:
 
 ```python
 from fairlib import (

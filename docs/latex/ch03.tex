@@ -77,7 +77,8 @@ demos/multi\_agent/demo\_worker\_fanout.py. Two pieces build it:
   worker runs its own ReAct loop on a fresh session log. Only its final
   answer comes back to the manager, as a WorkerSummaryResult. A worker
   that fails becomes a failure observation for the manager. A security
-  refusal is the exception: it ends the manager's run.
+  refusal that ends the worker's run is the exception: it ends the
+  manager's run too.
 \item
   \textbf{The Manager (build\_worker\_manager):} Found in
   modules/agent/worker\_manager.py, this function builds the manager as a

@@ -64,7 +64,7 @@ Then a `SimpleAgent` runs one question on it with a real model.
 
 ??? example "demos/planner/demo_custom_planner.py"
 
-    ```python title="demos/planner/demo_custom_planner.py"
+    ```python
     --8<-- "demos/planner/demo_custom_planner.py"
     ```
 
@@ -79,12 +79,12 @@ python demos/planner/demo_custom_planner.py
 ### What to look for
 
 - **The declaration and the properties.** `model_needs = ModelNeeds()` says the planner needs nothing of its model beyond a chat reply. The `llm` and `tool_registry` properties return what the constructor was given. `max_actions_per_turn` returns 1, because one line holds one call.
-- **A generated catalog.** `system_prompt` builds the tool catalog with `PromptBuilder.add_tool_registry` and `render_tool_catalog`. The `example_call` function writes each entry's example in the planner's own `CALL` syntax, so no tool text is written by hand. A tool name with a space is refused with `ConfigurationError` before any model call, because a `CALL` line ends the name at its first space.
+- **A generated catalog.** `system_prompt` builds the tool catalog with `PromptBuilder.add_tool_registry` and `render_tool_catalog`. The `example_call` argument writes each entry's example in the planner's own `CALL` syntax, so no tool text is written by hand. A tool name with a space is refused with `ConfigurationError` before any model call, because a `CALL` line ends the name at its first space.
 - **The request is never sent twice.** `aplan` receives the messages the model reads, the request, the step number and the run's `generation_options`. On the step that answers the request, `messages` already ends with it. On a continuation, `request` is `None`. Either way the planner sends `messages` as given. `build_request` joins adjacent user turns with `coalesce_user_turns`.
 - **Parsing.** `parse` turns an `ANSWER` line into a `FinalAnswer` and a `CALL` line into a `ToolCallBatch` holding one `Action`. Each step carries the reply's `usage` and `raw_text`. Any other reply raises `PlannerParseError`, whose message is the correction the model reads.
 - **Rendering the history.** The session log keeps each step and tool result as a value. `render_step` writes a stored step back in the planner's reply format, so the model sees its own format. `render_observation` returns the tool result as a user turn holding `observation_text`, fairlib's observation block.
 - **The conformance report.** `check_conformance(PlannerCase(make=LinePlanner))` builds the planner as `LinePlanner(llm, registry)` over a scripted model. The report prints one line per row. Each row passes, and the stream filter row is not applicable, since `LinePlanner` streams no answer.
-- **The run.** With `show_steps=True` the planner prints each step it receives: the step number, the request (on step 0, `None` after it) and the generation options. Then it prints the model's one-line reply. `main()` passes `generation_options={"max_tokens": 96}` to `arun`, and the planner forwards them to the model.
+- **The run.** With `show_steps=True` the planner prints each step it receives: the step number, the request (`None` after step 0) and the generation options. Then it prints the model's one-line reply. `main()` passes `generation_options={"max_tokens": 96}` to `arun`, and the planner forwards them to the model.
 
 ## The other demos in this folder
 

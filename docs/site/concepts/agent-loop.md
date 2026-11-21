@@ -70,7 +70,7 @@ Each step does the same seven things.
 3.  **Decision.**
     The planner returns a `FinalAnswer` or a `ToolCallBatch`.
     A `FinalAnswer` ends the loop, and `arun` returns the answer text.
-    A `ToolCallBatch` holds the step's `Thought` and its `Actions`.
+    A `ToolCallBatch` holds the step's `Thought` and its `Action`s.
 4.  **Execution.**
     The agent passes the batch's actions to `ToolExecutor.aexecute_batch`.
     A single action is a batch of one.

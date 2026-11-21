@@ -103,7 +103,8 @@ Its sections run in this order: role, the optional current time, tools, examples
 - **FormatInstruction** states one rule about how the model writes its reply.
   The planner's own rules come first.
 
-Each section holds fairlib's own item types: a `RoleDefinition`, `FormatInstruction`s and `Example`s.
+The sections you fill hold fairlib's own item types: a `RoleDefinition`, `FormatInstruction`s and `Example`s.
+The export and the name checks read them, so put your text into these types.
 
 ### The role
 

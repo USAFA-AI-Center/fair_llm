@@ -171,7 +171,8 @@ class MyPlanner(AbstractPlanner):
 
 1.  What the planner requires of its model.
     A planner that needs only plain text declares `ModelNeeds()`.
-2.  The agent document and the conformance suite build the planner with its model and its registry.
+2.  An agent loaded from its saved configuration builds the planner with its model and its registry.
+    The conformance suite builds it the same way.
 3.  Returns the next step: a `ToolCallBatch` or a `FinalAnswer`.
     It raises `PlannerParseError` when a reply holds nothing usable.
 4.  Writes a stored step as the assistant turn that `aplan` reads back.

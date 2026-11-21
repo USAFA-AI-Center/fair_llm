@@ -123,6 +123,8 @@ docs = [
     "mkdocs-material>=9.8.1",
     "mkdocstrings[python]>=1.0.8",
     "mkdocstrings-python>=2.0.11",
+    # mkdocstrings formats the API reference's signatures with ruff.
+    "ruff>=0.16.8",
 ]
 
 [tool.pytest.ini_options]

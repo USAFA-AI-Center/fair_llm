@@ -219,7 +219,7 @@ These modules are how the agent acts on its environment and remembers it.
 
 \section{The Gateway to the World: The Model Abstraction Layer (modules/mal/)}\label{the-gateway-to-the-world-the-model-abstraction-layer-modulesmal}
 
-The MAL is where the framework's ``Agnostic'' principle lives. No module
+The MAL is where the framework's agnosticism lives. No module
 outside modules/mal/ knows which provider is in use. Every adapter implements
 \texttt{AbstractModelAdapter}. Its prepare method turns a request into its
 provider's payload. Its generate method makes the one transport call and

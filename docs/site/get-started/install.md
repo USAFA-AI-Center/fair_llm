@@ -47,7 +47,7 @@ The git clone gives you the demos beside the framework source they teach.
     ```
 
     The base install is small: `httpx`, `pydantic` and `pyyaml`.
-    It runs the agent loop, the planner, the security manager and every shipped tool except `AdvancedCalculusTool`, which needs the `math` extra.
+    It runs the agent loop, the planner, the security manager and every shipped tool except two: `AdvancedCalculusTool` needs the `math` extra, and `CodeExecutionTool` needs `pytest` from the `test` extra.
     Of the model adapters, it runs `OllamaAdapter` and `LoadBalancerAdapter`.
     Every other backend is an optional extra.
 
@@ -101,8 +101,8 @@ Name the extras you need in brackets:
 | `mcp` | The Model Context Protocol client and server | `mcp` |
 | `math` | `AdvancedCalculusTool` | `sympy` |
 | `all` | Every extra above | |
-| `test` | The test tools. | `pytest` and the lint and type tools |
-| `docs` | The tools that build this documentation site | `mkdocs`, `mkdocs-material`, `mkdocstrings` |
+| `test` | The test tools | `pytest` and the lint and type tools |
+| `docs` | The tools that build this documentation site | `mkdocs`, `mkdocs-material`, `mkdocstrings`, `ruff` |
 
 The `test` and `docs` extras are not part of `all`.
 Name them beside it, as in `pip install -e ".[all,test,docs]"`.

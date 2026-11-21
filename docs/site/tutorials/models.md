@@ -54,7 +54,8 @@ python demos/models/demo_huggingface_adapter.py
 - **The chat loop.** After the two calls you may chat with the base model. Type `quit` or `exit` to stop.
 
 The folder holds a matching demo for each other adapter.
-Each reads the same as this one; only the adapter line and the prerequisites change.
+Each reads the same as this one.
+Only the adapter line and the prerequisites change.
 
 | Demo | Adapter | Extras | Needs | Default model |
 |---|---|---|---|---|
@@ -79,7 +80,7 @@ The agent code sees one type, `ChatModel`.
 
 ??? example "demos/models/demo_request_shape_across_routes.py"
 
-    ```python title="demos/models/demo_request_shape_across_routes.py"
+    ```python
     --8<-- "demos/models/demo_request_shape_across_routes.py"
     ```
 
@@ -109,7 +110,7 @@ Then it gives the same adapter to a `SimpleAgent` and asks one question.
 
 ??? example "demos/models/demo_custom_chat_model.py"
 
-    ```python title="demos/models/demo_custom_chat_model.py"
+    ```python
     --8<-- "demos/models/demo_custom_chat_model.py"
     ```
 

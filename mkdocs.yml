@@ -57,8 +57,7 @@ markdown_extensions:
       title: On this page
   - pymdownx.details
   - pymdownx.superfences
-  - pymdownx.highlight:
-      anchor_linenums: true
+  - pymdownx.highlight
   - pymdownx.inlinehilite
   - pymdownx.tabbed:
       alternate_style: true
@@ -76,10 +75,8 @@ markdown_extensions:
 validation:
   nav:
     omitted_files: warn
-    not_found: warn
     absolute_links: warn
   links:
-    not_found: warn
     anchors: warn
     absolute_links: warn
     unrecognized_links: warn
@@ -104,6 +101,7 @@ plugins:
             show_symbol_type_heading: true
             show_signature_annotations: true
             separate_signature: true
+            line_length: 88
             heading_level: 2
 
 nav:

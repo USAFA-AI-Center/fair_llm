@@ -5,7 +5,7 @@
 This tutorial reads two demos that write a tool of their own.
 The first shows how one Pydantic schema writes the tool's catalog entry and checks the tool's input.
 The second shows a tool that keeps state for each agent run.
-It is the second stop of the [learning path](index.md): one agent, now with tools you write.
+It is the second stop of the [learning path](index.md): one agent, with tools you write.
 The [Tools](../concepts/tools.md) page explains the tool contract, and [Add a tool](../how-to/add-a-tool.md) is the short recipe.
 
 ## Before you start

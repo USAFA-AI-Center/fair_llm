@@ -171,7 +171,7 @@ The tool does not enforce them itself.
 | `side_effect` | Required. `MUTATING` if the tool changes local state at all. `EXTERNAL_READ` if it only reads from outside and repeating the call is harmless. `EXTERNAL` if it reaches outside in any other way. Otherwise `READ_ONLY`. |
 | `reaches_network`, `network_egress` | A tool that opens network connections sets `reaches_network = True`. It lists each `(host, port)` it connects to in `network_egress`. |
 | `isolation` | Where `acall` itself runs. See below. |
-| `exec_isolation` | The level at which each command or program the tool runs through its workspace runs. |
+| `exec_isolation` | The level of the child that runs each command or program the tool starts. |
 | `path_grants` | The host paths an isolated child may read and write, as `PathGrants(read=..., write=...)`. Only a `MUTATING` tool declares a write path. |
 
 `isolation` takes `None` or an `IsolationLevel`:
@@ -281,6 +281,10 @@ asyncio.run(check_file_writer())
 
 1.  A call that must succeed.
 2.  A call the tool must refuse with `ToolInvocationError`.
+
+For the file writer, the report says "not proven" rather than "conforms".
+One check is not observed.
+The `observation_backstop` check needs an observation long enough to cut, and the file writer's is only 44 characters.
 
 [How to run conformance](../how-to/run-conformance.md#3-read-the-report) shows how to read the report.
 

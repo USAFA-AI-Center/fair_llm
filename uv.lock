@@ -1163,6 +1163,7 @@ docs = [
     { name = "mkdocs-material" },
     { name = "mkdocstrings", extra = ["python"] },
     { name = "mkdocstrings-python" },
+    { name = "ruff" },
 ]
 documents = [
     { name = "openpyxl" },
@@ -1272,6 +1273,7 @@ requires-dist = [
     { name = "python-docx", marker = "extra == 'documents'", specifier = ">=1.1" },
     { name = "python-pptx", marker = "extra == 'documents'", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "ruff", marker = "extra == 'docs'", specifier = ">=0.16.8" },
     { name = "ruff", marker = "extra == 'test'", specifier = "==0.16.8" },
     { name = "sentence-transformers", marker = "extra == 'rag'", specifier = ">=5.2" },
     { name = "starlette", marker = "extra == 'test'", specifier = ">=1.6" },

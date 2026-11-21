@@ -50,7 +50,7 @@ Three tools run code a model wrote, each in an isolated child:
 |---|---|
 | `RunPythonTool(root, wall_seconds=...)` | A script of the root, on copies of the root's files |
 | `CodeExecutionTool(root, wall_seconds=...)` | A pytest test file of the root, against the code beside it |
-| `ShellTool(root, executables=...)` | A shell command, from the root, with only the host programs you name |
+| `ShellTool(root, executables=...)` | A shell command, from the root, with only the host programs in `executables` |
 
 Each runs only under a `SecurityManager` whose workspace reaches the isolated level, as [Security](../concepts/security.md#where-a-tool-runs) explains:
 

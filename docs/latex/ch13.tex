@@ -104,8 +104,9 @@ pip install fair-llm
 
 The base install is small: \texttt{httpx}, \texttt{pydantic} and
 \texttt{pyyaml}. It runs the agent loop, the planner, the security manager
-and every shipped tool except \texttt{AdvancedCalculusTool}, which needs the
-\texttt{math} extra. Of the model adapters, it runs
+and every shipped tool except two: \texttt{AdvancedCalculusTool} needs the
+\texttt{math} extra, and \texttt{CodeExecutionTool} needs \texttt{pytest}
+from the \texttt{test} extra. Of the model adapters, it runs
 \texttt{OllamaAdapter} and \texttt{LoadBalancerAdapter}. Every other backend
 is an optional extra.
 
@@ -229,7 +230,7 @@ names them.
   \texttt{localhost:11434} with the model pulled. The base install is enough
   on the Python side.
 \item
-  \textbf{RAG demos:} these need the \texttt{rag} extra, and usually
+  \textbf{RAG demos:} most of these need the \texttt{rag} extra, and usually
   \texttt{documents} and \texttt{local} as well.
 \item
   \textbf{MCP demos:} these need the \texttt{mcp} extra. The search demos
@@ -632,12 +633,13 @@ structure matters as much as the wording.
 two versions of it.
 
 \textbf{What it teaches.} The script declares three arithmetic word problems,
-each a \texttt{TaskSpec} with its own checker. A checker reads only the final
-answer. One builder function returns a new \texttt{SimpleAgent} for every
-run, built with or without the calculator tool. \texttt{arun\_cell} runs each
-version over the three tasks and writes the evidence to a folder of its own.
-\texttt{write\_report} then writes a \texttt{SUMMARY.md} with one row per
-version, so the two can be read side by side.
+each a \texttt{TaskSpec} with its own checker. Each of the demo's checkers
+reads only the final answer. One builder function returns a new
+\texttt{SimpleAgent} for every run, built with or without the calculator
+tool. \texttt{arun\_cell} runs each version over the three tasks and writes
+the evidence to a folder of its own. \texttt{write\_report} then writes a
+\texttt{SUMMARY.md} with one row per version, so the two can be read side by
+side.
 
 \textbf{Why it matters.} A change to an agent is a claim that it works better.
 This demo shows how to test that claim on your own tasks.

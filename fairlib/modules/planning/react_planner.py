@@ -888,18 +888,19 @@ class ReActPlanner(AbstractPlanner):
 
         messages is the conversation the model reads. request None is a
         continuation step: the prompt then ends on the continuation turn.
-        step, the agent loop step, is stamped onto stream events when
-        streaming is enabled. generation_options, the call's provider-neutral
-        generation options (max_tokens, temperature, ...), are forwarded to
-        the model as keyword arguments. The call's path is decided first. A
-        constrained call also carries the action schema as response_schema
-        and no boundary stop. A text call adds the action boundary as a stop
-        sequence. A streamed call runs the stream filter for its path, so its
-        answer text is published as ModelStreamAnswerEvent. A parse failure
-        carries the usage of the call that produced the text, so a caller can
-        tell a truncated turn from a malformed one. A step the parser reads is
-        returned carrying that usage, so the agent can judge a tool call whose
-        model call reports done_reason LENGTH.
+        step is the agent loop step. It is stamped onto stream events when
+        streaming is enabled. generation_options holds the call's
+        provider-neutral generation options, such as max_tokens and
+        temperature. They are forwarded to the model as keyword arguments.
+        The call's path is decided first. A constrained call also carries
+        the action schema as response_schema and no boundary stop. A text
+        call adds the action boundary as a stop sequence. A streamed call
+        runs the stream filter for its path, so its answer text is published
+        as ModelStreamAnswerEvent. A parse failure carries the usage of the
+        call that produced the text, so a caller can tell a truncated turn
+        from a malformed one. A step the parser reads is returned carrying
+        that usage, so the agent can judge a tool call whose model call
+        reports done_reason LENGTH.
         """
         path = self._call_path(step=step, announce=True)
         prepared = self._prepare_and_build_messages(messages, request, path)
@@ -945,7 +946,7 @@ class ReActPlanner(AbstractPlanner):
         return dataclasses.replace(planned, usage=usage, raw_text=content)
 
     def stream_filter(self) -> AbstractStreamFilter:
-        """A fresh stream filter for the path a call would take now.
+        """A fresh stream filter for the path the next call takes.
 
         The filter reads key-value text on a key-value text path, and JSON
         otherwise. Asking fires no ConstrainedDecodingDeclinedEvent.

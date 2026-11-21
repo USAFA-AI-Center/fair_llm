@@ -65,7 +65,7 @@ GROUPS = {
 def on_files(files: Files, config: MkDocsConfig) -> Files:
     """Add one reference page per group to the files of the site."""
     fairlib = griffe.load("fairlib", resolve_aliases=False)
-    pages = defaultdict(list)
+    pages: defaultdict[str, list[str]] = defaultdict(list)
     for name in fairlib.exports:
         path = fairlib[str(name)].target_path
         module = path.removeprefix("fairlib.").rpartition(".")[0]

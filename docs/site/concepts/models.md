@@ -38,7 +38,7 @@ To move an agent to a model served by Ollama, change the import and the line tha
 ```python
 from fairlib import ChatModel, OllamaAdapter
 
-llm = ChatModel(OllamaAdapter(model_name="llama3"))  # (1)!
+llm = ChatModel(OllamaAdapter("qwen2.5:7b"))  # (1)!
 ```
 
 1.  The rest of the agent stays as it was.
@@ -52,7 +52,7 @@ llm = ChatModel(adapter, timeout=30, max_retries=2)
 
 `timeout` sets a call's deadline in seconds.
 `max_retries` sets how many times a retryable failure is resent.
-Generation defaults go in the `options` mapping, whatever the adapter.
+Generation defaults go in `ChatModel`'s `options` mapping, whatever the adapter.
 
 ## The full picture
 
@@ -162,4 +162,4 @@ llm = manager.get_model("my_alias")  # (1)!
 1.  The `my_alias` row of the settings says `provider: mine`.
 
 The docstrings of `AbstractModelAdapter` state the full contract.
-Prove an adapter with `check_conformance(ModelAdapterCase(...))` from `fairlib.conformance` before an agent runs on it.
+Prove an adapter with `check_conformance(ModelAdapterCase(...))` before an agent runs on it.

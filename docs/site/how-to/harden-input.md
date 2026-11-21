@@ -55,9 +55,12 @@ async def refuse_ssn(text: str) -> Verdict:
 
 
 manager = SecurityManager(LocalWorkspace(), input_screen=refuse_ssn)
+executor = ToolExecutor(registry, manager)  # (2)!
 ```
 
-1.  The caller never sees this reason.
+1.  The reason goes to the log, never to the caller or the model.
+2.  The new manager acts only through an executor, as in step 1.
+    Step 5 gives this executor to the agent.
 
 ## 4. Catch a refused request
 
@@ -97,7 +100,7 @@ agent = SimpleAgent(llm, planner, tool_executor=executor, perception=redact_emai
 Refused: The request holds text the security screen does not allow, so no run starts.
 ```
 
-A clean request runs as before.
+A clean request runs.
 Its user turn in the session log reads `[email]` in place of each address.
 
 ??? note "Limit where tools connect"

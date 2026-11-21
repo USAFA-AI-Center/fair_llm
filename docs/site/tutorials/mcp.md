@@ -54,9 +54,9 @@ python demos/mcp/demo_mcp_agent_tool_calling.py
 ### What to look for
 
 - **One registry, two kinds of tool.** `build_local_registry` registers a `ListDirTool` and a `ReadFileTool`, both rooted at the demos folder. `registry.add_source(brave)` adds the MCP source to the same registry. The agent plans over one tool list.
-- **A failure shows at once.** `brave.add_server(...)` connects to the server now. When the server is not reachable, it raises `MCPError`. The demo then prints the command that starts the server and exits with status 1.
+- **A failure shows at once.** `brave.add_server(...)` connects to the server when it is called. When the server is not reachable, it raises `MCPError`. The demo then prints the command that starts the server and exits with status 1.
 - **Names that cannot collide.** With `tool_prefix="mcp"`, every MCP tool is named `mcp_<server>_<tool>`, such as `mcp_brave-search_brave_web_search`. `print_tools_by_source` prints the tools registered on the registry, then the tools the server offers through `get_tools_by_server`.
-- **One connection for every run.** A source that no block holds connects at the start of each run and closes at its end. `async with brave` keeps the connection across the scripted query and every typed one.
+- **One connection for every run.** A source outside an `async with` block connects at the start of each run and closes at its end. `async with brave` keeps the connection across the scripted query and every typed one.
 - **The same loop.** `on_tool_call` prints each call with its input and its whole result. A local call and an MCP call look the same: the agent picks a named tool, reads an observation and goes on.
 - **The tool list can change.** `discover_tools` asks every connected server for its tools again, and the demo prints the server's tools after it. When you quit with `q`, `remove_server` disconnects the server and drops its tools, and the source offers 0 tools.
 

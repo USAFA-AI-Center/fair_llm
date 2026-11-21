@@ -22,7 +22,7 @@ def on_tool(event: ToolCallPostEvent) -> None:
     print(f"  {event.tool_name} -> {event.observation}")
 ```
 
-Subscribers run inside the agent loop, so keep each one fast.
+[The events of each stage](../concepts/events.md#the-events-of-each-stage) says how a subscriber runs.
 
 ## 2. Subscribe it on the agent's bus
 
@@ -66,11 +66,10 @@ recorder = TraceRecorder(agent.events)
 answer = await recorder.arun(agent, "What is 18 + 27?")
 await recorder.trace.save("run_trace.json")
 
-trace = await AgentRunTrace.load("run_trace.json")  # (1)!
+trace = await AgentRunTrace.load("run_trace.json")
 ```
 
-1.  The trace holds every event of the run in order, how the run ended and its answer.
-    The recorder keeps the trace even when the run raises.
+[Record a run](../concepts/events.md#record-a-run) says what the trace holds.
 
 ## The result
 

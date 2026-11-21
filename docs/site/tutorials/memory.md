@@ -10,7 +10,7 @@ This tutorial reads two demos, one for the first idea and one for the third.
 The first keeps a long session inside a small view, and a pinned fact survives every compaction.
 The second keeps a fact past the end of a session.
 The [Retrieval (RAG)](rag.md) tutorial covers the second idea.
-In the [learning path](index.md) memory comes after the team demos, just before retrieval.
+In the [learning path](index.md) memory comes after the team demos, before retrieval.
 The [Memory](../concepts/memory.md) page explains all three ideas, and [Manage memory](../how-to/manage-memory.md) is the short recipe.
 
 ## Before you start
@@ -81,10 +81,10 @@ python demos/memory/demo_long_term_memory.py
 ### What to look for
 
 - **Keeping the fact.** In the first run the user states the build server, and the model calls the `remember` tool. The model learns the tool from the catalog that fairlib generates from its schema.
-- **What the memory holds.** `memory.recall("build server")` returns the kept fact. `RememberTool` stamped it with the call's `run_id` and `taint`, and the demo prints both.
+- **What the memory holds.** `await memory.recall("build server")` returns the kept fact. `RememberTool` stamped it with the call's `run_id` and `taint`, and the demo prints both.
 - **The reset.** `await agent.session_log.reset()` empties the view, and the demo prints that it holds 0 messages.
 - **The recalled fact.** `on_context` prints each `ContextContributedEvent`: the text the provider added to the model request. A header says the facts were kept earlier, may be out of date, and give way to the conversation. The session log never stores it. The answer to "Which build server do I use?" should name ci-7. The agent counts the recalled text as untrusted, so the second run is tainted from its first step.
-- **Forgetting.** `memory.forget({"run_id": run_id})` removes what one run kept. The demo prints the count removed, and a recall then finds 0 facts.
+- **Forgetting.** `await memory.forget({"run_id": run_id})` removes what one run kept. The demo prints the count removed, and a recall then finds 0 facts.
 
 ## The other demos in this folder
 

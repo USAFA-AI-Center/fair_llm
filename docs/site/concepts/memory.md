@@ -300,7 +300,7 @@ await store.aadd_documents(
     ]
 )
 
-# A monthly job you schedule removes what is older than 90 days.
+# A monthly job you schedule removes the months past your threshold.
 removed = await store.adelete({"month": ["2026-07", "2026-08"]})
 ```
 

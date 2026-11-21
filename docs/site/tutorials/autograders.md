@@ -17,7 +17,7 @@ Read [Multi-agent teams](multi-agent.md) first, and see [Grade with a committee 
 | Demo | Extras | Needs | Default model |
 |---|---|---|---|
 | `demo_committee_of_agents_essay_autograder.py` | `local`, `rag` (add `documents` to grade `.docx` or `.pdf` essays) | a GPU with about 30 GB | `Qwen/Qwen2.5-14B-Instruct` |
-| `demo_committee_of_agents_coding_autograder.py` | `local`, and `pytest` | a GPU with about 30 GB; Linux x86_64 with Landlock ABI 4 or later and seccomp | `Qwen/Qwen2.5-14B-Instruct` |
+| `demo_committee_of_agents_coding_autograder.py` | `local`, plus `pytest` (in the `test` extra) | a GPU with about 30 GB; Linux x86_64 with Landlock ABI 4 or later and seccomp | `Qwen/Qwen2.5-14B-Instruct` |
 
 On a host without that sandbox, the coding committee's test run is refused, and the report says so.
 
@@ -33,7 +33,7 @@ It builds a seat, prints what each seat and the manager's scheduler do, and file
 
 ??? example "demos/autograders/autograder_common.py"
 
-    ```python title="demos/autograders/autograder_common.py"
+    ```python
     --8<-- "demos/autograders/autograder_common.py"
     ```
 
@@ -57,7 +57,7 @@ Then the manager calls `GradeEssayFromRubricTool`.
 
 ??? example "demos/autograders/demo_committee_of_agents_essay_autograder.py"
 
-    ```python title="demos/autograders/demo_committee_of_agents_essay_autograder.py"
+    ```python
     --8<-- "demos/autograders/demo_committee_of_agents_essay_autograder.py"
     ```
 
@@ -91,7 +91,7 @@ Then the manager calls `GradeCodeFromRubricTool`.
 
 ??? example "demos/autograders/demo_committee_of_agents_coding_autograder.py"
 
-    ```python title="demos/autograders/demo_committee_of_agents_coding_autograder.py"
+    ```python
     --8<-- "demos/autograders/demo_committee_of_agents_coding_autograder.py"
     ```
 

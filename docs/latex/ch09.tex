@@ -357,10 +357,10 @@ from fairlib import Document
 
 await store.aadd_documents([
     Document("The range is closed for repairs.",
-             {"source": "notices", "month": "2026-08"}),
+             {"source": "notices", "month": "2026-11"}),
 ])
 
-# A monthly job you schedule removes what is older than 90 days.
+# A monthly job you schedule removes the months past your threshold.
 removed = await store.adelete({"month": ["2026-07", "2026-08"]})
 \end{lstlisting}
 

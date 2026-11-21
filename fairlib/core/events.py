@@ -234,7 +234,7 @@ class Verdict:
 
 @dataclass(frozen=True)
 class ResponseRepeatEvent(FairlibEvent):
-    """Fired when two consecutive validator-retry responses exceed the similarity threshold.
+    """Fired when the similarity of two consecutive validator-retry responses is at or above the threshold.
 
     Detection only; the loop continues. previous and current carry verbatim
     model output and may be sensitive.

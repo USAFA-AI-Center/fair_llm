@@ -30,7 +30,7 @@ async def answer_schema(response: str) -> Verdict:
 ```
 
 The feedback of `Verdict.reject` reaches the model verbatim.
-State the answer's shape in the agent's role too, so the first draft has a chance.
+State the answer's shape in the agent's role too, so the first draft can pass.
 
 ## 2. Pass it to arun
 
