@@ -47,7 +47,7 @@ The git clone gives you the demos beside the framework source they teach.
     ```
 
     The base install is small: `httpx`, `pydantic` and `pyyaml`.
-    It runs the agent loop, the planner, the security manager and most built-in tools.
+    It runs the agent loop, the planner, the security manager and every shipped tool except `AdvancedCalculusTool`, which needs the `math` extra.
     Of the model adapters, it runs `OllamaAdapter` and `LoadBalancerAdapter`.
     Every other backend is an optional extra.
 
@@ -158,7 +158,6 @@ The settings file names your models and holds the `api_keys` block.
 
 The demos come with the git clone.
 They sit in 17 topic folders, from `getting_started` to `autograders`.
-The "Learn with Demos" section of `README.md` lists every demo under its folder.
 
 Every demo opens with a docstring of five parts:
 

@@ -70,9 +70,7 @@ There are 17 topic folders:
 \texttt{reliability}, \texttt{events}, \texttt{usage\_telemetry},
 \texttt{security}, \texttt{rag}, \texttt{persistence},
 \texttt{multi\_agent}, \texttt{mcp}, \texttt{conformance},
-\texttt{evaluation} and \texttt{autograders}. The ``Learn with Demos''
-section of \texttt{README.md} lists every demo under its folder, with one
-line on what it shows.
+\texttt{evaluation} and \texttt{autograders}.
 
 Every demo opens with a docstring of five parts. \emph{Overview} says what the
 demo does. \emph{Teaches} names the fairlib classes and calls it shows.
@@ -106,7 +104,8 @@ pip install fair-llm
 
 The base install is small: \texttt{httpx}, \texttt{pydantic} and
 \texttt{pyyaml}. It runs the agent loop, the planner, the security manager
-and most built-in tools. Of the model adapters, it runs
+and every shipped tool except \texttt{AdvancedCalculusTool}, which needs the
+\texttt{math} extra. Of the model adapters, it runs
 \texttt{OllamaAdapter} and \texttt{LoadBalancerAdapter}. Every other backend
 is an optional extra.
 
