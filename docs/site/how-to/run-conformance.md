@@ -1,4 +1,4 @@
-<!-- guide: ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "What the Executor Does Around Every Call", "A Tool Builder Checklist"; ch05 "Core Framework Modules (A Deep Dive)", section "The Architectural Heart: core/interfaces/"; ch12 "The Horizon - Present Power and Future Potential", section "What fairlib Already Does Well"; ch10 "The Network - Architecting Agent Communication", section "Implement a New AbstractCommunicator" -->
+<!-- guide: ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "What the Executor Does Around Every Call", "A Tool Builder Checklist"; ch05 "Core Framework Modules (A Deep Dive)", section "The Architectural Heart: core/interfaces/"; ch13 "The Horizon - Present Power and Future Potential", section "What fairlib Already Does Well"; ch10 "The Network - Architecting Agent Communication", section "Implement a New AbstractCommunicator" -->
 
 # How to run conformance
 

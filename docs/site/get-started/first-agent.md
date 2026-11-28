@@ -1,4 +1,4 @@
-<!-- guide: ch01 "The FAIR Agentic Framework Explained", sections "Getting Started: Your First fairlib Agent", "A Minimal First Example", "The Anatomy of a fairlib Agent"; ch13 "Installing fairlib and Running the Demos", section "Three Good First Modifications"; ch05 "Core Framework Modules (A Deep Dive)", section "The Gateway to the World: The Model Abstraction Layer (modules/mal/)"; code from demos/getting_started/demo_single_agent_calculator.py -->
+<!-- guide: ch01 "The FAIR Agentic Framework Explained", sections "Getting Started: Your First fairlib Agent", "A Minimal First Example", "The Anatomy of a fairlib Agent"; ch12 "Installing fairlib and Running the Demos", section "Three Good First Modifications"; ch05 "Core Framework Modules (A Deep Dive)", section "The Gateway to the World: The Model Abstraction Layer (modules/mal/)"; code from demos/getting_started/demo_single_agent_calculator.py -->
 
 # Quickstart
 

@@ -106,7 +106,7 @@ The [Memory](memory.md) page covers the session log, compaction and retrieval.
 
 A planner implements `AbstractPlanner`.
 fairlib ships one, `ReActPlanner`, in `modules/planning/react_planner.py`.
-Two settings fit it to different models.
+Two constructor keywords fit it to different models.
 
 The reply format, `reply_format`, sets how the model writes each reply:
 

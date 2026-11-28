@@ -94,7 +94,7 @@ from fairlib import ModelManager
 llm = ModelManager().get_model("anthropic_claude")
 ```
 
-The [Models](../concepts/models.md#models-from-settings) page shows a settings row.
+[Name a model in settings](../get-started/provider-keys.md#name-a-model-in-settings) shows a settings row.
 
 ## 4. Check what the new model declares
 

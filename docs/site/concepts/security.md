@@ -150,7 +150,7 @@ That `SandboxUnavailableError` ends the run, and no model reads it.
     - It opens no network or listening socket, reads no `/proc`, uses no System V IPC, and signals nothing outside its own process group.
 
 Landlock and seccomp confine a process inside one kernel.
-Where a stronger boundary is required, the Agentic System Design Blueprint advises an ephemeral container with no network access, or a microVM (gVisor, Firecracker) with its own guest kernel.
+The Agentic System Design Blueprint names two stronger boundaries: a container with a restricted filesystem and network, or a user-space kernel or microVM (gVisor, Firecracker) between the code and the host kernel.
 fairlib ships neither.
 Write one as an `AbstractWorkspace` and pass it to the `SecurityManager`.
 

@@ -60,9 +60,9 @@ The planner parses that reply into a `FinalAnswer`.
 
 ## The full picture
 
-### Two settings fit the planner to a model
+### Two constructor keywords fit the planner to a model
 
-Both settings are constructor keywords, and both are fixed when the planner is built.
+Both keywords are fixed when the planner is built.
 
 The reply format, `reply_format`, sets how the model writes each reply.
 `ReplyFormat.JSON_ACTION`, the default, asks for one JSON object per reply.

@@ -1,4 +1,4 @@
-<!-- guide: ch01 "The FAIR Agentic Framework Explained", section "How MCP Fits into fairlib"; ch05 "Core Framework Modules (A Deep Dive)", section "The MCP Integration Layer (modules/mcp/)"; ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "The MCP Module Inside fairlib", "Composing Local and MCP Tools", "Security Notes You Should Take Seriously"; ch13 "Installing fairlib and Running the Demos", section "MCP and External Tooling Demos" -->
+<!-- guide: ch01 "The FAIR Agentic Framework Explained", section "How MCP Fits into fairlib"; ch05 "Core Framework Modules (A Deep Dive)", section "The MCP Integration Layer (modules/mcp/)"; ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "The MCP Module Inside fairlib", "Composing Local and MCP Tools", "Security Notes You Should Take Seriously"; ch12 "Installing fairlib and Running the Demos", section "MCP and External Tooling Demos" -->
 
 # How to use MCP tools
 

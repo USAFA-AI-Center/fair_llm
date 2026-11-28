@@ -1,4 +1,4 @@
-<!-- guide: addendum "Addendum: The Agent's Cognitive Data Pipeline", section "A Final Debugging Perspective"; ch12 "The Horizon - Present Power and Future Potential", section "What fairlib Leaves to Your Deployment" -->
+<!-- guide: addendum "Addendum: The Agent's Cognitive Data Pipeline", section "A Final Debugging Perspective"; ch13 "The Horizon - Present Power and Future Potential", section "What fairlib Leaves to Your Deployment" -->
 
 # How to track usage and cost
 

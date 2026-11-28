@@ -1,4 +1,4 @@
-<!-- guide: ch09 "The Agent's Mind - Architecting Advanced Memory Systems", sections "A Common Confusion to Resolve Up Front", "Short-Term Memory: The Conversational Context", "Dynamic Memory: Remember and Recall"; ch13 "Installing fairlib and Running the Demos", section "What Each Demo Family Needs"; code from demos/memory/demo_pinned_messages.py, demos/memory/demo_long_term_memory.py -->
+<!-- guide: ch09 "The Agent's Mind - Architecting Advanced Memory Systems", sections "A Common Confusion to Resolve Up Front", "Short-Term Memory: The Conversational Context", "Dynamic Memory: Remember and Recall"; ch12 "Installing fairlib and Running the Demos", section "What Each Demo Family Needs"; code from demos/memory/demo_pinned_messages.py, demos/memory/demo_long_term_memory.py -->
 
 # Memory
 

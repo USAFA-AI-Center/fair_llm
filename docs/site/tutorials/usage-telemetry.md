@@ -1,4 +1,4 @@
-<!-- guide: addendum "Addendum: The Agent's Cognitive Data Pipeline", section "A Final Debugging Perspective"; ch12 "The Horizon - Present Power and Future Potential", section "What fairlib Leaves to Your Deployment"; ch13 "Installing fairlib and Running the Demos", sections "The Package and Its Demos", "What Each Demo Family Needs"; code from demos/usage_telemetry/demo_usage_telemetry.py, demos/usage_telemetry/demo_agent_usage_telemetry.py, demos/usage_telemetry/demo_token_cost_budgeting.py -->
+<!-- guide: addendum "Addendum: The Agent's Cognitive Data Pipeline", section "A Final Debugging Perspective"; ch13 "The Horizon - Present Power and Future Potential", section "What fairlib Leaves to Your Deployment"; ch12 "Installing fairlib and Running the Demos", sections "The Package and Its Demos", "What Each Demo Family Needs"; code from demos/usage_telemetry/demo_usage_telemetry.py, demos/usage_telemetry/demo_agent_usage_telemetry.py, demos/usage_telemetry/demo_token_cost_budgeting.py -->
 
 # Usage and cost
 

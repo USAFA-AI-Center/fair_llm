@@ -113,7 +113,7 @@ A validator that raises an exception is treated as a bug in the validator.
 \texttt{arun} ends the run with \texttt{ValidatorError}, with the original
 exception on its \texttt{\_\_cause\_\_}. A validator that raises a fairlib error
 type, such as an \texttt{AdapterError} from the critic's model, ends the run
-with that error as it is. Only a \texttt{Verdict} asks for a rewrite.
+with that error as it is. Only \texttt{Verdict.reject} asks for a rewrite.
 
 \section{Step 1: The Planning Agent}\label{ch08-step-1-planning-agent}
 
@@ -133,23 +133,30 @@ answer. So the agent cannot call a tool while it plans.
 # planning_agent.py
 import json
 
-from fairlib import ChatModel, PromptBuilder, ReActPlanner, SimpleAgent, ToolRegistry
-from plan_types import ExecutionPlan  # The schema from Chapter 7
+from fairlib import (ChatModel, PromptBuilder, ReActPlanner,
+                     SimpleAgent, ToolRegistry)
+from plan_types import ExecutionPlan  # From Chapter 7
 
 def build_planning_agent(
     llm: ChatModel, registry: ToolRegistry, instructions: str
 ) -> SimpleAgent:
-    """An agent whose final answer's text is an ExecutionPlan; it runs no tool."""
+    """An agent whose final answer is an ExecutionPlan.
+
+    It runs no tool.
+    """
     catalog = PromptBuilder()
     catalog.add_tool_registry(registry)
     schema = json.dumps(ExecutionPlan.model_json_schema())
+    tools = catalog.render_tool_catalog()
     role = (
         f"{instructions}\n\n"
-        f"# --- TOOLS THE PLAN MAY NAME ---\n{catalog.render_tool_catalog()}\n\n"
+        f"# --- TOOLS THE PLAN MAY NAME ---\n{tools}\n\n"
         f"# --- OUTPUT SCHEMA ---\n{schema}\n\n"
-        "The text of your final answer is the plan, as JSON that matches the schema."
+        "The text of your final answer is the plan, as JSON "
+        "that matches the schema."
     )
-    return SimpleAgent(llm, ReActPlanner(llm), role_description=role)
+    return SimpleAgent(llm, ReActPlanner(llm),
+                       role_description=role)
 \end{lstlisting}
 
 The role becomes the planner's role definition. It is also the system message
@@ -181,11 +188,12 @@ The critic prompt has three parts.
 \end{itemize}
 
 \begin{lstlisting}[language={}]
-You are a meticulous and skeptical quality assurance reviewer. Your only
-purpose is to find logical flaws, security risks, inefficiencies, and
-ambiguities in a proposed plan of action. You do not execute the plan or
-offer solutions; you only find problems. Your critique must be harsh but
-fair.
+You are a meticulous and skeptical quality assurance
+reviewer. Your only purpose is to find logical flaws,
+security risks, inefficiencies, and ambiguities in a
+proposed plan of action. You do not execute the plan or
+offer solutions; you only find problems. Your critique must
+be harsh but fair.
 \end{lstlisting}
 
 \begin{itemize}
@@ -197,11 +205,13 @@ fair.
 
 \begin{lstlisting}[language={}]
 # --- RESPONSE FORMAT ---
-Your response is ONLY one JSON object, with no code fence, and two keys:
-1. is_approved: true only if the plan is logically sound, safe, and
-   complete; false otherwise.
-2. critique: a step-by-step justification of your decision. If you
-   reject the plan, list every flaw you found.
+Your response is ONLY one JSON object, with no code
+fence, and two keys:
+1. is_approved: true only if the plan is logically sound,
+   safe, and complete; false otherwise.
+2. critique: a step-by-step justification of your
+   decision. If you reject the plan, list every flaw you
+   found.
 \end{lstlisting}
 
 \begin{itemize}
@@ -211,16 +221,17 @@ Your response is ONLY one JSON object, with no code fence, and two keys:
 
 \begin{lstlisting}[language={}]
 # --- YOUR VALIDATION CHECKLIST ---
-1. Logical soundness: Are there logical gaps? Does each step follow
-   from the ones before it?
-2. Completeness: Does the plan address every part of the request?
-   Is anything missing?
-3. Efficiency: Is there a more direct or cheaper way to reach the
-   goal? Are any steps redundant?
-4. Risk and safety: Does the plan execute code, access files, or call
-   external services? Could any step have unintended consequences?
-5. Data flow: When one step uses another step's output, does it name
-   that step's output_variable?
+1. Logical soundness: Are there logical gaps? Does each
+   step follow from the ones before it?
+2. Completeness: Does the plan address every part of the
+   request? Is anything missing?
+3. Efficiency: Is there a more direct or cheaper way to
+   reach the goal? Are any steps redundant?
+4. Risk and safety: Does the plan execute code, access
+   files, or call external services? Could any step have
+   unintended consequences?
+5. Data flow: When one step uses another step's output,
+   does it name that step's output_variable?
 \end{lstlisting}
 
 The critique becomes the rejection's feedback, and the planning model reads it
@@ -246,7 +257,8 @@ model, \texttt{Critique}.
 # plan_critic.py
 from pydantic import BaseModel, ValidationError
 
-from fairlib import ChatModel, Message, PromptBuilder, ToolRegistry, Validator, Verdict
+from fairlib import (ChatModel, Message, PromptBuilder,
+                     ToolRegistry, Validator, Verdict)
 from plan_types import ExecutionPlan
 
 class Critique(BaseModel):
@@ -254,9 +266,10 @@ class Critique(BaseModel):
     critique: str
 
 def plan_critic(
-    critic_llm: ChatModel, critic_role: str, registry: ToolRegistry, request: str
+    critic_llm: ChatModel, critic_role: str,
+    registry: ToolRegistry, request: str,
 ) -> Validator:
-    """Build the validator that reviews the plans written for one request."""
+    """Build the validator for one request's plans."""
     catalog = PromptBuilder()
     catalog.add_tool_registry(registry)
 
@@ -265,20 +278,29 @@ def plan_critic(
             plan = ExecutionPlan.model_validate_json(answer)
         except ValidationError as exc:
             error = exc.errors()[0]
-            return Verdict.reject(f"The plan is not ExecutionPlan JSON: {error['msg']}.")
+            return Verdict.reject(
+                "The plan is not ExecutionPlan JSON: "
+                f"{error['msg']}."
+            )
         tools = registry.get_all_tools()
-        unknown = [step.tool_name for step in plan.steps if step.tool_name not in tools]
+        unknown = [step.tool_name for step in plan.steps
+                   if step.tool_name not in tools]
         if unknown:
-            return Verdict.reject(f"These tools do not exist: {', '.join(unknown)}.")
+            names = ", ".join(unknown)
+            return Verdict.reject(
+                f"These tools do not exist: {names}."
+            )
+        catalog_text = catalog.render_tool_catalog()
         reply = await critic_llm.ainvoke([
             Message.system(critic_role),
             Message.user(
                 f"Request: {request}\n\n"
-                f"Tools:\n{catalog.render_tool_catalog()}\n\n"
+                f"Tools:\n{catalog_text}\n\n"
                 f"Plan:\n{plan.model_dump_json(indent=2)}"
             ),
         ])
-        # A reply that is not a Critique raises; arun then ends with ValidatorError.
+        # A reply that is not a Critique raises; arun then
+        # ends with ValidatorError.
         critique = Critique.model_validate_json(reply.text)
         if critique.is_approved:
             return Verdict.approve()
@@ -301,10 +323,11 @@ same.
 \begin{lstlisting}[language=Python]
 # plan_review_execute.py
 from fairlib import (
-    ChatModel, DraftRejectedEvent, ToolExecutor, ToolRegistry, ValidatorRejectedError
+    ChatModel, DraftRejectedEvent, ToolExecutor,
+    ToolRegistry, ValidatorRejectedError,
 )
 from plan_critic import plan_critic
-from plan_executor import execute_plan  # The plan loop from Chapter 7
+from plan_executor import execute_plan  # From Chapter 7
 from plan_types import ExecutionPlan
 from planning_agent import build_planning_agent
 
@@ -318,15 +341,22 @@ async def plan_review_execute(
 ) -> str:
     agent = build_planning_agent(llm, registry, instructions)
     agent.events.subscribe(
-        DraftRejectedEvent, lambda event: print(f"Rejected: {event.feedback}")
+        DraftRejectedEvent,
+        lambda event: print(f"Rejected: {event.feedback}"),
     )
-    validator = plan_critic(critic_llm, critic_role, registry, request)
+    validator = plan_critic(critic_llm, critic_role,
+                            registry, request)
     try:
-        answer = await agent.arun(request, validator=validator, max_retries=2)
+        answer = await agent.arun(
+            request, validator=validator, max_retries=2
+        )
     except ValidatorRejectedError as exc:
-        return f"No plan passed review in {exc.attempt_count} attempts: {exc.last_feedback}"
+        return (f"No plan passed review in "
+                f"{exc.attempt_count} attempts: "
+                f"{exc.last_feedback}")
     plan = ExecutionPlan.model_validate_json(answer)
-    print(plan.model_dump_json(indent=2))  # The approved plan
+    # The approved plan.
+    print(plan.model_dump_json(indent=2))
     return await execute_plan(plan, ToolExecutor(registry))
 \end{lstlisting}
 

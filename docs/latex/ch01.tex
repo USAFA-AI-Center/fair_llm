@@ -8,11 +8,15 @@ Python. It is building the right mental model. This chapter exists to give you
 that model early. If you understand this chapter well, the rest of fairlib stops
 feeling like a pile of modules and starts feeling like a coherent system.
 
+Package paths in this guide are relative to \texttt{fairlib/}, so
+\texttt{core/errors.py} means \texttt{fairlib/core/errors.py}. Demo paths
+start with \texttt{demos/}.
+
 \textbf{Read this chapter with these demos nearby:}
 \begin{itemize}
-\item \texttt{getting\_started/demo\_single\_agent\_calculator.py}
-\item \texttt{getting\_started/demo\_advanced\_calculator\_calculus.py}
-\item \texttt{mcp/demo\_mcp\_agent\_tool\_calling.py}
+\item \texttt{demos/getting\_started/demo\_single\_agent\_calculator.py}
+\item \texttt{demos/getting\_started/demo\_advanced\_calculator\_calculus.py}
+\item \texttt{demos/mcp/demo\_mcp\_agent\_tool\_calling.py}
 \end{itemize}
 
 \textbf{By the end of the chapter, you should be able to answer:}
@@ -98,11 +102,6 @@ fairlib's design rests on four ideas:
   such as ReAct. Multi-step problem solving is a first-class concern, not an
   afterthought.
 \end{itemize}
-
-For students and newer developers, fairlib offers a second benefit that is easy to
-overlook: it gives repeated architectural shape to different kinds of projects.
-A calculator demo, a RAG demo, a committee of grading agents, and an MCP demo
-all feel related because they are built from the same family of parts.
 
 \subsection{Why fairlib Is Friendly to New Builders}\label{why-fair-is-friendly-to-new-builders}
 
@@ -277,7 +276,7 @@ Consider a request you might type into the calculator demo:
   \texttt{acall()} method.
 \item
   \textbf{Observe.} The calculator returns a result that renders as
-  ``The result of '(100 + 50) / 25' is 6''. The agent appends the step and
+  ``The result of \textquotesingle(100 + 50) / 25\textquotesingle{} is 6''. The agent appends the step and
   this observation to its session log.
 \item
   \textbf{Plan again.} The planner calls the model again, with the
@@ -316,8 +315,7 @@ The agent builds its \texttt{ToolExecutor} from the planner's registry. Pass
 \texttt{tool\_executor=} only to configure one, for example with a
 \texttt{SecurityManager}.
 
-You will see this pattern in the demo scripts again and again. That is not an
-accident. Repetition is how the framework teaches you its architecture.
+You will see this pattern in the demo scripts again and again.
 
 \subsection{A Minimal First Example}\label{a-minimal-first-example}
 
@@ -333,7 +331,9 @@ from fairlib import (
     SimpleCalculatorTool,
 )
 
-llm = ChatModel(HuggingFaceAdapter("qwen25-7b", do_sample=False))
+llm = ChatModel(
+    HuggingFaceAdapter("qwen25-7b", do_sample=False)
+)
 
 registry = ToolRegistry()
 registry.register_tool(SimpleCalculatorTool())
@@ -349,10 +349,7 @@ print(asyncio.run(agent.arun("What is (100 + 50) / 25?")))
 \end{lstlisting}
 
 The calculator demo builds the same agent. It also sets a role and prints
-each tool call as it happens. That small block of code captures the heart of
-fairlib. Once you understand it,
-new capabilities feel like additions to the same architecture rather than a
-completely different framework.
+each tool call as it happens.
 
 \subsection{How to Learn Faster from the Demos}\label{how-to-learn-faster-from-the-demos}
 
@@ -373,8 +370,6 @@ As you work through the companion demos, ask the same questions each time:
 \end{itemize}
 
 That habit will help you move from copying examples to understanding design.
-fairlib becomes much easier once you recognize the recurring structure beneath the
-surface differences between demos.
 
 \section{Common Beginner Mistakes}\label{ch01-common-beginner-mistakes}
 

@@ -43,7 +43,7 @@ Your screen replaces `default_input_screen` for tool input as well.
 ```python
 import re
 
-from fairlib import Verdict
+from fairlib import SimpleAgent, Verdict
 
 SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 
@@ -56,11 +56,11 @@ async def refuse_ssn(text: str) -> Verdict:
 
 manager = SecurityManager(LocalWorkspace(), input_screen=refuse_ssn)
 executor = ToolExecutor(registry, manager)  # (2)!
+agent = SimpleAgent(llm, planner, tool_executor=executor)
 ```
 
 1.  The reason goes to the log, never to the caller or the model.
 2.  The new manager acts only through an executor, as in step 1.
-    Step 5 gives this executor to the agent.
 
 ## 4. Catch a refused request
 
@@ -82,7 +82,7 @@ A perception turns what `arun` receives into the user `Message`.
 It runs before the screen, the session log and the model, so redaction belongs there:
 
 ```python
-from fairlib import Message, SimpleAgent
+from fairlib import Message
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 

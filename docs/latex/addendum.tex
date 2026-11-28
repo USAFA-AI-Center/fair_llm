@@ -152,10 +152,13 @@ model's replies are examples.
 
 \begin{lstlisting}[language=JSON]
 {
-  "thought": "This is arithmetic. I will use the calculator.",
+  "thought":
+    "This is arithmetic. I will use the calculator.",
   "action": {
     "tool_name": "simple_calculator",
-    "tool_input": {"expression": "(10/4) + 23.4 * (67/3)"}
+    "tool_input": {
+      "expression": "(10/4) + 23.4 * (67/3)"
+    }
   }
 }
 \end{lstlisting}
@@ -168,8 +171,8 @@ model's replies are examples.
   \textbf{The Agent Runs the Tool}: The agent hands the batch's actions to
   the ToolExecutor. The executor checks the input against the tool's input
   schema and runs the tool. The tool returns a CalculatorResult, and its
-  observation reads ``The result of '(10/4) + 23.4 * (67/3)' is
-  525.0999999999999''.
+  observation reads ``The result of \textquotesingle(10/4) + 23.4 * (67/3)\textquotesingle{}
+  is 525.0999999999999''.
 \item
   \textbf{The Agent Writes the Step}: The agent appends the step to the
   session log in one write: the ToolCallBatch, then one Observation per
@@ -193,20 +196,24 @@ model's replies are examples.
 \begin{lstlisting}[language={}]
 system:    the tool catalog and the output format rules
 user:      What is the sum of (10/4) + 23.4 * (67/3)?
-assistant: {"thought": "This is arithmetic. I will use the
-           calculator.", "action": {"tool_name":
-           "simple_calculator", "tool_input": {"expression":
+assistant: {"thought": "This is arithmetic. I will
+           use the calculator.", "action":
+           {"tool_name": "simple_calculator",
+           "tool_input": {"expression":
            "(10/4) + 23.4 * (67/3)"}}}
 user:      <observation tool="simple_calculator">
-           The result of '(10/4) + 23.4 * (67/3)' is 525.0999999999999
+           The result of '(10/4) + 23.4 * (67/3)'
+           is 525.0999999999999
            </observation>
 
-           Compare the user's original request with the
-           observations so far. If an observation shows something
-           is still wrong, fix it with another tool call. If
-           nothing is still wrong and the user's original request
-           is done or cannot be completed, call the 'final_answer'
-           tool and report what the observations show.
+           Compare the user's original request with
+           the observations so far. If an observation
+           shows something is still wrong, fix it
+           with another tool call. If nothing is
+           still wrong and the user's original
+           request is done or cannot be completed,
+           call the 'final_answer' tool and report
+           what the observations show.
 \end{lstlisting}
 
   The assistant turn is the planner's rendering of the stored step. It is
@@ -362,8 +369,9 @@ the pipeline has its own events:
   the error through.
 \end{itemize}
 
-Failures are typed too. fairlib's errors subclass \texttt{FairlibError},
-and \texttt{core/errors.py} holds them all. Catch
+Failures are typed too. fairlib's errors subclass \texttt{FairlibError} and
+live in \texttt{core/errors.py}. The one exception is
+\texttt{MissingExtraError}, an \texttt{ImportError}. Catch
 \texttt{PlannerParseError}, \texttt{MaxStepsExceeded} or
 \texttt{AdapterError} by type, and you know which stage failed.
 
@@ -391,10 +399,12 @@ def show_request(event: ModelRequestEvent) -> None:
 
 
 def show_tool(event: ToolCallPostEvent) -> None:
-    print(event.tool_name, event.succeeded, event.observation)
+    print(event.tool_name, event.succeeded,
+          event.observation)
 
 
-async def traced_run(adapter: AbstractModelAdapter, question: str):
+async def traced_run(adapter: AbstractModelAdapter,
+                     question: str):
     llm = ChatModel(adapter, capture_rendered_prompt=True)
     registry = ToolRegistry()
     registry.register_tool(SimpleCalculatorTool())
@@ -415,6 +425,3 @@ not in your prompt.
 
 That is one of the best habits this framework can teach. Think in pipelines,
 not in magic.
-
-
-\backmatter

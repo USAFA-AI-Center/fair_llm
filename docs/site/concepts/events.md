@@ -147,7 +147,8 @@ Otherwise it raises one of these:
     The [Security](security.md#refusals-the-model-reads-and-refusals-that-end-the-run) page lists them.
 
 These are the headline types.
-fairlib's errors all subclass `FairlibError`, and [`core/errors.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/fairlib/core/errors.py) holds them all.
+fairlib's errors subclass `FairlibError` and live in [`core/errors.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/fairlib/core/errors.py).
+The one exception is `MissingExtraError`, an `ImportError`.
 A few more you will meet:
 
 - `ConfigurationError`: a component or setting is wired wrong, usually before any model call.

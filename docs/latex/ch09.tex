@@ -91,11 +91,17 @@ Two more pieces make compaction safe to rely on:
   infer a compaction by counting messages.
 \end{itemize}
 
+The listings in this chapter are fragments. Each runs inside an async
+function. It uses the \texttt{llm}, \texttt{planner} and \texttt{registry}
+built as in Chapter 1.
+
 This agent pins a budget and reports each compaction:
 
 \begin{lstlisting}[language=Python]
-from fairlib import (AgentEventBus, MemorySummarizedEvent, Message,
-                     SimpleAgent, WindowCompactor)
+from fairlib import (
+    AgentEventBus, MemorySummarizedEvent, Message,
+    SimpleAgent, WindowCompactor,
+)
 
 def on_compaction(event: MemorySummarizedEvent) -> None:
     print(f"{event.compactor_id} {event.cause}: "
@@ -106,7 +112,8 @@ bus.subscribe(MemorySummarizedEvent, on_compaction)
 agent = SimpleAgent(llm, planner, events=bus,
                     compactor=WindowCompactor(max_size=6))
 
-budget = Message.user("My total budget is 900 USD.", importance="pinned")
+budget = Message.user("My total budget is 900 USD.",
+                      importance="pinned")
 await agent.arun(budget)
 for question in questions:
     await agent.arun(question)
@@ -163,8 +170,10 @@ chain of components, each behind its own interface:
 This builds a small knowledge base and gives it to an agent:
 
 \begin{lstlisting}[language=Python]
-from fairlib import (Document, InMemoryVectorStore, RAGQueryTool,
-                     SentenceTransformerEmbedder, SimpleRetriever)
+from fairlib import (
+    Document, InMemoryVectorStore, RAGQueryTool,
+    SentenceTransformerEmbedder, SimpleRetriever,
+)
 
 store = InMemoryVectorStore(SentenceTransformerEmbedder())
 await store.aadd_documents([
@@ -213,9 +222,11 @@ in-process memory to persistent stores, each named for one user.
 
 \begin{lstlisting}[language=Python]
 import chromadb
-from fairlib import (ChromaDBVectorStore, FaissVectorStore, FileSessionStore,
-                     RAGQueryTool, SentenceTransformerEmbedder, SessionLog,
-                     SimpleAgent, SimpleRetriever)
+from fairlib import (
+    ChromaDBVectorStore, FaissVectorStore, FileSessionStore,
+    RAGQueryTool, SentenceTransformerEmbedder, SessionLog,
+    SimpleAgent, SimpleRetriever,
+)
 
 user_id = "user_12345"
 
@@ -223,7 +234,8 @@ user_id = "user_12345"
 sessions = FileSessionStore("./data/sessions")
 log = await SessionLog.open(sessions, user_id)
 
-# Option A: ChromaDB. The client decides where the data lives.
+# Option A: ChromaDB. The client decides where the data
+# lives.
 chroma_store = ChromaDBVectorStore(
     embedder=SentenceTransformerEmbedder(),
     client=chromadb.PersistentClient(path="./data/chroma"),
@@ -235,9 +247,11 @@ faiss_store = FaissVectorStore(
     embedder=SentenceTransformerEmbedder(),
     index_dir=f"./data/faiss_indexes/{user_id}",
 )
-await faiss_store.load()  # False while the directory holds no index
+# load returns False while the directory holds no index.
+await faiss_store.load()
 
-registry.register_tool(RAGQueryTool(SimpleRetriever(faiss_store)))
+retriever = SimpleRetriever(faiss_store)
+registry.register_tool(RAGQueryTool(retriever))
 agent = SimpleAgent(llm, planner, session_log=log)
 \end{lstlisting}
 
@@ -287,15 +301,18 @@ The model learns the two tools from the catalog fairlib generates from their
 schemas, so you write no prompt example by hand.
 
 \begin{lstlisting}[language=Python]
-from fairlib import (InMemoryVectorStore, RecallContextProvider, RecallTool,
-                     RememberTool, SentenceTransformerEmbedder, SimpleAgent,
-                     VectorLongTermMemory)
+from fairlib import (
+    InMemoryVectorStore, RecallContextProvider, RecallTool,
+    RememberTool, SentenceTransformerEmbedder, SimpleAgent,
+    VectorLongTermMemory,
+)
 
-memory = VectorLongTermMemory(InMemoryVectorStore(SentenceTransformerEmbedder()))
+store = InMemoryVectorStore(SentenceTransformerEmbedder())
+memory = VectorLongTermMemory(store)
 registry.register_tool(RememberTool(memory))
 registry.register_tool(RecallTool(memory))
-agent = SimpleAgent(llm, planner,
-                    context_providers=[RecallContextProvider(memory)])
+recall = RecallContextProvider(memory)
+agent = SimpleAgent(llm, planner, context_providers=[recall])
 \end{lstlisting}
 
 This gives the agent \emph{\textbf{agency over its own memory}}. It builds its
@@ -304,7 +321,8 @@ model chose to keep it in an earlier run. fairlib ships no authorizer for
 this policy, so you write one. Implement Authorizer and pass it to
 \texttt{agent.arun(..., authorizers=[...])}. If it refuses mutating calls in
 a tainted run, it refuses RememberTool after a recall.
-demos/memory/demo\_long\_term\_memory.py runs this against a real model.
+demos/memory/demo\_long\_term\_memory.py runs RememberTool and
+RecallContextProvider against a real model. It uses no authorizer.
 
 \subsection{Managed Forgetting: Pruning and Time-Based Decay}\label{managed-forgetting-pruning-and-time-based-decay}
 
@@ -360,8 +378,11 @@ await store.aadd_documents([
              {"source": "notices", "month": "2026-11"}),
 ])
 
-# A monthly job you schedule removes the months past your threshold.
-removed = await store.adelete({"month": ["2026-07", "2026-08"]})
+# A monthly job you schedule removes the months past your
+# threshold.
+removed = await store.adelete(
+    {"month": ["2026-07", "2026-08"]}
+)
 \end{lstlisting}
 
 These memory systems give agents a history and knowledge that changes over

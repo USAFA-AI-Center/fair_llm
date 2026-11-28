@@ -1,4 +1,4 @@
-<!-- guide: ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", section "Practical Security Considerations" (subsections "Philosophy:", "Technical Implementation:"); ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "What the Executor Does Around Every Call", "Declaring What a Tool Touches", "Security Notes You Should Take Seriously"; ch13 "Installing fairlib and Running the Demos", section "What Each Demo Family Needs"; code from demos/security/demo_secure_configuration.py, demos/security/demo_input_validation.py, demos/security/demo_network_egress.py -->
+<!-- guide: ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", section "Practical Security Considerations" (subsections "Philosophy:", "Technical Implementation:"); ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "What the Executor Does Around Every Call", "Declaring What a Tool Touches", "Security Notes You Should Take Seriously"; ch12 "Installing fairlib and Running the Demos", section "What Each Demo Family Needs"; code from demos/security/demo_secure_configuration.py, demos/security/demo_input_validation.py, demos/security/demo_network_egress.py -->
 
 # Security
 
@@ -33,7 +33,8 @@ To run a demo on another model, set `FAIR_LLM_DEMO_MODEL`, as [Provider keys](..
 
 A `CapabilityBag` lists the tools, paths, hosts and models an agent may use.
 An empty bag grants nothing.
-This demo runs one agent with a `read_file` tool in five parts, from an empty bag to a read in a confined child.
+This demo has five parts, from an empty bag to a read in a confined child.
+Every part after (a) gives its agent a `read_file` tool.
 
 <!-- fmt: off -->
 
@@ -89,7 +90,7 @@ python demos/security/demo_input_validation.py
 
 A tool that opens network connections declares them on the class: `reaches_network` and `network_egress`, a list of `(host, port)` targets.
 The executor checks each declared target against the manager's egress allowlist before the tool runs.
-This demo gives one agent three lookup tools and an allowlist of one host.
+This demo gives each agent three lookup tools and an allowlist of one host.
 
 <!-- fmt: off -->
 
@@ -109,14 +110,14 @@ python demos/security/demo_network_egress.py
 
 - **The declarations.** `main()` prints each tool's `network_egress` and `reaches_network`. `exchange_rate` declares the allowed host. `stock_quote` declares a host off the allowlist. `headlines` sets `reaches_network = True` and names no host.
 - **The allowlist.** `build_agent` passes `allowed_egress=ALLOWED_EGRESS` to the `SecurityManager`, and the manager to the `ToolExecutor`.
-- **Refused before the body runs.** Only `exchange_rate` prints a line from its body. The other two calls are refused with `NetworkEgressDeniedError` before dispatch. `on_egress_denied` prints each `NetworkEgressDeniedEvent` with the tool and the refused target. With an allowlist set, a tool that names no host is refused too. The model reads each refusal as the tool's observation.
+- **Refused before the body runs.** Only `exchange_rate` prints a line from its body. The other two calls are refused before dispatch with the kind `egress_denied`. `stock_quote` gets a `NetworkEgressDeniedError`. `on_egress_denied` prints each `NetworkEgressDeniedEvent` with the tool and the refused target. With an allowlist set, a tool that names no host is refused too. The model reads each refusal as the tool's observation.
 - **Declarations, not traffic.** Every tool answers locally. The executor checks what a tool declares, not the packets it sends.
 
 ## The other demos in this folder
 
 | Demo | What it teaches |
 |---|---|
-| [`demo_ask_before_writes.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/demos/security/demo_ask_before_writes.py) | An `Authorizer` answers `Ask` for a call that wants a person's approval. An `InputChannel` puts the question to a person, passed as `SecurityManager(input_channel=)`. `AuthorizationEvent.decided_by` names who decided. In a worker an unanswered Ask is a deny. At the top level the run pauses: `arun` returns `NeedsInput`, and an agent over the same `FileSessionStore` resumes with `arun(ResumeInput(...))`. |
+| [`demo_ask_before_writes.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/demos/security/demo_ask_before_writes.py) | An `Authorizer` answers `Ask` for a call that wants a person's approval. An `InputChannel` puts the question to a person. It is passed as `SecurityManager(input_channel=)`. `AuthorizationEvent.decided_by` names who decided. In a worker an unanswered Ask is a deny. At the top level the run pauses: `arun` returns `NeedsInput`, and an agent over the same `FileSessionStore` resumes with `arun(ResumeInput(...))`. |
 | [`demo_bounded_entry_point.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/demos/security/demo_bounded_entry_point.py) | A validator checks an answer with the application's own compute in a bounded child. `bounded_entry_point` registers the function a child may call, and `arun_bounded` runs it under `ComputeBounds`. It returns a `BoundedResult` or raises `ResourceBoundExceededError`. `Verdict.approve()` and `Verdict.reject(feedback)` decide the answer, and `ValidatorRejectedError` follows when every attempt is rejected. |
 | [`demo_bounded_tool_evaluation.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/demos/security/demo_bounded_tool_evaluation.py) | Tools run in child processes under CPU, wall-clock and reply bounds: `SecurityManager(compute_bounds=, bounded_tools=)` and the `limits.compute` settings. A tool declares `IsolationLevel.BOUNDED` or `IsolationLevel.ISOLATED`, with `executables`, `path_grants` and `bounded_construction` for a confined child. `BoundedRunEvent`, `ResourceExhaustedError` and `SandboxWorkerError` report each run. |
 | [`number_factoring.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/demos/security/number_factoring.py) | Not a demo: `factor_largest_number`, the entry point that `demo_bounded_entry_point.py` runs in a bounded child. |
@@ -124,6 +125,6 @@ python demos/security/demo_network_egress.py
 
 ## Try this next
 
-1. In the capability-bag demo, add the `private` folder to `path_prefixes`. Part (c) then reads the secret.
+1. In the capability-bag demo, add `str(private)` to the `path_prefixes` of `grants`. Part (c) then reads the secret.
 2. In the egress demo, add `("quotes.example.net", 443)` to `ALLOWED_EGRESS`. The `stock_quote` body then runs.
 3. In the screening demo, build the manager without `input_screen=`. The user turn and the tool result are then not screened, so the second request reaches the model. The manager still screens each tool input with `default_input_screen`, so the `save_note` call that quotes the phrase is refused.

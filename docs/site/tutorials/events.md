@@ -1,4 +1,4 @@
-<!-- guide: addendum "Addendum: The Agent's Cognitive Data Pipeline", sections "The Data Pipeline: A Step-by-Step Flow", "A Final Debugging Perspective"; ch02 "Under the Hood - How a fairlib Agent Thinks and Acts", section "A Debugging Checklist for the Core Loop"; ch11 "The Agent's Toolkit: Building and Integrating Tools", section "What the Executor Does Around Every Call"; ch13 "Installing fairlib and Running the Demos", section "What Each Demo Family Needs"; code from demos/events/demo_subscribe_all.py, demos/events/demo_structured_trace_export.py -->
+<!-- guide: addendum "Addendum: The Agent's Cognitive Data Pipeline", sections "The Data Pipeline: A Step-by-Step Flow", "A Final Debugging Perspective"; ch02 "Under the Hood - How a fairlib Agent Thinks and Acts", section "A Debugging Checklist for the Core Loop"; ch11 "The Agent's Toolkit: Building and Integrating Tools", section "What the Executor Does Around Every Call"; ch12 "Installing fairlib and Running the Demos", section "What Each Demo Family Needs"; code from demos/events/demo_subscribe_all.py, demos/events/demo_structured_trace_export.py -->
 
 # Events and traces
 

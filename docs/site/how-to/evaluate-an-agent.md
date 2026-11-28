@@ -1,4 +1,4 @@
-<!-- guide: ch13 "Installing fairlib and Running the Demos", section "demo_evaluation_grid.py"; ch12 "The Horizon - Present Power and Future Potential", sections "A Sensible Roadmap Toward More Operational Use", "Good Next Projects for Students and Contributors" -->
+<!-- guide: ch12 "Installing fairlib and Running the Demos", section "demo_evaluation_grid.py"; ch13 "The Horizon - Present Power and Future Potential", sections "A Sensible Roadmap Toward More Operational Use", "Good Next Projects for Students and Contributors" -->
 
 # How to evaluate an agent
 

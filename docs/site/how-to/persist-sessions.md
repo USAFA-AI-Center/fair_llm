@@ -1,4 +1,4 @@
-<!-- guide: ch09 "The Agent's Mind - Architecting Advanced Memory Systems", sections "Short-Term Memory: The Conversational Context", "Scoped and Persistent Memory: Giving Each User Their Own Brain"; ch12 "The Horizon - Present Power and Future Potential", section "What fairlib Leaves to Your Deployment" -->
+<!-- guide: ch09 "The Agent's Mind - Architecting Advanced Memory Systems", sections "Short-Term Memory: The Conversational Context", "Scoped and Persistent Memory: Giving Each User Their Own Brain"; ch13 "The Horizon - Present Power and Future Potential", section "What fairlib Leaves to Your Deployment" -->
 
 # How to persist sessions
 

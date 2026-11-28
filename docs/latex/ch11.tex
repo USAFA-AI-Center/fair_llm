@@ -147,18 +147,22 @@ import asyncio
 from pathlib import Path
 from pydantic import BaseModel, Field
 from fairlib import (
-    AbstractTool, SideEffect, TextResult, ToolCallContext, ToolInvocationError,
+    AbstractTool, SideEffect, TextResult, ToolCallContext,
+    ToolInvocationError,
 )
 
 class WriteInput(BaseModel):
-    filename: str = Field(description="A plain file name, with no directory.")
+    filename: str = Field(
+        description="A plain file name, with no directory."
+    )
     content: str = Field(description="The text to write.")
 
 class FileWriterTool(AbstractTool):
     name = "file_writer"
     description = (
-        "Write text content to a file inside the safe output directory. "
-        "Use it when the user asks you to save notes, text, reports, or code."
+        "Write text content to a file inside the safe "
+        "output directory. Use it when the user asks you "
+        "to save notes, text, reports, or code."
     )
     input_schema = WriteInput
     output_schema = TextResult
@@ -166,18 +170,24 @@ class FileWriterTool(AbstractTool):
     output_dir = Path("agent_output")
 
     async def acall(
-        self, tool_input: WriteInput, context: ToolCallContext
+        self, tool_input: WriteInput,
+        context: ToolCallContext,
     ) -> TextResult:
         filename = tool_input.filename
-        if filename in ("", "..") or Path(filename).name != filename:
+        plain = Path(filename).name == filename
+        if filename in ("", "..") or not plain:
             raise ToolInvocationError(
-                f"'{filename}' is not a plain file name.", tool_name=self.name
+                f"'{filename}' is not a plain file name.",
+                tool_name=self.name,
             )
         path = self.output_dir / filename
-        await asyncio.to_thread(self.output_dir.mkdir, exist_ok=True)
-        await asyncio.to_thread(path.write_text, tool_input.content, "utf-8")
+        text = tool_input.content
+        await asyncio.to_thread(self.output_dir.mkdir,
+                                exist_ok=True)
+        await asyncio.to_thread(path.write_text, text,
+                                "utf-8")
         return TextResult(
-            result=f"Wrote {len(tool_input.content)} characters to {path}"
+            result=f"Wrote {len(text)} characters to {path}"
         )
 \end{lstlisting}
 
@@ -215,7 +225,8 @@ agent = SimpleAgent(
     llm=llm,
     planner=planner,
 )
-print(asyncio.run(agent.arun("Save this summary as notes.txt: ...")))
+request = "Save this summary as notes.txt: ..."
+print(asyncio.run(agent.arun(request)))
 \end{lstlisting}
 
 The planner builds the tool catalog from the registry for every model request.
@@ -274,15 +285,20 @@ this work in order:
   the default, means no cap.
 \end{enumerate}
 
+The listings from here on are fragments. They use the \texttt{llm},
+\texttt{planner} and \texttt{registry} built as in Chapter 1.
+
 The security manager acts only when you pass one to the executor. With none,
 nothing is screened, and a tool that must run in a child is refused. Chapter 3
 covers the security manager. This is how an executor gets one. Pass that
 executor to the agent as \texttt{tool\_executor=}:
 
 \begin{lstlisting}[language=Python]
-from fairlib import LocalWorkspace, SecurityManager, SimpleAgent, ToolExecutor
+from fairlib import (LocalWorkspace, SecurityManager,
+                     SimpleAgent, ToolExecutor)
 
-executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
+security = SecurityManager(LocalWorkspace())
+executor = ToolExecutor(registry, security)
 agent = SimpleAgent(llm, planner, tool_executor=executor)
 \end{lstlisting}
 
@@ -295,9 +311,9 @@ next to each other whose \texttt{side\_effect} is \texttt{READ\_ONLY} or
 call runs alone, in order. The results come back in call order, and a failed
 call is a result, not an exception.
 
-The executor also reports each call as typed events. Give the agent an
-\texttt{AgentEventBus} with \texttt{events=}. Each call then emits a
-\texttt{ToolCallPreEvent} before dispatch. Exactly one
+The executor also reports each call as typed events on the agent's bus,
+\texttt{agent.events}. Each call emits a \texttt{ToolCallPreEvent} before
+dispatch. Exactly one
 \texttt{ToolCallPostEvent} follows, even on failure. The post event holds
 \texttt{succeeded}, the \texttt{observation}, the typed \texttt{error}, and, on
 success, a copy of the \texttt{output}. Subscribe to these events rather than
@@ -315,8 +331,10 @@ from fairlib import ToolCase, check_conformance
 async def check_file_writer() -> None:
     report = await check_conformance(ToolCase(
         make=FileWriterTool,
-        example_input={"filename": "notes.txt", "content": "hello"},
-        failing_input={"filename": "../notes.txt", "content": "hello"},
+        example_input={"filename": "notes.txt",
+                       "content": "hello"},
+        failing_input={"filename": "../notes.txt",
+                       "content": "hello"},
     ))
     print(report.render())
 
@@ -387,10 +405,13 @@ reaches:
 import asyncio
 import urllib.request
 from pydantic import BaseModel, Field
-from fairlib import AbstractTool, SideEffect, TextResult, ToolCallContext
+from fairlib import (AbstractTool, SideEffect, TextResult,
+                     ToolCallContext)
 
 class StatusInput(BaseModel):
-    service: str = Field(description="The service name, such as 'builds'.")
+    service: str = Field(
+        description="The service name, such as 'builds'."
+    )
 
 class LabStatusTool(AbstractTool):
     name = "lab_status"
@@ -405,11 +426,14 @@ class LabStatusTool(AbstractTool):
     network_egress = [("status.example.edu", 443)]
 
     async def acall(
-        self, tool_input: StatusInput, context: ToolCallContext
+        self, tool_input: StatusInput,
+        context: ToolCallContext,
     ) -> TextResult:
-        url = f"https://status.example.edu/{tool_input.service}"
+        base = "https://status.example.edu"
+        url = f"{base}/{tool_input.service}"
+        fetch = urllib.request.urlopen
         body = await asyncio.to_thread(
-            lambda: urllib.request.urlopen(url, timeout=10).read()
+            lambda: fetch(url, timeout=10).read()
         )
         return TextResult(result=body.decode("utf-8"))
 \end{lstlisting}
@@ -425,10 +449,11 @@ description, and the fields of its \texttt{input\_schema} with their
 descriptions. For the file writer, the catalog entry reads:
 
 \begin{lstlisting}[language={}]
-- file_writer: Write text content to a file inside the safe output
-  directory. Use it when the user asks you to save notes, text, reports,
-  or code.
-    filename (string, required): A plain file name, with no directory.
+- file_writer: Write text content to a file inside the
+  safe output directory. Use it when the user asks you to
+  save notes, text, reports, or code.
+    filename (string, required): A plain file name, with
+      no directory.
     content (string, required): The text to write.
     Example call: {"tool_name": "file_writer", "tool_input":
       {"filename": "[filename]", "content": "[content]"}}
@@ -483,9 +508,11 @@ being hardcoded to one storage backend. Any \texttt{AbstractRetriever} works: a
 \texttt{CrossEncoderRerankingRetriever} wrapped around one.
 
 \begin{lstlisting}[language=Python]
-from fairlib import (InMemoryVectorStore, RAGQueryTool,
-                     SentenceTransformerEmbedder, SimpleRetriever,
-                     ToolRegistry)
+from fairlib import (
+    InMemoryVectorStore, RAGQueryTool,
+    SentenceTransformerEmbedder, SimpleRetriever,
+    ToolRegistry,
+)
 
 store = InMemoryVectorStore(SentenceTransformerEmbedder())
 rag_tool = RAGQueryTool(SimpleRetriever(store))
@@ -608,9 +635,11 @@ The MCP components an application uses are importable from \texttt{fairlib}:
 Serving the tools of a registry takes two lines:
 
 \begin{lstlisting}[language=Python]
-from fairlib import LocalWorkspace, MCPServer, SecurityManager, ToolExecutor
+from fairlib import (LocalWorkspace, MCPServer,
+                     SecurityManager, ToolExecutor)
 
-executor = ToolExecutor(registry, SecurityManager(LocalWorkspace()))
+security = SecurityManager(LocalWorkspace())
+executor = ToolExecutor(registry, security)
 MCPServer(executor).run()
 \end{lstlisting}
 

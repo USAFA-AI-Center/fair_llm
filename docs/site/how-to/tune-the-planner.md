@@ -40,7 +40,7 @@ print(await agent.arun("What is 18 * 4, and what is 250 / 5?"))
 ```
 
 The executor runs adjacent `READ_ONLY` and `EXTERNAL_READ` calls at once, up to `max_parallel_tools`.
-[Planner](../concepts/planner.md#two-settings-fit-the-planner-to-a-model) explains this setting and the reply format.
+[Planner](../concepts/planner.md#two-constructor-keywords-fit-the-planner-to-a-model) explains this keyword and the reply format.
 
 ## 3. Check that the reply is held to the tool schemas
 

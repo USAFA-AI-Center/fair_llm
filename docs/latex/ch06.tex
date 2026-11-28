@@ -29,7 +29,7 @@ the role, its own format instructions and its examples. This chapter covers:
 
 \begin{itemize}
 \item
-  \textbf{Assembling Prompts with PromptBuilder}: static instructions live
+  \textbf{Assembling Prompts with \texttt{PromptBuilder}}: static instructions live
   in the builder, and the data of each run travels in a user turn.
 \item
   \textbf{Adding Your Own Format Rules}: named format instructions you add,
@@ -46,7 +46,7 @@ the role, its own format instructions and its examples. This chapter covers:
 A key challenge in building agentic systems is managing prompt
 complexity. A simple f-string that works for a single-turn request
 quickly becomes brittle with multi-step reasoning, tool descriptions and
-strict format rules. PromptBuilder holds the static parts of a system
+strict format rules. \texttt{PromptBuilder} holds the static parts of a system
 prompt: the role, the format instructions and the examples. The planner
 prepares a copy of it on every call. It merges its own format rules ahead
 of yours and attaches the tool catalog. Data that changes with each run
@@ -54,10 +54,10 @@ travels in a user turn, not in the builder.
 
 The essay autograder
 (\path{demos/autograders/demo_committee_of_agents_essay_autograder.py}) uses
-both halves of the split. Its manager's PromptBuilder holds the role and five examples. The
-grading tool the manager calls, GradeEssayFromRubricTool, ships in fairlib
+both halves of the split. Its manager's \texttt{PromptBuilder} holds the role and five examples. The
+grading tool the manager calls, \texttt{GradeEssayFromRubricTool}, ships in fairlib
 (\path{modules/action/tools/grading_tool.py}). Its job is always the same: to fill
-out a FinalGrade. The content it reads changes with every run.
+out a \texttt{FinalGrade}. The content it reads changes with every run.
 
 The tool writes its model request itself, in two parts:
 
@@ -65,7 +65,7 @@ The tool writes its model request itself, in two parts:
 \def\labelenumi{\arabic{enumi}.}
 \item
   \textbf{Fixed Instructions}: The system prompt is a fixed template. The
-  only value filled in is the JSON schema of FinalGrade.
+  only value filled in is the JSON schema of \texttt{FinalGrade}.
 \item
   \textbf{Per-Run Data}: The tool reads the rubric, the essay and the
   content, style and fact-check analyses from files of its case folder. It
@@ -80,12 +80,12 @@ as the essay, out of the system prompt.
 
 Besides the role, the builder holds two lists you fill:
 \texttt{format\_instructions} and \texttt{examples}. A format instruction is
-a FormatInstruction: one rule about how the model writes its reply.
+a \texttt{FormatInstruction}: one rule about how the model writes its reply.
 \texttt{set\_format\_instruction(name, text)} adds a named instruction. If an
 instruction with that name exists, it replaces the text in place.
 \texttt{remove\_format\_instruction(name)} removes it. The names
 \texttt{response\_format} and \texttt{json\_rules} belong to the planner's own
-rules, and the planner refuses them with ConfigurationError.
+rules, and the planner refuses them with \texttt{ConfigurationError}.
 
 \subsection{Example: Adding an Answer-Style Instruction}\label{example-adding-an-answer-style-instruction}
 
@@ -95,7 +95,7 @@ states that rule.
 \begin{lstlisting}[language=Python]
 from fairlib import ReActPlanner
 
-planner = ReActPlanner(llm, tool_registry)
+planner = ReActPlanner(llm, registry)
 planner.prompt_builder.set_format_instruction(
     "answer_style",
     "Write the final answer in at most three sentences.",
@@ -109,7 +109,7 @@ replace or remove the instruction later, and it travels with the text when
 you export the agent's configuration. A rule about what the agent may do,
 such as a privacy rule, belongs in the role.
 
-Each section holds fairlib's own item types: a RoleDefinition,
+Each section holds fairlib's own item types: a \texttt{RoleDefinition},
 FormatInstructions and Examples. The export and the name checks read their
 text and names. So put your text into these types.
 
@@ -136,7 +136,9 @@ planner.prompt_builder.role_definition = RoleDefinition(
         context="The user is a financial analyst",
     )
 )
-answer = asyncio.run(agent.arun("Summarize the third-quarter report."))
+answer = asyncio.run(
+    agent.arun("Summarize the third-quarter report.")
+)
 \end{lstlisting}
 
 The role stays set until you change it again. Keep the request itself in
@@ -145,8 +147,8 @@ the user's input, not in the role.
 \section{Context Reinforcement: Keeping the Agent on Track}\label{context-reinforcement-keeping-the-agent-on-track}
 
 \emph{Context reinforcement} repeats a key rule with every model request of a
-run. A reminder is a context provider. SimpleAgent and build\_worker\_manager
-both take context\_providers=. The agent asks each provider for messages to
+run. A reminder is a context provider. \texttt{SimpleAgent} and \texttt{build\_worker\_manager}
+both take \texttt{context\_providers=}. The agent asks each provider for messages to
 add to every model request. It keeps none of them in the session log. It
 places them at the front of the run's request turn, the user turn that holds
 the run's input. This provider adds one rule to every request:
@@ -165,7 +167,8 @@ class Reminder(ContextProvider):
         return [Message.user(self.text)]
 
 reminder = Reminder("Cite the source file for every claim.")
-agent = SimpleAgent(llm, planner, context_providers=[reminder])
+agent = SimpleAgent(llm, planner,
+                    context_providers=[reminder])
 \end{lstlisting}
 
 
@@ -175,7 +178,7 @@ planner sends those rules on every call, and the agent sends a correction
 when a reply breaks them.
 
 If a model keeps breaking them, read the exact context it receives before you
-add any text. Build the ChatModel with \texttt{capture\_rendered\_prompt=True}
+add any text. Build the \texttt{ChatModel} with \texttt{capture\_rendered\_prompt=True}
 and read \texttt{ModelRequestEvent.rendered}. fairlib treats a growing prompt
 as a symptom. A sentence that explains how to read fairlib's own output
 points at a gap in fairlib, not in your prompt.

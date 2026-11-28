@@ -1,4 +1,4 @@
-<!-- guide: ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "What a fairlib Tool Is", "The Tool Lifecycle", "What the Executor Does Around Every Call", "Declaring What a Tool Touches", "Why the Description Matters So Much"; ch13 "Installing fairlib and Running the Demos", sections "How to Approach the Demos as a Learner", "What Each Demo Family Needs", "Three Good First Modifications"; code from demos/custom_tools/demo_tool_catalog_and_validation.py, demos/custom_tools/demo_per_run_tool_state.py -->
+<!-- guide: ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "What a fairlib Tool Is", "The Tool Lifecycle", "What the Executor Does Around Every Call", "Declaring What a Tool Touches", "Why the Description Matters So Much"; ch12 "Installing fairlib and Running the Demos", sections "How to Approach the Demos as a Learner", "What Each Demo Family Needs", "Three Good First Modifications"; code from demos/custom_tools/demo_tool_catalog_and_validation.py, demos/custom_tools/demo_per_run_tool_state.py -->
 
 # Custom tools
 

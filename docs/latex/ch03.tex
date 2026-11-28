@@ -65,38 +65,41 @@ that are more robust, easier to debug, and more reliable.
 \subsection{Technical Implementation:}\label{technical-implementation}
 
 The pattern is workers as tools, which you can see in action in
-demos/multi\_agent/demo\_worker\_fanout.py. Two pieces build it:
+\path{demos/multi_agent/demo_worker_fanout.py}. Two pieces build it:
 
 \begin{itemize}
 \item
-  \textbf{The Workers (WorkerAgentTool):} Found in
-  modules/agent/worker\_tool.py, this adapter wraps any agent as a typed
-  tool. In the demo the workers are ordinary SimpleAgent instances, each
-  with a narrow role\_description and a tool of its own. The
+  \textbf{The Workers (\texttt{WorkerAgentTool}):} Found in
+  \texttt{modules/agent/worker\_tool.py}, this adapter wraps any agent as a typed
+  tool. In the demo the workers are ordinary \texttt{SimpleAgent} instances, each
+  with a narrow \texttt{role\_description} and a tool of its own. The
   manager's model calls a worker with \texttt{\{"subtask": "..."\}}. The
   worker runs its own ReAct loop on a fresh session log. Only its final
-  answer comes back to the manager, as a WorkerSummaryResult. A worker
+  answer comes back to the manager, as a \texttt{WorkerSummaryResult}. A worker
   that fails becomes a failure observation for the manager. A security
   refusal that ends the worker's run is the exception: it ends the
   manager's run too.
 \item
-  \textbf{The Manager (build\_worker\_manager):} Found in
-  modules/agent/worker\_manager.py, this function builds the manager as a
-  plain SimpleAgent whose ReActPlanner lists the worker tools in its tool
+  \textbf{The Manager (\texttt{build\_worker\_manager}):} Found in
+  \path{modules/agent/worker_manager.py}, this function builds the manager as a
+  plain \texttt{SimpleAgent} whose \texttt{ReActPlanner} lists the worker tools in its tool
   catalog, each with its description. There is no special delegate
   action and no second runner: a delegation is an ordinary tool call, so
   the executor dispatches it with the usual events, observations and
   guards. The manager may delegate several subtasks in one turn, up to
-  max\_actions\_per\_turn. Workers declared READ\_ONLY then run
+  \texttt{max\_actions\_per\_turn}. Workers declared \texttt{READ\_ONLY} then run
   concurrently. The default side effect, EXTERNAL, runs delegations one
   at a time.
 \end{itemize}
 
 \begin{lstlisting}[language=Python]
-from fairlib import (ReActPlanner, SideEffect, SimpleAgent,
-                     SimpleCalculatorTool, ToolRegistry, WorkerAgentTool,
-                     build_worker_manager)
+import asyncio
 
+from fairlib import (ReActPlanner, SideEffect, SimpleAgent,
+                     SimpleCalculatorTool, ToolRegistry,
+                     WorkerAgentTool, build_worker_manager)
+
+# llm is the ChatModel built in Chapter 1.
 def create_worker(llm, tools, role):
     registry = ToolRegistry()
     for tool in tools:
@@ -104,14 +107,18 @@ def create_worker(llm, tools, role):
     return SimpleAgent(llm, ReActPlanner(llm, registry),
                        role_description=role)
 
-analyst = create_worker(llm, [SimpleCalculatorTool()],
-                        "Analyst: works out one math question with a calculator.")
+analyst = create_worker(
+    llm, [SimpleCalculatorTool()],
+    "Analyst: works out one math question with a "
+    "calculator.",
+)
 manager = build_worker_manager(llm, [
     WorkerAgentTool(analyst, name="analyst",
                     description=analyst.role_description,
                     side_effect=SideEffect.READ_ONLY),
 ])
-answer = await manager.arun("How many Bitcoins does $5,000 buy at $65,000 each?")
+answer = asyncio.run(manager.arun(
+    "How many Bitcoins does $5,000 buy at $65,000 each?"))
 \end{lstlisting}
 
 Let's trace a manager with two such workers, a researcher and an analyst,
@@ -150,8 +157,9 @@ afford to buy.''
    "tool_input": {"subtask": "Calculate 5000 / 65000."}}]}
 \end{lstlisting}
 \item
-  \textbf{Analyst's Turn:} The analyst calls simple\_calculator, which
-  returns ``The result of '5000 / 65000' is 0.07692307692307693''. The
+  \textbf{Analyst's Turn:} The analyst calls \texttt{simple\_calculator}, which
+  returns ``The result of \textquotesingle5000 / 65000\textquotesingle{}
+  is 0.07692307692307693''. The
   analyst's final answer reports that value.
 \item
   \textbf{Manager's Final Turn:} With that observation in its log, the
@@ -182,7 +190,7 @@ private, or up-to-date information.
 Two demos show the pipeline:
 \begin{itemize}
 \item \texttt{demos/rag/demo\_rag\_from\_documents.py} starts with an
-  InMemoryVectorStore, then stores the chunks in ChromaDB.
+  \texttt{InMemoryVectorStore}, then stores the chunks in ChromaDB.
 \item \texttt{demos/rag/demo\_faiss\_rag\_from\_readme.py} stores them in
   FAISS and re-ranks each search with a cross-encoder.
 \end{itemize}
@@ -195,7 +203,7 @@ This is the offline process of preparing your knowledge for the agent.
 \def\labelenumi{\arabic{enumi}.}
 \item
   Loading and Extraction (\texttt{DocumentProcessor}): The ingestion
-  utility lives in \texttt{fairlib/utils/document\_processor.py}. It
+  utility lives in \texttt{utils/document\_processor.py}. It
   extracts text from PDF, DOCX, PPTX, XLSX, TXT, CSV, SQL, and Markdown
   files. With \texttt{enable\_ocr} on (it is off by default), it also reads
   images and PDF pages that have no text layer.
@@ -259,13 +267,13 @@ predictable, machine-readable output.
 
 The demo is \texttt{demos/reliability/demo\_arun\_validator.py}. It shows
 how to compel a structured reply with Pydantic and the validator
-SimpleAgent.arun accepts.
+\texttt{SimpleAgent.arun} accepts.
 
 \begin{itemize}
 \item
   \textbf{Step 1: Define the Schema with Pydantic:} You first define
-  your target data structure as a Pydantic BaseModel. This class, like
-  HelpDeskAnswer in the demo, acts as the canonical schema, defining the
+  your target data structure as a Pydantic \texttt{BaseModel}. This class, like
+  \texttt{HelpDeskAnswer} in the demo, acts as the canonical schema, defining the
   exact fields, data types, and descriptions of the answer you want.
 \end{itemize}
 
@@ -274,8 +282,12 @@ SimpleAgent.arun accepts.
 from pydantic import BaseModel, Field
 
 class HelpDeskAnswer(BaseModel):
-    expression: str = Field(..., description="The arithmetic that was evaluated.")
-    result: float = Field(..., description="The value of the expression.")
+    expression: str = Field(
+        ..., description="The arithmetic that was evaluated."
+    )
+    result: float = Field(
+        ..., description="The value of the expression."
+    )
 \end{lstlisting}
 
 \begin{itemize}
@@ -283,18 +295,20 @@ class HelpDeskAnswer(BaseModel):
   \textbf{Step 2: State the Shape in the Role:} The role definition tells
   the model that its final answer is only a JSON object of that shape.
 \item
-  \textbf{Step 3: Validate on arun:} A validator is an async callable that
+  \textbf{Step 3: Validate on \texttt{arun}:} A validator is an async callable that
   takes the final answer and returns a Verdict. It parses the answer with
   the schema and approves it, or rejects it with the schema's error as
-  feedback. SimpleAgent.arun owns the retries: a rejected answer is
+  feedback. \texttt{SimpleAgent.arun} owns the retries: a rejected answer is
   rewritten with that feedback, the tool work already done is kept, and
-  ValidatorRejectedError is raised when no attempt passes within
-  max\_retries. A validator that raises a fairlib error ends the run
-  with that error. Any other exception ends it with ValidatorError.
+  \texttt{ValidatorRejectedError} is raised when no attempt passes within
+  \texttt{max\_retries}. A validator that raises a fairlib error ends the run
+  with that error. Any other exception ends it with \texttt{ValidatorError}.
 \end{itemize}
 
 
 \begin{lstlisting}[language=Python]
+import asyncio
+
 from pydantic import ValidationError
 from fairlib import Verdict
 
@@ -303,15 +317,18 @@ async def answer_schema_policy(response: str) -> Verdict:
         HelpDeskAnswer.model_validate_json(response.strip())
     except ValidationError as exc:
         error = exc.errors()[0]
-        return Verdict.reject(f"Validation error: {error['msg']}.")
+        return Verdict.reject(
+            f"Validation error: {error['msg']}."
+        )
     return Verdict.approve()
 
-response = await agent.arun(
+# agent is the Chapter 1 agent; question is the user's text.
+response = asyncio.run(agent.arun(
     question, validator=answer_schema_policy, max_retries=2
-)
+))
 \end{lstlisting}
 
-When validation fails, the ValidationError from Pydantic provides a
+When validation fails, the \texttt{ValidationError} from Pydantic provides a
 detailed, machine-readable explanation of what went wrong (e.g., ``Field
 required''). The rejection feedback reaches the model verbatim, so the
 rewrite can correct exactly that mistake. The retry loop belongs to the
@@ -321,7 +338,7 @@ framework, so application code never writes its own.
 
 \subsection{Philosophy:}\label{philosophy-3}
 
-An agent that can execute code (CodeExecutionTool) or access external
+An agent that can execute code (\texttt{CodeExecutionTool}) or access external
 data sources has a significantly larger attack surface than a simple
 chatbot. Security cannot be an afterthought; it must be a foundational
 component of the agent's design.
@@ -331,16 +348,16 @@ component of the agent's design.
 \begin{itemize}
 \item
   \textbf{Input Validation (The First Line of Defense):} The
-  SecurityManager in core/security\_manager.py
+  \texttt{SecurityManager} in \texttt{core/security\_manager.py}
   provides a first line of defense. It acts only when you pass one to the
   executor:
 \begin{lstlisting}[language=Python]
 ToolExecutor(registry, SecurityManager(LocalWorkspace()))
 \end{lstlisting}
   With none, none of the protections below applies, and a tool that must run in
-  a child is refused. Before a tool runs, it judges the
+  a child is refused. Before a tool runs, the manager judges the
   tool call's input with an input screen: the one passed as
-  input\_screen, or default\_input\_screen, which matches regular
+  \texttt{input\_screen}, or \texttt{default\_input\_screen}, which matches regular
   expression patterns for basic prompt injection (e.g., ``ignore previous
   instructions''). A screen passed in also judges each user turn and each
   tool result; with none passed, those are not screened. While not
@@ -349,41 +366,40 @@ ToolExecutor(registry, SecurityManager(LocalWorkspace()))
   \textbf{Secure Execution and Sandboxing (Non-Negotiable):} A tool
   declares where it runs, and the security manager the executor holds
   runs it there. A tool with \texttt{isolation = IsolationLevel.BOUNDED}
-  runs in a child process held to the \texttt{limits.compute} bounds in
-  settings.yml (CPU seconds, address space, wall clock, output bytes,
+  runs in a child process once a \texttt{limits.compute} bound is set.
+  The bounds are CPU seconds, address space, wall clock, output bytes,
   the size of each file it writes, and the number of processes and
-  threads) once some \texttt{limits.compute} bound is set; with every
-  bound 0, the default, it runs in-process. A bounded child is a
-  resource bound and nothing more: it runs as the same user and can read
-  that user's files, so it is for fairlib's own compute, never for code
-  a model wrote. A tool with \texttt{isolation =
-  IsolationLevel.ISOLATED} runs in a child that LocalWorkspace confines with
-  Landlock and a seccomp filter: it reads only the interpreter, its
-  libraries, the fairlib packages (never the package's config directory)
-  and the module it runs, writes only its own working directory, opens
-  no network or listening socket (only a connected Unix stream pair),
-  reads no /proc, uses no System V IPC, signals nothing outside its own
-  process group, and changes the limits, priority or scheduling of no
-  process but itself. The parent sends it settings that hold no API key,
-  so no key reaches it. Declare \texttt{isolation} on a tool whose own
+  threads. With every bound 0, the default, the tool runs in-process. A
+  bounded child is a resource bound and nothing more. It runs as the
+  same user and can read that user's files. It is for fairlib's own
+  compute, never for code a model wrote. A tool with \texttt{isolation =
+  IsolationLevel.ISOLATED} runs in a child that \texttt{LocalWorkspace} confines
+  with Landlock and a seccomp filter. The child reads only the
+  interpreter, its libraries, the fairlib packages and the module it
+  runs. It reads neither the package's config directory nor /proc. It
+  writes only its own working directory. It opens no network or
+  listening socket, only a connected Unix stream pair. It uses no
+  System V IPC and signals nothing outside its own process group. It
+  changes the limits, priority and scheduling of no other process. Its
+  settings hold no API key. Declare \texttt{isolation} on a tool whose own
   Python code must run in the child. A tool that runs commands or programs
-  declares \texttt{exec\_isolation} instead, never both. Its acall stays
+  declares \texttt{exec\_isolation} instead, never both. Its \texttt{acall} stays
   in the agent's process, and each run it starts through its call's
   workspace goes to a child at that level.
 \item
   \textbf{Model-written code:} Code a model wrote runs only in an
   isolated child, through a code tool, and the child proves from the
-  kernel that it is confined before the code runs. The
-  CodeExecutionTool runs a pytest test file in an isolated
-  child, against the code beside it, which the test imports by its module
-  name, and returns a \texttt{CodeTestReport} (exit code, passed, the
-  test counts, output, timed out). RunPythonTool runs a script and
-  returns its exit code and output. The model names the file to run as a path relative to the tool's
-  root; both tools read every file of the root in the agent's process and
-  send their contents to the child, which is never granted the root, so the
-  run cannot change them.
+  kernel that it is confined before the code runs. \texttt{CodeExecutionTool}
+  runs a pytest test file in an isolated child. The test imports the
+  code beside it by its module name. The tool returns a
+  \texttt{CodeTestReport}: exit code, passed, the test counts, output
+  and timed out. \texttt{RunPythonTool} runs a script and returns its exit code
+  and output. The model names the file as a path relative to the tool's
+  root. Both tools read every file of the root in the agent's process
+  and send the contents to the child. The child is never granted the
+  root, so the run cannot change those files.
 \item
-  \textbf{Shell commands:} The ShellTool runs every command as
+  \textbf{Shell commands:} The \texttt{ShellTool} runs every command as
   \texttt{sh -c} in an isolated child. It declares
   \texttt{exec\_isolation = IsolationLevel.ISOLATED}. A tool's \texttt{executables} names the host
   programs its isolated child may run beyond the interpreter (the shell's
@@ -393,23 +409,23 @@ ToolExecutor(registry, SecurityManager(LocalWorkspace()))
   fail in the child, and a call's timeout ends the command and everything
   it started and returns its partial output.
 \item
-  \textbf{Where it runs:} The SecurityManager takes any
-  AbstractWorkspace, and the workspace decides what the levels reach. On
-  LocalWorkspace, the isolated level runs on Linux x86\_64 with
+  \textbf{Where it runs:} The \texttt{SecurityManager} takes any
+  \texttt{AbstractWorkspace}, and the workspace decides what the levels reach. On
+  \texttt{LocalWorkspace}, the isolated level runs on Linux x86\_64 with
   Landlock ABI 4 or later (kernel 6.7 and later) and seccomp; the bounded
   level runs on Linux. Anywhere else a run that requires a level raises
-  SandboxUnavailableError; it never falls back to a weaker level or to
+  \texttt{SandboxUnavailableError}; it never falls back to a weaker level or to
   the agent's own process. \texttt{available\_levels()} on the security
   manager says which levels this host reaches.
 \item
   \textbf{Grants inside the child:} A security manager that holds a
   capability bag carries it into the child. At the isolated level a tool
-  reaches the host paths its path\_grants declares, each a kernel rule: a
-  rooted file tool declares its root, read for a read-only tool and
-  written by a mutating one such as the ShellTool. With no bag the
-  declaration alone applies; under a bag the tool gets the intersection of
-  its declaration and the bag's path prefixes, so a bag may grant wider
-  read prefixes without widening what the ShellTool writes.
+  reaches the host paths its \texttt{path\_grants} declares. Each path is a kernel
+  rule. A rooted tool declares its root: read for a read-only tool,
+  written for a mutating one such as the \texttt{ShellTool}. With no bag, the
+  declaration alone applies. Under a bag, the tool gets the intersection
+  of its declaration and the bag's path prefixes. So a bag may grant
+  wider read prefixes without widening what the \texttt{ShellTool} writes.
 \end{itemize}
 
 What is still the adopter's responsibility:
@@ -420,7 +436,7 @@ What is still the adopter's responsibility:
   hooks, Makefiles and other files the confined child writes there may
   later run unconfined on the host.
 \item
-  The CodeExecutionTool's grade is what the confined run reports, not a
+  The \texttt{CodeExecutionTool}'s grade is what the confined run reports, not a
   tamper-proof one, because the code under test shares the interpreter with
   pytest. Each code tool requires a \texttt{wall\_seconds} greater than 0,
   so a run that hangs always returns.
@@ -431,11 +447,11 @@ What is still the adopter's responsibility:
   a child writes.
 \item
   Landlock and seccomp confine a process inside one kernel. The
-  Agentic System Design Blueprint advises a stronger boundary where one
-  is required: an ephemeral container with no network access, or a
-  microVM (gVisor, Firecracker) that gives each execution its own guest
-  kernel. fairlib ships neither. Write one as an AbstractWorkspace and
-  pass it to the SecurityManager.
+  Agentic System Design Blueprint names two stronger boundaries: a
+  container with a restricted filesystem and network, or a user-space
+  kernel or microVM (gVisor, Firecracker) between the code and the host
+  kernel. fairlib ships neither. Write one as an \texttt{AbstractWorkspace} and
+  pass it to the \texttt{SecurityManager}.
 \end{itemize}
 
 \textbf{Note}: Running model-written code only inside a real sandbox is

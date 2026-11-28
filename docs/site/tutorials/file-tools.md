@@ -1,4 +1,4 @@
-<!-- guide: ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "Built-In Tools as Learning Examples", "Declaring What a Tool Touches", "Security Notes You Should Take Seriously"; ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", section "Practical Security Considerations" (subsection "Technical Implementation:"); ch13 "Installing fairlib and Running the Demos", section "What Each Demo Family Needs"; code from demos/file_tools/demo_agentic_search.py, demos/file_tools/demo_sandboxed_edit_run.py -->
+<!-- guide: ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "Built-In Tools as Learning Examples", "Declaring What a Tool Touches", "Security Notes You Should Take Seriously"; ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", section "Practical Security Considerations" (subsection "Technical Implementation:"); ch12 "Installing fairlib and Running the Demos", section "What Each Demo Family Needs"; code from demos/file_tools/demo_agentic_search.py, demos/file_tools/demo_sandboxed_edit_run.py -->
 
 # File tools
 
@@ -24,7 +24,7 @@ To run a demo on another model, set `FAIR_LLM_DEMO_MODEL`, as [Provider keys](..
 ## Search a project
 
 This demo writes a small project into a temporary folder.
-It gives one agent four read-only tools, all rooted at that folder: `ListDirTool`, `GlobTool`, `GrepTool` and `ReadFileTool`.
+It registers four read-only tools, all rooted at that folder: `ListDirTool`, `GlobTool`, `GrepTool` and `ReadFileTool`.
 Then it asks six questions, one per file.
 
 <!-- fmt: off -->

@@ -3,7 +3,7 @@ hide:
   - toc
 ---
 
-<!-- guide: ch13 "Installing fairlib and Running the Demos", section "The Package and Its Demos"; ch05 "Core Framework Modules (A Deep Dive)", section "The Architectural Heart: core/interfaces/" -->
+<!-- guide: ch12 "Installing fairlib and Running the Demos", section "The Package and Its Demos"; ch05 "Core Framework Modules (A Deep Dive)", section "The Architectural Heart: core/interfaces/" -->
 
 # How-to guides
 

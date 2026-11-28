@@ -3,7 +3,7 @@ hide:
   - toc
 ---
 
-<!-- guide: ch13 "Installing fairlib and Running the Demos", sections "The Package and Its Demos", "How to Approach the Demos as a Learner", "A Demo Difficulty Ladder", "A Good Learning Order Through the Repository" -->
+<!-- guide: ch12 "Installing fairlib and Running the Demos", sections "The Package and Its Demos", "How to Approach the Demos as a Learner", "A Demo Difficulty Ladder", "A Good Learning Order Through the Repository" -->
 
 # Tutorials
 

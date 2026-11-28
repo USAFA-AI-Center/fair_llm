@@ -1,4 +1,4 @@
-<!-- guide: ch13 "Installing fairlib and Running the Demos", sections "The Package and Its Demos", "Recommended Environment Setup", "A Practical Python Recommendation", "Framework-Only Installation", "Optional Extras", "Full Demo Environment Setup", "Settings, Environment Variables and Credentials", "What Each Demo Family Needs"; ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems" (enable_ocr is off by default); extras from pyproject.toml; MissingExtraError from fairlib/core/optional_deps.py; settings paths from fairlib/config/settings.yml -->
+<!-- guide: ch12 "Installing fairlib and Running the Demos", sections "The Package and Its Demos", "Recommended Environment Setup", "A Practical Python Recommendation", "Framework-Only Installation", "Optional Extras", "Full Demo Environment Setup", "Settings, Environment Variables and Credentials", "What Each Demo Family Needs"; ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems" (enable_ocr is off by default); extras from pyproject.toml; MissingExtraError from fairlib/core/optional_deps.py; settings paths from fairlib/config/settings.yml -->
 
 # Install
 
@@ -96,8 +96,8 @@ Name the extras you need in brackets:
 | `local` | `HuggingFaceAdapter` for local models | `torch`, `transformers`, `accelerate` |
 | `huggingface` | Another name for `local` | the `local` packages |
 | `grammar` | Constrained decoding for local models | `xgrammar`, with `local` |
-| `rag` | The vector stores, the embedder and the re-rankers | `chromadb`, `faiss-cpu`, `sentence-transformers` |
-| `documents` | `DocumentProcessor` for PDF, Office and image files | `pdfplumber`, `pdf2image`, `pytesseract`, `python-docx`, `python-pptx`, `openpyxl`, `pandas`, `pillow` |
+| `rag` | `ChromaDBVectorStore`, `FaissVectorStore` and `SentenceTransformerEmbedder`; `sentence-transformers` also holds the `CrossEncoder` a re-ranker scores with | `chromadb`, `faiss-cpu`, `sentence-transformers` |
+| `documents` | `DocumentProcessor` for PDF and Office files, and for image files when OCR is on | `pdfplumber`, `pdf2image`, `pytesseract`, `python-docx`, `python-pptx`, `openpyxl`, `pandas`, `pillow` |
 | `mcp` | The Model Context Protocol client and server | `mcp` |
 | `math` | `AdvancedCalculusTool` | `sympy` |
 | `code` | `CodeExecutionTool` | `pytest` |
@@ -122,10 +122,10 @@ The error's `extra` field holds the extra's name, so code can route on the field
 
 ### System packages for OCR
 
-`DocumentProcessor` reads text from images through OCR.
+`DocumentProcessor` reads text from images through OCR only when `enable_ocr` under `rag_system.document_processing` in `settings.yml` is on.
+It is off by default.
 OCR also needs the `poppler` and `tesseract` system programs, which pip cannot install.
-OCR is off by default.
-Turn it on with `enable_ocr` under `rag_system.document_processing` in `settings.yml`, after you install both programs.
+Install both programs before you turn it on.
 
 ## Check the install
 

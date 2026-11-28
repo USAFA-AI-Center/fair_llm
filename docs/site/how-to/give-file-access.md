@@ -90,7 +90,7 @@ from fairlib import CapabilityBag
 bag = CapabilityBag.from_grants(
     tools=["list_dir", "glob", "grep", "read_file"],
     path_prefixes=[root],
-    models=["qwen3-coder-30b"],  # (1)!
+    models=[llm.describe_config().model_name],  # (1)!
 )
 manager = SecurityManager(LocalWorkspace(), capability_bag=bag)
 ```

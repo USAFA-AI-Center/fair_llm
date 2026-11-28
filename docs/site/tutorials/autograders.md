@@ -1,4 +1,4 @@
-<!-- guide: ch13 "Installing fairlib and Running the Demos", sections "What Each Demo Family Needs", "Structured Output and Evaluation Demos", "demo_committee_of_agents_essay_autograder.py", "demo_committee_of_agents_coding_autograder.py", "A Good Learning Order Through the Repository"; ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", sections "Multi-Agent Collaboration: The ``Committee of Agents''", "Technical Implementation:", "Practical Security Considerations"; ch04 "The Expert's Guide - Building a Self-Diagnosing Agent", section "A Better Grounding Point: Start from the Autograder Committees"; code from demos/autograders/autograder_common.py, demos/autograders/demo_committee_of_agents_essay_autograder.py, demos/autograders/demo_committee_of_agents_coding_autograder.py -->
+<!-- guide: ch12 "Installing fairlib and Running the Demos", sections "What Each Demo Family Needs", "Structured Output and Evaluation Demos", "demo_committee_of_agents_essay_autograder.py", "demo_committee_of_agents_coding_autograder.py", "A Good Learning Order Through the Repository"; ch03 "Advanced Capabilities - From Single Agents to Collaborative Systems", sections "Multi-Agent Collaboration: The ``Committee of Agents''", "Technical Implementation:", "Practical Security Considerations"; ch04 "The Expert's Guide - Building a Self-Diagnosing Agent", section "A Better Grounding Point: Start from the Autograder Committees"; code from demos/autograders/autograder_common.py, demos/autograders/demo_committee_of_agents_essay_autograder.py, demos/autograders/demo_committee_of_agents_coding_autograder.py -->
 
 # Autograders
 
@@ -7,7 +7,7 @@ A manager agent delegates to specialist reviewers, each a worker agent with one 
 Then a grading tool combines their reviews into a typed grade against a rubric.
 This tutorial reads the two committees and the helper file they share.
 The essay committee checks facts against course materials.
-The coding committee runs the student's tests in a confined child process.
+The coding committee runs the assignment's tests on the student's code in a confined child process.
 In the [learning path](index.md) the autograders come near the end, once the earlier ideas feel familiar.
 They combine a team of agents, retrieval, typed output and a security manager.
 Read [Multi-agent teams](multi-agent.md) first, and see [Grade with a committee of agents](../how-to/grade-with-agents.md) for the short recipe.
@@ -45,7 +45,7 @@ It builds a seat, prints what each seat and the manager's scheduler do, and file
 - **Labelled output.** `watch_seat` subscribes to one seat's bus and labels each line with the seat's name. It prints each tool call and its result, each `PlannerParseErrorEvent` and each `LoopGuardTrippedEvent`.
 - **The schedule.** `show_schedule` prints each `ToolBatchScheduledEvent` of the manager: how the executor grouped one turn's calls, `PARALLEL` or `sequential`, with each group's side effect.
 - **Filing from typed output.** `CaseClerk.file_result` reads the typed `output` of each `ToolCallPostEvent`. A `WorkerSummaryResult` from a reviewer is saved as that seat's file in the case folder. A `GradeResult` from the grading tool is kept as the grade. Nothing is parsed out of the text the model read.
-- **The score.** `score_line` prints the grade's `final_score` out of the sum of each criterion's `max_score`. `format_report` writes the overall feedback and one line per criterion.
+- **The score.** `score_line` gives the grade's `final_score` out of the sum of each criterion's `max_score`. `format_report` gives the report text: the overall feedback and one line per criterion.
 
 ## Grade essays
 
@@ -74,7 +74,7 @@ With no arguments it grades three built-in essays against built-in course materi
 
 ### What to look for
 
-- **A case folder per essay.** `write_case_folder` writes `essay.txt` and `rubric.txt` into a temporary folder. Every tool is rooted there and reads files by relative path, so no tool input carries the essay itself. The committee sees only labels such as `Essay 1`, so a file name cannot bias a reviewer.
+- **A case folder per essay.** `write_case_folder` writes `essay.txt` and `rubric.txt` into a temporary folder. Every tool that reads a file is rooted there and takes a relative path, so no tool input carries the essay itself. The committee sees only labels such as `Essay 1`, so a file name cannot bias a reviewer.
 - **Course materials to search.** `setup_knowledge_base` chunks the materials with `DocumentProcessor` and embeds them into an in-memory `ChromaDBVectorStore` with a `SentenceTransformerEmbedder`. The fact checker gets a `ReadFileTool` and a `RAGQueryTool` over a `SimpleRetriever`. It sits on the committee only when course materials are given.
 - **Reviews in parallel.** Each reviewer's `WorkerAgentTool` declares `side_effect=SideEffect.READ_ONLY`. So when the manager delegates the fact check and the style review in one turn, `show_schedule` prints them as one `PARALLEL` group. The content analyst runs after them and reads their reviews.
 - **The grade.** `GradeEssayFromRubricTool(llm, case)` reads the files `GRADE_INPUT` names and asks its model for a grade. It returns a `GradeResult` holding a validated `FinalGrade`, whose total is computed from the criterion scores. The tool declares `SideEffect.EXTERNAL`, so it runs alone.

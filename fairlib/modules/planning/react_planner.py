@@ -1,11 +1,11 @@
 # fairlib/modules/planning/react_planner.py
-"""The ReAct planner: one class whose reply format and per-turn count are settings.
+"""The ReAct planner: one class whose reply format and per-turn count are constructor keywords.
 
 ReActPlanner drives the ReAct loop for every configuration: it merges the
 mandatory format instructions its reader depends on into the prompt
 builder, attaches the tool catalog, builds the message list, invokes the
-LLM, and reads the reply or raises PlannerParseError. Two settings, fixed
-when the planner is built, choose what a reply looks like:
+LLM, and reads the reply or raises PlannerParseError. Two constructor
+keywords, fixed when the planner is built, choose what a reply looks like:
 
     reply_format: ReplyFormat.JSON_ACTION (the default) asks for one JSON
         object; ReplyFormat.KEY_VALUE asks for the Thought:, Action:,

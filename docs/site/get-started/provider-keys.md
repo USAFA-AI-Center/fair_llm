@@ -1,4 +1,4 @@
-<!-- guide: ch13 "Installing fairlib and Running the Demos", sections "The Package and Its Demos", "Settings, Environment Variables and Credentials", "Three Good First Modifications"; ch05 "Core Framework Modules (A Deep Dive)", section "The Gateway to the World: The Model Abstraction Layer (modules/mal/)"; ch01 "The FAIR Agentic Framework Explained", section "The Anatomy of a fairlib Agent"; key names from fairlib/config/settings.yml and fairlib/core/config_schemas.py -->
+<!-- guide: ch12 "Installing fairlib and Running the Demos", sections "The Package and Its Demos", "Settings, Environment Variables and Credentials", "Three Good First Modifications"; ch05 "Core Framework Modules (A Deep Dive)", section "The Gateway to the World: The Model Abstraction Layer (modules/mal/)"; ch01 "The FAIR Agentic Framework Explained", section "The Anatomy of a fairlib Agent"; key names from fairlib/config/settings.yml and fairlib/core/config_schemas.py -->
 
 # Provider keys
 

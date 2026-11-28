@@ -147,17 +147,32 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 class PlanStep(BaseModel):
-    """Represents a single, executable step in a larger plan."""
-    step_id: int = Field(..., description="A unique sequential identifier for this step, starting from 1.")
-    description: str = Field(..., description="A natural language description of what this step accomplishes.")
-    tool_name: str = Field(..., description="The name of the tool to be executed for this step.")
-    tool_input: Dict[str, Any] = Field(..., description="The arguments for the tool, provided as a dictionary.")
-    output_variable: Optional[str] = Field(None, description="The variable name to store the output of this step, for use in later steps.")
+    """A single, executable step in a larger plan."""
+    step_id: int = Field(
+        description="A unique number for this step, from 1."
+    )
+    description: str = Field(
+        description="What this step accomplishes."
+    )
+    tool_name: str = Field(
+        description="The name of the tool this step runs."
+    )
+    tool_input: Dict[str, Any] = Field(
+        description="The arguments for the tool."
+    )
+    output_variable: Optional[str] = Field(
+        None,
+        description="A name later steps use for the output.",
+    )
 
 class ExecutionPlan(BaseModel):
-    """Represents a complete, multi-step plan to achieve a user's goal."""
-    goal: str = Field(..., description="The original, high-level goal this plan is designed to achieve.")
-    steps: List[PlanStep] = Field(..., description="The ordered list of steps to be executed.")
+    """A complete, multi-step plan for a user's goal."""
+    goal: str = Field(
+        description="The user's original, high-level goal."
+    )
+    steps: List[PlanStep] = Field(
+        description="The steps, in the order they run."
+    )
 \end{lstlisting}
 
 The plan loop in Step 4 runs the steps in \texttt{step\_id} order. A later
@@ -182,45 +197,49 @@ Here is what the core of the instructions might look like:
 \begin{lstlisting}[language={}]
 # --- ROLE AND GOAL ---
 
-You are an expert project planner. Your job is to analyze a user's request
-and decompose it into a complete, step-by-step plan. Your output MUST be a
-single, valid JSON object that conforms to the output schema below. Use only
+You are an expert project planner. Your job is to analyze
+a user's request and decompose it into a complete,
+step-by-step plan. Your output MUST be a single, valid JSON
+object that conforms to the output schema below. Use only
 the tools listed under available tools.
 
-To use the result of an earlier step, give that step an output_variable and
-write @<output_variable> inside a later step's tool_input text.
+To use the result of an earlier step, give that step an
+output_variable and write @<output_variable> inside a later
+step's tool_input text.
 
 # --- EXAMPLE WORKFLOW ---
 
-User Request: "Research the market cap of Apple and Microsoft, and report which is larger."
+User Request: "Compare the market caps of Apple and
+Microsoft."
 
 {
-    "goal": "Research the market cap of Apple and Microsoft, and report which is larger.",
-    "steps": [
-        {
-            "step_id": 1,
-            "description": "Find the current market cap of Apple Inc.",
-            "tool_name": "market_data",
-            "tool_input": {"query": "current market cap of Apple Inc."},
-            "output_variable": "apple_market_cap"
-        },
-        {
-            "step_id": 2,
-            "description": "Find the current market cap of Microsoft Corporation.",
-            "tool_name": "market_data",
-            "tool_input": {"query": "current market cap of Microsoft Corporation."},
-            "output_variable": "microsoft_market_cap"
-        },
-        {
-            "step_id": 3,
-            "description": "Compare the two market caps and write a final report.",
-            "tool_name": "report_writer",
-            "tool_input": {
-                "text_to_summarize": "@apple_market_cap vs @microsoft_market_cap."
-            },
-            "output_variable": "final_report"
-        }
-    ]
+  "goal": "Compare the market caps of Apple and Microsoft.",
+  "steps": [
+    {
+      "step_id": 1,
+      "description": "Find the market cap of Apple Inc.",
+      "tool_name": "market_data",
+      "tool_input": {"query": "market cap of Apple Inc."},
+      "output_variable": "apple_market_cap"
+    },
+    {
+      "step_id": 2,
+      "description": "Find the market cap of Microsoft.",
+      "tool_name": "market_data",
+      "tool_input": {"query": "market cap of Microsoft"},
+      "output_variable": "microsoft_market_cap"
+    },
+    {
+      "step_id": 3,
+      "description": "Compare the two and write a report.",
+      "tool_name": "report_writer",
+      "tool_input": {
+        "text_to_summarize":
+          "@apple_market_cap vs @microsoft_market_cap."
+      },
+      "output_variable": "final_report"
+    }
+  ]
 }
 \end{lstlisting}
 
@@ -251,31 +270,40 @@ catalog and the schema. It calls the model once and returns a validated
 # plan_generator.py
 import json
 
-from fairlib import ChatModel, Message, PromptBuilder, ToolRegistry
-from plan_types import ExecutionPlan  # The schema defined above
+from fairlib import (ChatModel, Message, PromptBuilder,
+                     ToolRegistry)
+from plan_types import ExecutionPlan  # The schema above
 
 class PlanGenerator:
-    def __init__(self, llm: ChatModel, registry: ToolRegistry, instructions: str):
+    def __init__(self, llm: ChatModel,
+                 registry: ToolRegistry, instructions: str):
         self.llm = llm
         self.registry = registry
         self.instructions = instructions
 
-    async def generate(self, user_request: str) -> ExecutionPlan:
-        """Ask the model for a whole plan and validate it against ExecutionPlan."""
+    async def generate(
+        self, user_request: str
+    ) -> ExecutionPlan:
+        """Ask for a whole plan and validate it."""
         catalog = PromptBuilder()
         catalog.add_tool_registry(self.registry)
-        schema = json.dumps(ExecutionPlan.model_json_schema())
+        schema = json.dumps(
+            ExecutionPlan.model_json_schema()
+        )
+        tools = catalog.render_tool_catalog()
         prompt = (
             f"{self.instructions}\n\n"
-            f"# --- AVAILABLE TOOLS ---\n{catalog.render_tool_catalog()}\n\n"
+            f"# --- AVAILABLE TOOLS ---\n{tools}\n\n"
             f"# --- OUTPUT SCHEMA ---\n{schema}\n\n"
             f"User Request: {user_request}"
         )
-        reply = await self.llm.ainvoke([Message.user(prompt)])
+        messages = [Message.user(prompt)]
+        reply = await self.llm.ainvoke(messages)
         text = reply.text
         if "```json" in text:
             text = text.split("```json")[1].split("```")[0]
-        # A reply that does not match the schema raises pydantic's ValidationError.
+        # A reply that does not match the schema raises
+        # pydantic's ValidationError.
         return ExecutionPlan.model_validate_json(text)
 \end{lstlisting}
 
@@ -315,20 +343,29 @@ import re
 from fairlib import Action, Taint, ToolExecutor
 from plan_types import ExecutionPlan
 
-async def execute_plan(plan: ExecutionPlan, executor: ToolExecutor) -> str:
+async def execute_plan(
+    plan: ExecutionPlan, executor: ToolExecutor
+) -> str:
     outputs = {}  # Results like {"apple_market_cap": "..."}
     observation = ""
     async with executor.run():
-        for step in sorted(plan.steps, key=lambda s: s.step_id):
+        steps = sorted(plan.steps, key=lambda s: s.step_id)
+        for step in steps:
             tool_input = {
-                key: re.sub(r"@(\w+)", lambda m: outputs[m[1]], value)
+                key: re.sub(r"@(\w+)",
+                            lambda m: outputs[m[1]], value)
                 if isinstance(value, str) else value
                 for key, value in step.tool_input.items()
             }
-            # A step that reads an earlier observation runs as untrusted.
-            taint = Taint.UNTRUSTED if tool_input != step.tool_input else Taint.UNKNOWN
+            # A step that reads an earlier observation
+            # runs as untrusted.
+            taint = (Taint.UNTRUSTED
+                     if tool_input != step.tool_input
+                     else Taint.UNKNOWN)
+            action = Action(tool_name=step.tool_name,
+                            tool_input=tool_input)
             [result] = await executor.aexecute_batch(
-                [Action(tool_name=step.tool_name, tool_input=tool_input)], taint=taint
+                [action], taint=taint
             )
             if not result.succeeded:
                 raise result.error
@@ -350,10 +387,13 @@ from plan_executor import execute_plan
 from plan_generator import PlanGenerator
 
 async def plan_and_execute(
-    llm: ChatModel, registry: ToolRegistry, instructions: str, request: str
+    llm: ChatModel, registry: ToolRegistry,
+    instructions: str, request: str,
 ) -> str:
-    plan = await PlanGenerator(llm, registry, instructions).generate(request)
-    print(plan.model_dump_json(indent=2))  # Inspect the plan before it runs
+    generator = PlanGenerator(llm, registry, instructions)
+    plan = await generator.generate(request)
+    # Inspect the plan before it runs.
+    print(plan.model_dump_json(indent=2))
     return await execute_plan(plan, ToolExecutor(registry))
 \end{lstlisting}
 

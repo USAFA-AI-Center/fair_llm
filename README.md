@@ -47,8 +47,8 @@ pip install "fair-llm[anthropic]"     # + AnthropicAdapter
 pip install "fair-llm[gemini]"        # + GeminiAdapter
 pip install "fair-llm[local]"         # + HuggingFaceAdapter (local models)
 pip install "fair-llm[grammar]"       # + constrained decoding for local models
-pip install "fair-llm[rag]"           # + vector stores, embedders, rerankers
-pip install "fair-llm[documents]"     # + DocumentProcessor (PDF, Office, images)
+pip install "fair-llm[rag]"           # + Chroma and FAISS stores, sentence-transformers
+pip install "fair-llm[documents]"     # + DocumentProcessor (PDF, Office, OCR)
 pip install "fair-llm[mcp]"           # + Model Context Protocol client and server
 pip install "fair-llm[math]"          # + AdvancedCalculusTool
 pip install "fair-llm[code]"          # + CodeExecutionTool (pytest)

@@ -153,7 +153,7 @@ async def main() -> int:
         print(f"\nBrave Search connected at {sse_url}")
         print_tools_by_source(registry, brave)
 
-        print("\nLoading LLM (Qwen2.5-14B)...")
+        print(f"\nLoading {MODEL_NAME} via the HuggingFaceAdapter...")
         llm = ChatModel(HuggingFaceAdapter(MODEL_NAME, do_sample=False))
 
         bus = AgentEventBus()

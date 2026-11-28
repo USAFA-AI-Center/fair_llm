@@ -17,8 +17,6 @@ to read this chapter is as a maturity ladder.
   discovery, and more distributed communication contracts.
 \end{enumerate}
 
-That sequence keeps the chapter beginner-friendly. It still gives advanced
-readers a path toward larger architectures.
 
 Most early fairlib examples are compact on purpose. A single agent handles a
 query, or a manager delegates work to a few workers inside one process. That is
@@ -117,14 +115,17 @@ async def main() -> None:
     for agent_id in ("planner", "coder", "reviewer"):
         await mail.aregister_agent(agent_id)
 
-    ready = Message.user("The draft is ready.", metadata={"sender_id": "coder"})
+    ready = Message.user("The draft is ready.",
+                         metadata={"sender_id": "coder"})
     await mail.asend_message("reviewer", ready)
-    green = Message.user("The build is green.", metadata={"sender_id": "planner"})
+    green = Message.user("The build is green.",
+                         metadata={"sender_id": "planner"})
     await mail.abroadcast(green, sender_id="planner")
 
     message = await mail.areceive_message("reviewer")
     while message is not None:
-        print(f"{message.metadata['sender_id']}: {message.text}")
+        sender = message.metadata["sender_id"]
+        print(f"{sender}: {message.text}")
         message = await mail.areceive_message("reviewer")
 
 
@@ -182,15 +183,20 @@ async def run_team(llm: ChatModel) -> None:
     analyst = SimpleAgent(
         llm,
         ReActPlanner(llm, registry),
-        role_description="Analyst: works out one math question with a calculator.",
+        role_description=(
+            "Analyst: works out one math question with a "
+            "calculator."
+        ),
     )
     analyst_tool = WorkerAgentTool(
-        analyst, name="analyst", description=analyst.role_description
+        analyst, name="analyst",
+        description=analyst.role_description,
     )
 
     mail = InMemoryCommunicator()
     manager = build_worker_manager(
-        llm, [analyst_tool], communicator=mail, parent_agent_id="manager"
+        llm, [analyst_tool], communicator=mail,
+        parent_agent_id="manager",
     )
     print("Manager:", await manager.arun("What is 37 * 43?"))
 
@@ -255,11 +261,13 @@ scopes each one to its own channel, for example its own key prefix. The listing
 runs the suite over the shipped class. Put your own class in its place.
 
 \begin{lstlisting}[language=Python]
-from fairlib import CommunicatorCase, InMemoryCommunicator, check_conformance
+from fairlib import (CommunicatorCase, InMemoryCommunicator,
+                     check_conformance)
 
 
 async def prove_communicator() -> None:
-    report = await check_conformance(CommunicatorCase(make=InMemoryCommunicator))
+    case = CommunicatorCase(make=InMemoryCommunicator)
+    report = await check_conformance(case)
     print(report.render())
 \end{lstlisting}
 
@@ -310,11 +318,13 @@ goes back to the sender the message names.
 \begin{lstlisting}[language=Python]
 import asyncio
 
-from fairlib import AbstractAgent, AbstractCommunicator, FairlibError, Message
+from fairlib import (AbstractAgent, AbstractCommunicator,
+                     FairlibError, Message)
 
 
 async def listen(
-    agent: AbstractAgent, mail: AbstractCommunicator, agent_id: str, rounds: int
+    agent: AbstractAgent, mail: AbstractCommunicator,
+    agent_id: str, rounds: int,
 ) -> None:
     await mail.aregister_agent(agent_id)
     for _ in range(rounds):
@@ -329,7 +339,9 @@ async def listen(
             continue
         sender = message.metadata.get("sender_id")
         if isinstance(answer, str) and sender is not None:
-            reply = Message.user(answer, metadata={"sender_id": agent_id})
+            reply = Message.user(
+                answer, metadata={"sender_id": agent_id}
+            )
             await mail.asend_message(sender, reply)
 \end{lstlisting}
 

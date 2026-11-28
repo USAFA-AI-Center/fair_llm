@@ -1,4 +1,4 @@
-<!-- guide: ch12 "The Horizon - Present Power and Future Potential", section "What fairlib Already Does Well"; ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "What the Executor Does Around Every Call", "A Tool Builder Checklist"; ch05 "Core Framework Modules (A Deep Dive)", section "The Architectural Heart: core/interfaces/"; ch13 "Installing fairlib and Running the Demos", section "What Each Demo Family Needs"; code from demos/conformance/demo_tool_conformance.py, demos/conformance/demo_vector_store_conformance.py -->
+<!-- guide: ch13 "The Horizon - Present Power and Future Potential", section "What fairlib Already Does Well"; ch11 "The Agent's Toolkit: Building and Integrating Tools", sections "What the Executor Does Around Every Call", "A Tool Builder Checklist"; ch05 "Core Framework Modules (A Deep Dive)", section "The Architectural Heart: core/interfaces/"; ch12 "Installing fairlib and Running the Demos", section "What Each Demo Family Needs"; code from demos/conformance/demo_tool_conformance.py, demos/conformance/demo_vector_store_conformance.py -->
 
 # Conformance
 
@@ -7,7 +7,7 @@ Every interface ships a conformance suite.
 You declare a case for your component, and `check_conformance` runs the suite and returns a report.
 The report shows whether your component keeps the contract, before an agent depends on it.
 This tutorial reads two demos.
-The first proves a tool and a broken twin of it.
+The first proves a tool, then shows a broken twin fail the suite.
 The second proves a vector store written in plain Python, then searches it from an agent.
 In the [learning path](index.md) this is the last page: you can write the parts fairlib runs, and prove them.
 The [Prove a tool](../concepts/tools.md#prove-a-tool) section explains the tool suite, and [Run conformance](../how-to/run-conformance.md) is the short recipe.
@@ -51,10 +51,10 @@ python demos/conformance/demo_tool_conformance.py
 
 - **A typed failure.** `UnitConverterTool.acall` raises `ToolInvocationError` with the kind `VALIDATION` for a unit it does not know. That is the typed way a tool reports a failure.
 - **The case.** `build_case` sets the fields of `ToolCase` this tool needs. `make` builds a fresh tool for each check. `example_input` must succeed, and its observation must contain `expected_fragment`. `failing_input` must be refused on the typed channel. `parallel_inputs` run at once and must each get their own answer. `watched_root` is a folder this `READ_ONLY` tool must leave untouched. The case also names the time bound, the report's name and the security manager its calls go through.
-- **One call, one report.** `check_conformance(case)` is awaited inside the demo's event loop. It runs every check and returns a `ConformanceReport`, and it never raises. `report.render()` prints one line per check: passed, failed, not applicable or not observed. The first report's header says `conforms`.
+- **One call, one report.** `check_conformance(case)` is awaited inside the demo's event loop. It runs every check and returns a `ConformanceReport`. No check raises: a failure is a finding. `report.render()` prints one line per check: passed, failed, not applicable or not observed. The first report's header says `conforms`.
 - **The twin fails one row.** `ErrorStringConverterTool` returns `Error: unknown unit ...` as a normal result. Its report holds one failure, the `typed_failure` row: the failing input produced an observation instead of a `ToolInvocationError`.
 - **The last row.** `runs_with_partners` runs the tool inside a `SimpleAgent` run, with the suite's own minimal partners.
-- **The tool in an agent.** `build_agent` registers the working tool and runs one question. Its executor holds the same `SECURITY_MANAGER` the suite used.
+- **The tool in an agent.** `build_agent` registers the working tool, and `main` asks one question. Its executor holds the same `SECURITY_MANAGER` the suite used.
 
 ## Prove a vector store
 
@@ -90,7 +90,7 @@ python demos/conformance/demo_vector_store_conformance.py
 
 | Demo | What it teaches |
 |---|---|
-| [`demo_chat_model_conformance.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/demos/conformance/demo_chat_model_conformance.py) | `ModelAdapterCase` proves an adapter: `make` wires it for each `ModelScenario`, here a stand-in for generation under the real tokenizer, and `cannot_happen` states what a local model has no such thing as. `probe_live_adapter` makes three real calls on the model; it is no part of the suite. `ConformanceReport` and `ConformanceFinding` are typed data. |
+| [`demo_chat_model_conformance.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/demos/conformance/demo_chat_model_conformance.py) | `ModelAdapterCase` proves an adapter: `make` wires it for each `ModelScenario`, here a stand-in for generation under the real tokenizer, and `cannot_happen` names the scenarios a local model cannot have, such as a bill. `probe_live_adapter` makes three real calls on the model; it is no part of the suite. `ConformanceReport` and `ConformanceFinding` are typed data. |
 | [`demo_input_screen_conformance.py`](https://github.com/USAFA-AI-Center/fair_llm/blob/main/demos/conformance/demo_input_screen_conformance.py) | An input screen of your own, `refuse_ssn`, passed as `SecurityManager(input_screen=)`. `InputScreenCase` and `check_conformance` prove it, and the demo branches on each finding's `CheckStatus` member. Then `arun` raises `InvalidAgentInputError` for a request the screen rejects, and no run starts. |
 
 ## Try this next

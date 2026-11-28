@@ -1,4 +1,4 @@
-<!-- guide: ch01 "How It Works: The ReAct Cycle in Action", "Getting Started: Your First fairlib Agent", "Try This Next"; ch02 "How to Read This Chapter Like a Builder", "Try This Next"; ch13 "Installing fairlib and Running the Demos", sections "Your First 90 Minutes with fairlib", "What Each Demo Family Needs", "demo_single_agent_calculator.py", "demo_advanced_calculator_calculus.py", "Three Good First Modifications"; code from demos/getting_started/demo_single_agent_calculator.py -->
+<!-- guide: ch01 "How It Works: The ReAct Cycle in Action", "Getting Started: Your First fairlib Agent", "Try This Next"; ch02 "How to Read This Chapter Like a Builder", "Try This Next"; ch12 "Installing fairlib and Running the Demos", sections "Your First 90 Minutes with fairlib", "What Each Demo Family Needs", "demo_single_agent_calculator.py", "demo_advanced_calculator_calculus.py", "Three Good First Modifications"; code from demos/getting_started/demo_single_agent_calculator.py -->
 
 # Your first agent
 

@@ -1,4 +1,4 @@
-<!-- guide: ch13 "Installing fairlib and Running the Demos", sections "What Each Demo Family Needs", "Structured Output and Evaluation Demos", "demo_evaluation_grid.py"; ch12 "The Horizon - Present Power and Future Potential", sections "What fairlib Leaves to Your Deployment", "A Sensible Roadmap Toward More Operational Use", "Good Next Projects for Students and Contributors"; code from demos/evaluation/demo_evaluation_grid.py -->
+<!-- guide: ch12 "Installing fairlib and Running the Demos", sections "What Each Demo Family Needs", "Structured Output and Evaluation Demos", "demo_evaluation_grid.py"; ch13 "The Horizon - Present Power and Future Potential", sections "What fairlib Leaves to Your Deployment", "A Sensible Roadmap Toward More Operational Use", "Good Next Projects for Students and Contributors"; code from demos/evaluation/demo_evaluation_grid.py -->
 
 # Evaluation
 
