@@ -1,642 +1,212 @@
-\chapter{Installing FAIR-LLM and Working Through the Demos}
+\chapter{The Horizon - Present Power and Future Potential}
 
+\section{How to Read This Chapter}\label{ch13-how-to-read}
 
-\section{A New Learner's Best Entry Point}\label{ch13-new-learners-entry-point}
+This chapter speaks to three readers. The beginner wants to know what
+fairlib can already do. The builder wants to know what a larger deployment
+still needs. The student or contributor wants to know what to build next. The
+chapter answers all three.
 
-For students and newcomers, this chapter may be the most immediately useful one
-in the entire guide because it turns the architecture into something runnable.
-If earlier chapters answer \emph{what FAIR is}, this chapter answers
-\emph{where should I actually begin?}
+If you are new, read this chapter as reassurance. You do not need to master all
+of agentic engineering before you build something worthwhile. If you are
+already building, read it as a checklist of what remains to harden. If you
+think like an architect, read it as a roadmap from a teachable framework to a
+more operational platform.
 
-A strong beginner path is:
-\begin{enumerate}
-\item get one environment working cleanly,
-\item run one small demo successfully,
-\item read that demo line by line,
-\item change one small thing, and
-\item then move on to the next capability tier.
-\end{enumerate}
+Each section separates two things. One is what fairlib ships today. The other
+is what you would build yourself. Everything you would build plugs into a seam
+fairlib already has: you implement one of its interfaces, declare something on
+a contract, change a setting, or pass a component to a constructor.
 
+\section{What fairlib Already Does Well}\label{ch13-what-fairlib-already-does-well}
 
-This chapter shifts from framework internals to day-one practice. Up to this point,
-this guide has focused on how FAIR is organized, how agents reason, how tools fit
-into the loop, and how more advanced behaviors like RAG, structured output, and
-multi-agent coordination are assembled. That architectural understanding matters,
-but many students and new developers learn fastest when they can install a working
-package, run something concrete, and then trace the code with purpose.
-
-That is exactly what the demos are for.
-
-The demos ship with the framework: the \texttt{demos/} folder of the fair\_llm
-source you install FAIR from holds runnable examples that show how to assemble agents,
-configure models, attach tools, ground agents in documents, serialize
-configurations, and coordinate agent teams. In other words, the demos are not just
-sample files; they are a guided tour of the framework's most important patterns.
-
-This chapter therefore has two jobs. First, it explains how to get a clean,
-working environment ready for the FAIR package and its demos.
-Second, it walks through every major demo script and explains what each one is
-trying to teach. The goal is not simply to tell you \emph{how} to run the demos,
-but to help you understand \emph{why each one exists}, what architectural lesson it
-captures, and which demos you should study first depending on what you want to
-build.
-
-\section{Your First 90 Minutes with FAIR}\label{ch13-first-90-minutes}
-
-A newcomer often benefits from a very concrete plan. Here is a good first
-session:
-
-\begin{enumerate}
-\item get the environment working and verify imports,
-\item run \texttt{demo\_single\_agent\_calculator.py},
-\item trace the agent assembly from adapter to registry to executor to memory,
-\item change one visible behavior such as the role definition or tool description,
-  and
-\item rerun the demo and observe what changed.
-\end{enumerate}
-
-That sequence is intentionally small. It gives a beginner an early win while
-still teaching the architectural pattern that will reappear throughout the rest
-of the repository.
-
-\section{The Package and Its Demos}
-
-
-For new users, one of the most important things to understand is that the package
-name, the import name, and the demos are related, but they are not the
-same thing.
+By this point in the guide, fairlib should not look like a loose collection of
+agent scripts. It has real strengths. They make it a good framework to learn
+with and a practical one to prototype with.
 
 \begin{itemize}
 \item
-  The installable package is distributed as \texttt{fair-llm}.
+  \textbf{It teaches the right decomposition.} fairlib separates the planner,
+  the prompt builder, the session log, long-term memory, tools, model adapters
+  and orchestration. Each part has one job, so each is easy to reason about.
 \item
-  The Python import surface used in the demos is \texttt{fairlib}, as in
-  \texttt{from fairlib import SimpleAgent, ToolRegistry, SessionLog}.
+  \textbf{Its interfaces are the product.} fairlib keeps its contracts in
+  one folder, \texttt{fairlib/core/interfaces/}. You extend fairlib by
+  implementing one of them, such as \texttt{AbstractTool},
+  \texttt{AbstractVectorStore} or \texttt{AbstractModelAdapter}. Every
+  interface ships a conformance suite in \texttt{fairlib/conformance/}. You
+  declare a case for your component, such as a \texttt{ToolCase}, and
+  \texttt{check\_conformance} runs the suite and returns a report. The report
+  shows whether your component keeps the contract.
 \item
-  The example code lives in the \texttt{demos/} folder of the fair\_llm source,
-  one folder per topic; a demo runs as \texttt{python demos/<folder>/<demo>.py}
-  from the repository root.
+  \textbf{It supports a meaningful capability ladder.} A learner can begin with
+  a one-tool agent. The same mental model carries them to many tools, to worker
+  agents under \texttt{build\_worker\_manager}, to retrieval, to structured
+  output and to MCP tool servers. Nothing learned early has to be unlearned.
+\item
+  \textbf{It is model-agnostic in a useful way.} An agent talks to a
+  \texttt{ChatModel}. The \texttt{ChatModel} drives an adapter. fairlib ships
+  adapters for OpenAI, Anthropic, Gemini, Ollama and HuggingFace. A sixth,
+  \texttt{LoadBalancerAdapter}, talks to a vLLM load manager that spreads
+  requests across GPU nodes. The same agent design runs on any of them.
+\item
+  \textbf{It is observable by design.} Every agent step publishes typed events
+  on an \texttt{AgentEventBus}. Failures are typed errors from
+  \texttt{fairlib/core/errors.py}, so a caller recovers by type. A
+  \texttt{TraceRecorder} turns the events of a run into an
+  \texttt{AgentRunTrace} that you can save and load as JSON.
+\item
+  \textbf{Its demos show real architectural patterns.} The \texttt{demos/}
+  folder of the fair\_llm source covers more than toy chat. It shows worker
+  orchestration (\texttt{demos/multi\_agent/}), committees of agents that grade
+  work (\texttt{demos/autograders/}), answers grounded in documents
+  (\texttt{demos/rag/}) and swapping one model backend for another
+  (\texttt{demos/models/}).
+\item
+  \textbf{It is approachable enough to teach with.} A framework that is modular \emph{and} teachable has more
+  long-term value than one that is only clever.
 \end{itemize}
 
-From a teaching perspective, this keeps the first learning loop simple:
+\section{What fairlib Leaves to Your Deployment}\label{ch13-what-is-still-demo-grade}
 
-\begin{enumerate}
-\item
-  install the framework,
-\item
-  open the \texttt{demos/} folder,
-\item
-  run a demo,
-\item
-  read the code with the architecture from the earlier chapters in mind.
-\end{enumerate}
-
-\section{Recommended Environment Setup}
-
-\subsection{A Practical Python Recommendation}
-
-FAIR requires Python \texttt{3.11} or later; its own CI runs Python
-\texttt{3.12}. The most important habit is to use a dedicated virtual
-environment instead of trying to repair a crowded global Python installation.
-
-\subsection{Framework-Only Installation}
-
-If your immediate goal is simply to verify that FAIR itself can be imported, you can
-install the public package directly before touching the demos. This is useful when
-teaching, troubleshooting, or validating a classroom environment.
-
-\begin{lstlisting}[language=bash,caption={Minimal FAIR package install}]
-pip install --upgrade pip
-pip install fair-llm
-\end{lstlisting}
-
-After installation, a quick smoke test is to open Python and verify that the public
-API imports cleanly:
-
-\begin{lstlisting}[language=Python,caption={Simple import smoke test}]
-from fairlib import SimpleAgent, ToolRegistry, SessionLog, HuggingFaceAdapter
-print("FAIR import succeeded.")
-\end{lstlisting}
-
-This does not yet guarantee that every demo dependency is present, but it confirms
-that the public package itself is available and that the \texttt{fairlib} import
-surface is working as expected.
-
-\subsection{Full Demo Environment Setup}
-
-For the full learning experience, install FAIR from its source, with every
-optional dependency, in its own virtual environment.
-
-\begin{lstlisting}[language=bash,caption={Recommended Linux/macOS setup for the demos}]
-git clone https://github.com/USAFA-AI-Center/fair_llm.git
-cd fair_llm
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -e ".[all]"
-\end{lstlisting}
-
-On Windows, the activation step changes slightly:
-
-\begin{lstlisting}[language=bash,caption={Windows virtual environment activation}]
-python -m venv .venv
-.venv\Scripts\activate
-pip install --upgrade pip
-pip install -e ".[all]"
-\end{lstlisting}
-
-This sequence gives you the demo code beside the framework source it teaches and
-installs FAIR from that source with every optional dependency, so a missing package
-is not what a specific example fails on.
-
-\subsection{Environment Variables and Credentials}
-
-Several demos use local or remote model backends, and a few rely on external
-services. For that reason, a beginner should distinguish between \emph{base setup}
-and \emph{demo-specific credentials}.
+A good framework guide is also honest. fairlib 1.0.0 is a stable public
+contract, and it supports serious ideas. Some deployment needs still sit
+outside what it ships. Each item below names what fairlib ships, what you
+would add, and where your addition plugs in.
 
 \begin{itemize}
 \item
-  Hugging Face based demos require access to hosted models or local model downloads.
-  The recommended approach is to authenticate once using the command-line tool:
-  \texttt{huggingface-cli login}. This stores the token securely at the environment
-  level and requires no changes to any demo script. The \texttt{HuggingFaceAdapter}
-  accepts an optional \texttt{auth\_token} parameter, but the \texttt{HF\_TOKEN}
-  environment variable is the preferred pattern and is what all current demo scripts
-  rely on.
+  \textbf{Execution-heavy workflows may need a harder boundary.} Three
+  shipped tools run programs: \texttt{CodeExecutionTool},
+  \texttt{RunPythonTool} and \texttt{ShellTool}. They run only under a
+  \texttt{ToolExecutor} whose \texttt{SecurityManager} has a workspace that
+  reaches the isolated level. On \texttt{LocalWorkspace}, the isolated child
+  runs on Linux x86\_64, confined by Landlock and seccomp. That is one
+  kernel's boundary. fairlib ships no container or microVM workspace.
+  Where you need one, write it as an \texttt{AbstractWorkspace} and pass it to
+  the \texttt{SecurityManager}.
 \item
-  Demos that rely on OpenAI, Anthropic, or other providers should be treated as
-  environment-driven examples: configure credentials in your shell or a local
-  \texttt{.env} file rather than hard-coding secrets into scripts.
+  \textbf{Sessions persist on one host.} By default an agent's session log
+  lives in the process and is lost when the process ends. fairlib ships two
+  persistent stores behind \texttt{AbstractSessionStore}:
+  \texttt{FileSessionStore} and \texttt{SqliteSessionStore}. Both keep their
+  data on the local disk. A service that runs on many machines needs a store
+  they all share. Write it as one more \texttt{AbstractSessionStore}, over a
+  database server such as Redis or Postgres.
+\item
+  \textbf{Per-user memory is scoped by your application.} fairlib ships three
+  vector stores: \texttt{InMemoryVectorStore}, \texttt{ChromaDBVectorStore}
+  and \texttt{FaissVectorStore}. Long-term memory is
+  \texttt{AbstractLongTermMemory}, and \texttt{VectorLongTermMemory}
+  implements it over any vector store. One store, or one collection, holds one
+  person's memory. Your application gives each user their own. fairlib ships
+  the calls that forget: \texttt{forget} on a long-term memory, and
+  \texttt{adelete} and \texttt{aclear} on a vector store. The forgetting
+  policy, such as when to prune and what to drop, is yours to build.
+\item
+  \textbf{Observability stops at events and traces.} fairlib publishes typed
+  events, records traces, reports token use and cost, and evaluates an agent
+  on a task set with \texttt{arun\_cell}. It ships no exporter to a metrics or
+  tracing backend and no dashboard. To feed one, subscribe a callback with
+  \texttt{AgentEventBus.subscribe\_all} and forward each event.
+\item
+  \textbf{The service layer is yours.} fairlib ships a durable job queue:
+  \texttt{WorkQueue} over an \texttt{AbstractJobStore}, with
+  \texttt{FileJobStore} and \texttt{JobRunner}. It ships no HTTP API and no
+  user accounts. A multi-user product wraps the agent in a service the
+  application writes.
 \end{itemize}
 
-For a classroom or lab environment, this matters because students often confuse a
-package installation problem with a credential problem. They are different. A script
-may import successfully and still fail at runtime because the model backend or search
-service has not been configured.
+That is not a criticism. It is the natural difference between a framework core
+and a finished product platform.
 
-\subsection{Optional Dependencies by Demo Family}
+\section{A Sensible Roadmap Toward More Operational Use}\label{ch13-roadmap-toward-operational-use}
 
-The base \texttt{pip install fair-llm} gets you most of the way there, but certain
-demo families naturally need extra software or services. It is helpful to know this
-before you start.
+If a team wanted to take a fairlib system further, the roadmap is not
+mysterious. Each step builds on a part fairlib already ships.
+
+\begin{enumerate}
+\item
+  \textbf{Stabilize the local patterns first.} Make the single-agent,
+  multi-agent, retrieval and structured-output workflows predictable. Hold
+  final answers to a schema with the validator \texttt{SimpleAgent.arun}
+  accepts, and test each workflow.
+\item
+  \textbf{Trace and evaluate every change.} Record runs with
+  \texttt{TraceRecorder}. A \texttt{ChatModel} built with
+  \texttt{capture\_rendered\_prompt=True} puts the exact prompt in the trace.
+  Write your tasks and checkers, run them with \texttt{arun\_cell}, and
+  compare the reports from \texttt{write\_report} over time.
+\item
+  \textbf{Harden execution boundaries.} Put high-risk tools behind a stronger
+  workspace, such as a container or a microVM. Write it as an
+  \texttt{AbstractWorkspace} and pass it to the \texttt{SecurityManager}.
+\item
+  \textbf{Add shared session and memory infrastructure.} Keep conversation
+  state in a session store, and long-lived user knowledge in each user's
+  long-term memory. For many machines, write an \texttt{AbstractSessionStore}
+  over a server they share. Pass \texttt{ChromaDBVectorStore} a client for a
+  shared Chroma server, or write an \texttt{AbstractVectorStore} for another
+  one.
+\item
+  \textbf{Wrap the framework in a clean service layer.} Invest in an external
+  API and multi-user hosting only after the inner architecture is stable. Run
+  long jobs through \texttt{WorkQueue} and \texttt{JobRunner}, and write an
+  \texttt{AbstractJobStore} that every host can reach.
+\end{enumerate}
+
+This order matters. Many projects fail because they put a system into
+operation before its core behavior is stable.
+
+\section{Good Next Projects for Students and Contributors}\label{ch13-good-next-projects}
+
+Each project below is something you build. Each one names the seam it plugs
+into, so it extends fairlib's architecture instead of fighting it.
 
 \begin{itemize}
 \item
-  \textbf{RAG demos:} these may require packages such as
-  \texttt{chromadb}, \texttt{sentence-transformers}, and FAISS-related
-  dependencies.
+  Build an evaluation set for your own agent. Write one
+  \texttt{AgentBuilder}, declare each task as a \texttt{TaskSpec} with its own
+  \texttt{Checker}, and run them with \texttt{arun\_cell}.
 \item
-  \textbf{Local-model demos:} Hugging Face and Ollama examples may rely on local
-  model downloads, sufficient system memory, and provider-specific runtime tools.
+  Build workers that produce reliable structured results. Give the manager a
+  tool whose \texttt{output\_schema} holds the result, or hold the manager's
+  final answer to a schema with a validator on \texttt{arun}.
 \item
-  \textbf{Load-balancer demos:} these require infrastructure outside the Python
-  script itself, such as a running \texttt{vllm\_load\_manager} and one or more
-  registered inference nodes.
+  Implement a safer execution backend for code-centric workflows, as an
+  \texttt{AbstractWorkspace}.
+\item
+  Build a retrieval pipeline for code, technical documents or course
+  materials. Write a \texttt{Chunker}, an \texttt{AbstractEmbedder}, an
+  \texttt{AbstractVectorStore} or an \texttt{AbstractRetriever}, and prove it
+  with its conformance suite.
+\item
+  Connect real MCP tool servers. \texttt{MCPToolSource} brings a server's tools
+  into a \texttt{ToolRegistry}, and \texttt{MCPServer} offers your fairlib
+  tools to other MCP clients.
+\item
+  Build a teaching visualization of the agent loop. Read a saved
+  \texttt{AgentRunTrace}, or subscribe to the \texttt{AgentEventBus} and draw
+  each step as it happens.
 \end{itemize}
 
-The main practical lesson is simple: when a demo introduces a new capability, ask
-what that capability depends on. A RAG demo depends on document processing,
-embedding, and vector storage. A load-balanced demo depends on external serving
-infrastructure. Thinking this way helps students debug systematically instead of
-treating every failure as a mystery.
-
-\section{How to Approach the Demos as a Learner}
-
-The demos are best understood as a progression rather than as a random pile
-of scripts. A new user should generally work in the following order:
-
-\begin{enumerate}
-\item
-  Start with a \emph{single-agent, single-tool} example.
-\item
-  Move to \emph{single-agent, multi-tool} examples.
-\item
-  Study \emph{model abstraction} and backend-swapping examples.
-\item
-  Move into \emph{multi-agent orchestration} examples.
-\item
-  Then study \emph{RAG}, \emph{structured output}, and \emph{evaluation}
-  patterns.
-\end{enumerate}
-
-This order matters. A learner who jumps directly into the autograders or the
-multi-agent teams may see too many moving pieces at once. By contrast, a learner
-who first understands how a single \texttt{SimpleAgent} is assembled will later be
-able to recognize that many larger demos are simply combinations of the same core
-primitives: an LLM, a planner, memory, a tool registry, and a run loop.
-
-
-
-\section{A Demo Difficulty Ladder}\label{ch13-demo-difficulty-ladder}
-
-Not every demo should be a learner's first stop. The repository becomes much
-friendlier if you sort the scripts into a rough difficulty ladder.
-
-\begin{itemize}
-\item
-  \textbf{Tier 1 -- First contact:}
-  \texttt{demo\_single\_agent\_calculator.py}
-  and \texttt{demo\_advanced\_calculator\_calculus.py}.
-\item
-  \textbf{Tier 2 -- Understanding configuration and backend swapping:}
-  \texttt{persistence/demo\_save\_load\_single\_agent.py},
-  \texttt{persistence/demo\_save\_load\_multi\_agent.py},
-  \texttt{demo\_request\_shape\_across\_routes.py}, and the Hugging Face / load-balancer
-  variants.
-\item
-  \textbf{Tier 3 -- Architectural growth:}
-  \texttt{demo\_worker\_fanout.py},
-  \texttt{demo\_rag\_from\_documents.py},
-  \texttt{demo\_faiss\_rag\_from\_readme.py}, and
-  \texttt{demo\_arun\_validator.py}.
-\item
-  \textbf{Tier 4 -- Richer, more integrated examples:}
-  the autograder committees and the MCP-backed research demos.
-\end{itemize}
-
-That ordering keeps a newcomer from encountering five ideas at once before they
-have even traced one complete agent loop.
-
-\section{Foundational Single-Agent Demos}
-
-\subsection{\texttt{demo\_single\_agent\_calculator.py}}
-
-\textbf{Focus.} This is one of the best starting points in the entire repository.
-It shows how to build a single FAIR agent around one tool, a session log,
-a planner, and a language model adapter. If a student wants to answer the question,
-``What is the smallest complete FAIR agent that still feels real?'' this is the
-demo to study first.
-
-\textbf{What it teaches.} The script walks through the essential anatomy of a
-basic FAIR application: instantiate an LLM, register a tool in a
-\texttt{ToolRegistry}, wrap that registry in a \texttt{ToolExecutor}, attach a
-ReAct-style planner, and finally assemble the
-whole system into a \texttt{SimpleAgent}. The interactive loop at the end makes the
-architecture easy to feel in practice. The code is intentionally straightforward,
-which makes it ideal for classroom walkthroughs and first modifications.
-
-\textbf{Why it matters.} Nearly every more advanced demo in the repository builds on
-this same pattern. Even when the scenario becomes more elaborate, the central logic
-still comes back to the same question: what model is reasoning, what tools are
-available, what memory is carried forward, and what planner is producing the next
-action?
-
-\subsection{\texttt{demo\_advanced\_calculator\_calculus.py}}
-
-\textbf{Focus.} This demo extends the basic calculator pattern into a more capable
-mathematical assistant. Instead of stopping with arithmetic, it introduces symbolic
-calculus and shows how a single agent can coordinate multiple tools inside one
-reasoning loop.
-
-\textbf{What it teaches.} The script combines the built-in
-\texttt{SimpleCalculatorTool} with an \texttt{AdvancedCalculusTool}. It also customizes
-the planner's role definition so the agent is explicitly framed as a mathematical
-assistant that should reason step-by-step and choose tools carefully. For a learner,
-this is important because it demonstrates that FAIR is not only about wiring
-components together; it is also about shaping agent behavior through prompt design,
-role definition, and tool selection. Symbolic input such as \texttt{d/dx} or the
-integral sign reaches the agent as typed: the model reads the notation and fills the
-calculus tool's fields (the operation, the expression, the variable and, for a definite
-integral, the bounds), so the demo needs no preprocessing of its own.
-
-\textbf{Why it matters.} This is a good second demo after the simple calculator,
-because it teaches how to move from ``one agent, one tool'' to ``one agent, many
-capabilities'' without changing the overall architectural pattern.
-
-\subsection{\texttt{persistence/demo\_save\_load\_single\_agent.py}}
-
-\textbf{Focus.} This script is about reproducibility. It shows that a saved file
-\emph{is} the agent: edit the file and the agent loaded from it changes.
-
-\textbf{What it teaches.} New developers often focus only on getting an agent to run
-once. This demo instead teaches the next important habit: making an agent
-\emph{portable}. The script builds a calculator agent with a one-sentence role, asks
-it ``What is 25 times 4?'', and saves it with \texttt{save\_agent\_config(agent,
-path)} to a YAML file in \texttt{demos/persistence/outputs/}. It prints the two
-sections a person edits: \texttt{agent} (the tools, the step limit, the planner) and
-\texttt{prompts.content} (the role, format instructions and examples). It then
-changes the role in the file to one that answers in English words, the way a person
-would in an editor, loads the file with \texttt{load\_agent(path, llm)}, and asks the
-same question. The first answer is \texttt{100}; the loaded agent answers
-\texttt{one hundred}.
-
-\textbf{The saved file.} The file format follows the path's suffix: a
-\texttt{.yaml} or \texttt{.yml} path writes YAML and any other path writes JSON.
-\texttt{prompts.rendered} is the full prompt as the model saw it, kept for reading
-and diffing; load builds the prompt from \texttt{prompts.content} and never uses it.
-The \texttt{model} section records the model the agent ran on; load uses the model
-instance you pass. The format is shared with the \texttt{fair\_prompt\_optimizer}
-tool, so configurations produced here can flow into an optimization workflow and
-back.
-
-\textbf{Why it matters.} As soon as a project involves more than one developer---or a
-student wants to preserve an agent for later experimentation---the saved file
-becomes the thing that is shared, versioned, and evaluated. This demo helps learners
-see agent definitions as assets, not just ephemeral Python objects.
-
-\subsection{\texttt{persistence/demo\_save\_load\_multi\_agent.py}}
-
-\textbf{Focus.} A whole team is one file. A manager delegates to a Calculator worker
-(\texttt{SimpleCalculatorTool}) and a Calculus worker (\texttt{AdvancedCalculusTool},
-which needs the \texttt{math} extra), joined by \texttt{build\_worker\_manager} with
-\texttt{WorkerAgentTool}s.
-
-\textbf{What it teaches.} \texttt{save\_multi\_agent\_config(manager, path)} writes
-the manager and every worker to one YAML file; each worker sits under
-\texttt{manager.workers} by name, with its description, its tools and its own
-prompts. The demo prints that outline rather than the whole file, then rebuilds the
-team with \texttt{load\_multi\_agent(path, llm)}. One \texttt{ToolCallPostEvent}
-subscriber on the loaded manager prints each delegation: the worker, the task it was
-given, and what came back. The arithmetic question goes to the Calculator and the
-derivative question to the Calculus worker.
-
-\textbf{Which tools a file can name.} A file records each tool by its class name and
-load builds it with no arguments, so by default a file may name the shipped tools
-that build that way: \texttt{SimpleCalculatorTool} and \texttt{AdvancedCalculusTool}.
-A tool of your own is loaded through \texttt{AgentFactory(llm, tool\_classes=\{...\})},
-which lists every class a file may build.
-
-\section{Model Abstraction and Backend-Swapping Demos}
-
-\subsection{\texttt{demo\_huggingface\_adapter.py}}
-
-\textbf{Focus.} This demo steps below the ``complete agent'' level and looks directly
-at the Hugging Face adapter itself. It is a guided tour of the model abstraction
-layer from the perspective of a developer who wants to understand how FAIR talks to a
-specific backend.
-
-\textbf{What it teaches.} The script wraps the adapter in a \texttt{ChatModel}, then
-demonstrates one reply through \texttt{ainvoke} and one streamed reply through
-\texttt{astream}. It is especially useful for students who want to separate two ideas
-that are often conflated: the model adapter and the agent built on top of it. FAIR
-can drive a model adapter from a planner-driven agent, but that does not mean the
-adapter itself is mysterious. This demo makes that layer visible.
-
-\textbf{Why it matters.} If you ever need to troubleshoot a model-specific issue,
-compare generation behaviors, or learn the low-level interface before introducing
-planning and tools, this is an excellent place to work.
-
-\subsection{\texttt{demo\_request\_shape\_across\_routes.py}}
-
-\textbf{Focus.} This demo shows one of the clearest advantages of FAIR's model
-abstraction layer: the same agent runs across multiple models, and every provider
-receives the same request shape.
-
-\textbf{What it teaches.} The script builds the same calculator agent around a
-Hugging Face model, an Ollama model and, when a Gemini key is set, a Gemini model,
-and gives each one the same question. Only the function that constructs the
-adapters names a provider; the agent code sees one type, ChatModel. This is
-pedagogically useful because it isolates the variable you care about---the
-model---while keeping the surrounding agent structure constant. Students compare each
-route's answer and run time, then read the role sequence each provider received and
-the exact prompt the local models read.
-
-\textbf{Why it matters.} In real development, model selection is rarely settled once
-and forever. Teams compare options. They benchmark. They trade off size, cost,
-quality, and deployment constraints. This demo makes that workflow concrete.
-
-\subsection{\texttt{demo\_load\_balancer\_adapter.py}}
-
-\textbf{Focus.} This script talks to a centralized load-balanced inference service
-rather than a directly instantiated local adapter. It asks one question through
-\texttt{ainvoke} and a follow-up through \texttt{astream}.
-
-\textbf{What it teaches.} The architectural lesson here is subtle and important:
-code built on a model does not need to be entangled with the serving topology
-underneath it. The calls read the same as on every other model. What changes is the
-adapter that connects them to inference. This helps learners see why a clean model
-abstraction layer matters operationally. A classroom laptop, a lab GPU server, and a
-distributed vLLM backend can all be addressed through the same broader agent
-construction pattern.
-
-\textbf{Why it matters.} This demo is valuable for teams moving from single-machine
-experimentation toward shared serving infrastructure.
-
-\section{Multi-Agent Coordination Demos}
-
-\subsection{\texttt{demo\_worker\_fanout.py}}
-
-\textbf{Focus.} This is the clearest introductory demo for multi-agent work in the
-repository. It constructs a manager agent and a small team of workers, each with a
-sharply defined role.
-
-\textbf{What it teaches.} The worker agents are regular FAIR agents with limited
-responsibilities and limited tools, each wrapped in a \texttt{WorkerAgentTool}. The
-manager is a plain \texttt{SimpleAgent} built by \texttt{build\_worker\_manager}: it
-reads the workers from its rendered tool catalog, breaks the user request into
-subtasks, and delegates them as ordinary tool calls instead of solving the whole task
-itself. Independent delegations declared \texttt{READ\_ONLY} run concurrently. For students, this is a foundational
-pattern: instead of imagining ``one super-agent that knows everything,'' FAIR allows
-you to build teams of narrow, focused agents.
-
-\textbf{Why it matters.} This demo is a bridge between basic ReAct systems and more
-sophisticated agentic applications. Once you understand this one, many of the more
-advanced committee-style examples become much easier to read.
-
-\subsection{\texttt{demo\_multi\_agent\_load\_balancer.py}}
-
-\textbf{Focus.} Whereas \texttt{demo\_worker\_fanout.py} teaches delegation, this demo
-teaches scale. It launches multiple FAIR agents concurrently while they all share
-a common load-balanced vLLM backend.
-
-\textbf{What it teaches.} Architecturally, the demo makes a distinction between
-\emph{agent concurrency} and \emph{model-serving concurrency}. The Python side uses
-\texttt{asyncio} to run multiple agents in parallel, while the inference side uses a
-central \texttt{vllm\_load\_manager} and one or more registered nodes. This is a very
-useful mental shift for intermediate developers: once you have more than one agent
-or more than one user, infrastructure questions matter. How is load distributed?
-What happens when several agents request inference at once? Where is the bottleneck?
-
-\textbf{Why it matters.} It is a strong example for labs, classrooms, or internal
-services where many FAIR-driven tasks may need to share a common backend.
-
-\section{Knowledge-Grounded and RAG Demos}
-
-\subsection{\texttt{demo\_rag\_from\_documents.py}}
-
-\textbf{Focus.} This is the introductory RAG demo in the repository. It shows how to
-ground an agent in local documents so the model can answer questions with
-project-specific knowledge instead of relying only on its pretrained weights.
-
-\textbf{What it teaches.} The script follows the classic RAG pipeline cleanly:
-load a document, split it into chunks, embed the chunks, store them in a vector
-store, then expose retrieval as a tool the agent can use when it needs relevant
-context. Because the demo is modular, it also reinforces an important FAIR lesson:
-RAG is not one magical object. It is a composition of a loader, a splitter, an
-embedder, a store, a retriever, and an agent that knows how to use retrieval.
-
-\textbf{Why it matters.} This is the demo to read when a student first asks,
-``How do I make the agent know \emph{my} documents?'' It is one of the most practical
-patterns in real-world agentic work.
-
-\subsection{\texttt{demo\_faiss\_rag\_from\_readme.py}}
-
-\textbf{Focus.} This script is a more advanced RAG example. It mirrors the earlier
-RAG demo in purpose, but changes important implementation details so students can
-see how different memory and retrieval choices affect the overall design.
-
-\textbf{What it teaches.} Instead of using the simpler introductory path, this demo
-uses the \texttt{DocumentProcessor}, stores vectors in a persistent
-\texttt{FaissVectorStore}, and always applies re-ranking through a
-\texttt{CrossEncoder}. That makes it especially valuable for intermediate developers,
-because it shows that not all RAG stacks are equal. Retrieval quality often depends
-on chunking strategy, vector-store choice, persistence behavior, and post-retrieval
-re-ranking. This demo brings those concerns into view without abandoning the
-higher-level FAIR agent structure.
-
-\textbf{Why it matters.} When a project moves from ``toy RAG'' to a more serious
-knowledge workflow, these are exactly the sorts of design refinements that begin to
-matter.
-
-\section{Structured Output and Evaluation Demos}
-
-\subsection{\texttt{demo\_arun\_validator.py}}
-
-\textbf{Focus.} This demo shows how FAIR holds a model's answer to a contract rather
-than accepting free-form chat. A math help desk agent must answer with JSON that
-conforms to a Pydantic schema, and every answer is validated before it is accepted.
-
-\textbf{What it teaches.} The script defines a schema, states its shape in the
-agent's role, and passes a validator to SimpleAgent.arun. The validator parses each
-final answer with the schema and rejects one that does not fit, with the schema's
-error as feedback; the framework has the answer rewritten and keeps the calculator
-work already done. The result is a very important lesson for students: in serious
-applications, the model's job is often not to ``sound smart,'' but to return
-structured data that another system can trust. By including validation in the loop,
-the demo reinforces the idea that model output should be checked before it is handed
-to downstream code.
-
-\textbf{Why it matters.} This pattern is foundational for document extraction,
-workflow automation, API integration, grading pipelines, and any setting where
-correct structure matters as much as fluent language.
-
-\subsection{\texttt{demo\_committee\_of\_agents\_essay\_autograder.py}}
-
-\textbf{Focus.} This is a sophisticated educational example that treats grading as a
-collaborative multi-agent workflow. Instead of one model trying to grade an essay in
-one pass, the system builds a committee of specialists.
-
-\textbf{What it teaches.} The manager coordinates workers such as a content analyst,
-a clarity-and-style checker, a rubric aligner, and optionally a RAG-based fact
-checker grounded in course materials. The script therefore demonstrates several FAIR
-ideas at once: multi-agent decomposition, rubric-driven evaluation, structured final
-output, and optional knowledge grounding against a course corpus. For instructors,
-it is a concrete example of how FAIR can support repetitive, consistency-sensitive
-academic workflows.
-
-\textbf{Why it matters.} This demo is especially useful for readers who want to see
-how agentic design can mirror a real human process. Instead of pretending that one
-model can play every role equally well, the system assigns different types of
-judgment to specialized workers and synthesizes the result.
-
-\subsection{\texttt{demo\_committee\_of\_agents\_coding\_autograder.py}}
-
-\textbf{Focus.} This companion grading demo applies the same committee idea to code
-submissions. It is one of the most operationally instructive examples in the
-repository because it combines LLM-based review with optional code execution.
-
-\textbf{What it teaches.} The system uses workers for static analysis, logic and
-efficiency review, rubric alignment, and optionally code execution against tests.
-From an agentic standpoint, this is an excellent example of mixing tool-based,
-verifiable signals with higher-level reasoning. From a software engineering
-standpoint, it also teaches an equally important lesson: execution of
-untrusted code is dangerous. The demo passes the code runner a security manager
-and a wall-clock bound, so every grade runs in an isolated child that a
-submission which loops forever cannot hold past the wall, and it states that
-the grade is what the confined run reports, not a tamper-proof one.
-
-\textbf{Why it matters.} This is not just a grading script. It is a case study in
-how FAIR can support structured evaluation workflows while still respecting real
-engineering constraints such as testing, evidence, and security.
-
-\section{MCP and External Tooling Demos}
-
-\subsection{\texttt{mcp/demo\_mcp\_agent\_tool\_calling.py}}
-
-\textbf{Focus.} This demo emphasizes tool use through an MCP-connected setup and
-is especially useful when teaching how the planner's decision process can stay
-familiar even as the tool transport changes.
-
-\textbf{What it teaches.} A student can compare this directly against a local
-single-agent tool demo and notice what stays the same: the agent still reasons,
-selects a named tool, receives an observation, and continues. The difference is
-in how the capability is exposed, not in the cognitive pattern.
-
-\textbf{Why it matters.} This is one of the simplest ways to help newcomers see
-why protocol-based interoperability is exciting instead of abstract.
-
-\subsection{\texttt{mcp/demo\_multi\_agent\_research\_team.py}}
-
-\textbf{Focus.} This is one of the richer demos in the entire public repository.
-It combines multi-agent decomposition with externally exposed capabilities and is
-best treated as a capstone-style reading experience rather than a first stop.
-
-\textbf{What it teaches.} The demo shows how FAIR can coordinate multiple
-specialized roles while also reaching beyond local process boundaries for tools
-or resources. For moderate to advanced readers, it is especially valuable as a
-systems-integration example.
-
-\textbf{Why it matters.} This demo shows students what the framework starts to
-look like when it grows from classroom agent patterns into something closer to a
-real research or mission workflow.
-
-\section{A Good Learning Order Through the Repository}
-
-If you are teaching FAIR to students or using the demos for
-self-instruction, the following order tends to work well:
-
-\begin{enumerate}
-\item
-  \texttt{demo\_single\_agent\_calculator.py}
-\item
-  \texttt{demo\_advanced\_calculator\_calculus.py}
-\item
-  \texttt{demo\_huggingface\_adapter.py}
-\item
-  \texttt{demo\_request\_shape\_across\_routes.py}
-\item
-  \texttt{demo\_worker\_fanout.py}
-\item
-  \texttt{demo\_rag\_from\_documents.py}
-\item
-  \texttt{demo\_arun\_validator.py}
-\item
-  The autograder examples once the earlier ideas feel familiar.
-\end{enumerate}
-
-That order is not mandatory, but it tends to align with how understanding develops.
-A learner usually benefits from first seeing a small, complete loop, then a slightly
-richer loop, then a backend abstraction, then a team of agents, then knowledge
-integration, then typed outputs, and finally more specialized applications.
-
-\section{Three Excellent First Modifications}
-
-Once you have one demo running, do not stop at successful execution. Make one of
-these small changes immediately:
-
-\begin{enumerate}
-\item change an agent's role definition and see how the tone and reasoning shift,
-\item add a second tool to a simple agent and watch how the planner chooses,
-  or
-\item replace the source documents in a RAG demo with something from your own
-  project or course.
-\end{enumerate}
-
-These are small edits, but they produce the most important psychological shift
-for a learner: the demos stop feeling like fixed exhibits and start feeling like
-materials you can shape.
-
-\section{Final Thought}
-
-
-The FAIR package and its demos together form a practical
-on-ramp into agentic development. The package gives you the reusable machinery. The
-demos show you how that machinery is actually assembled into working systems. For a
-newcomer, that combination is powerful: you can install the framework, study
-runnable examples beside its source, and begin experimenting almost immediately.
-
-Used well, the demos are more than a collection of scripts. They are a
-curriculum. Each example teaches a distinct architectural lesson, and together they
-show how FAIR scales from a tiny one-tool agent to collaborative teams, grounded
-retrieval systems, structured extraction pipelines, and grader workflows.
+\section{The Most Important Takeaway}\label{ch13-most-important-takeaway}
+
+The deepest value of fairlib is not one particular kind of agent. It gives you
+a stable way to think about agentic systems. That is why the guide spends so
+much time on decomposition, contracts, prompting, memory, tools and
+orchestration. The goal is not only to help you run a demo. It is to help you
+become a builder who designs these systems deliberately.
+
+If the guide has done its job, a newcomer finds agentic engineering
+approachable. A stronger programmer sees fairlib as a framework to extend with
+purpose rather than by guesswork.
+
+A good final move is to build something slightly beyond the demos. Take the
+calculator agent in \texttt{demos/getting\_started/} and give it one tool you
+write yourself. Point the RAG demo at documents you actually care about. It
+is \texttt{demo\_rag\_from\_documents.py} in \texttt{demos/rag/}. Then
+redefine the workers of \texttt{demo\_worker\_fanout.py} in
+\texttt{demos/multi\_agent/} around a problem from your class, lab or
+project. That small step from imitation to ownership is where real
+confidence usually begins.

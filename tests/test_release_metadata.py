@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SUPPORTED = ("3.11", "3.12", "3.13", "3.14")
 REQUIRES_PYTHON = ">=3.11"
+# The tooling extras: the test suite and the documentation site, not backends.
+TOOLING_EXTRAS = {"test", "docs"}
 
 
 def _pyproject() -> dict:
@@ -154,8 +156,8 @@ def test_the_per_extra_job_covers_every_extra_on_one_python() -> None:
 
     job = workflow("tests.yml")["jobs"]["extra"]
     rows = job["strategy"]["matrix"]["include"]
-    declared = set(_pyproject()["project"]["optional-dependencies"])
-    assert {row["extra"] for row in rows} == declared - {"all", "huggingface", "test"}
+    declared = set(_pyproject()["project"]["optional-dependencies"]) - TOOLING_EXTRAS
+    assert {row["extra"] for row in rows} == declared - {"all", "huggingface"}
     assert {str(row["python-version"]) for row in rows} == {"3.12"}
     for row in rows:
         paths = row["tests"].split()
@@ -339,7 +341,7 @@ def test_the_readme_names_no_python_outside_the_range() -> None:
 
 
 def test_the_readme_installs_every_extra() -> None:
-    extras = set(_pyproject()["project"]["optional-dependencies"]) - {"test"}
+    extras = set(_pyproject()["project"]["optional-dependencies"]) - TOOLING_EXTRAS
     install = _readme_section("#### Use fairlib in a project")
     named = set(re.findall(r'pip install "fair-llm\[([a-z]+)\]"', install))
     assert extras - {"huggingface"} <= named, extras - named
@@ -402,7 +404,7 @@ def test_every_demo_install_line_names_declared_extras() -> None:
     """A demo tells its reader to install fair-llm, with the extras it needs
     when it needs any, never a bare package an extra provides; every extra it
     names is declared."""
-    extras = set(_pyproject()["project"]["optional-dependencies"]) - {"test"}
+    extras = set(_pyproject()["project"]["optional-dependencies"]) - TOOLING_EXTRAS
     lines = []
     for path in sorted((ROOT / "demos").rglob("*.py")):
         for line in re.findall(r"pip install [^\n]*", path.read_text(encoding="utf-8")):

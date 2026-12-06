@@ -17,232 +17,382 @@ to read this chapter is as a maturity ladder.
   discovery, and more distributed communication contracts.
 \end{enumerate}
 
-That sequence keeps the chapter beginner-friendly while still giving advanced
-readers a path toward larger architectures.
 
-
-Most early FAIR examples are intentionally compact. A single agent handles a
+Most early fairlib examples are compact on purpose. A single agent handles a
 query, or a manager delegates work to a few workers inside one process. That is
-a good place to start because it keeps the control flow visible. But it is not
-the full story of what agentic systems may eventually need to become.
+a good place to start because it keeps the control flow visible. It is not the
+whole story of what agentic systems may need to become.
 
-As soon as agents begin collaborating more seriously, communication becomes an
+As soon as agents collaborate more seriously, communication becomes an
 architectural concern of its own. How do agents pass work, results, requests,
 or status updates? Who mediates those exchanges? Where are messages stored? What
-happens when participants are not all running in the same process or even on the
-same machine?
+happens when the participants do not all run in the same process, or even on
+the same machine?
 
-This chapter looks at those questions in a way that is meant to help both
-newcomers and more advanced builders. We begin with the communication patterns
-already visible in FAIR today, then use them as a stepping stone toward a more
-distributed mental model.
+This chapter starts with what fairlib ships: orchestration through worker
+tools, and a message channel contract with one in-process implementation. It
+then uses them as a stepping stone toward a distributed design, which is a
+blueprint you build behind that contract.
 
+\section{Communication Patterns in fairlib}\label{communication-patterns-in-the-fair-framework}
 
-This chapter becomes much easier if you read it as a maturity ladder rather than
-a feature catalog. Early on, a single orchestrator moving data among agents is
-usually enough. Only later do you need message buses, shared backbones, or more
-distributed communication ideas.
-
-\section{Communication Patterns in the FAIR Framework}\label{communication-patterns-in-the-fair-framework}
-
-The framework supports two primary modes of
-inter-agent communication, each with its own strengths and limitations.
+fairlib supports two modes of inter-agent communication. Each has its own
+strengths and limits.
 
 \subsection{Implicit Communication: Orchestration-Driven Workflows}\label{implicit-communication-orchestration-driven-workflows}
 
-This is the default pattern demonstrated in the multi-agent autograder
-demos and is the simplest to implement and debug.
+This is the pattern of the multi-agent autograder demos. It is the simplest to
+build and debug, and Chapter 4 builds on it.
 
 \begin{itemize}
 \item
-  \textbf{How it Works}: Communication is not direct between agents but
-  is mediated entirely by a central "Manager" agent, built with
-  build\_worker\_manager, that sees each "Worker" as a WorkerAgentTool.
-  The manager does not send a message to a worker; it calls the
-  worker's tool with the task. The tool awaits the worker's arun
-  method and returns the worker's final response as the observation
-  for the manager's next reasoning cycle.
+  \textbf{How it works}: Agents do not talk to each other directly. A manager,
+  built with \texttt{build\_worker\_manager}, sees each worker as a
+  \texttt{WorkerAgentTool}. The manager does not send a worker a message. It
+  calls the worker's tool with the task. The tool runs the worker's
+  \texttt{arun} on the task text, with no validator. The worker's final answer comes back as the \texttt{summary} of a
+  \texttt{WorkerSummaryResult}. The manager reads it as the observation for its
+  next step.
 \item
-  \textbf{Strengths}: This model is predictable, easy to trace, and
-  debuggable. The flow of control is linear and centralized, making it
-  straightforward to understand the state of the system at any given
-  moment.
+  \textbf{Strengths}: The flow is predictable, easy to trace and easy to debug.
+  Control is linear and central, so the state of the system is easy to follow
+  at any moment.
 \item
-  \textbf{Limitations}: The orchestrator is a single point of failure
-  and a performance bottleneck. Every interaction must pass through the
-  central manager, which is inefficient for large-scale systems. Most
-  importantly, it limits agent autonomy; workers cannot initiate
-  communication, only respond to delegated tasks.
+  \textbf{Limitations}: Every exchange passes through the manager, so the
+  manager is a single point of failure and can become a bottleneck. Workers
+  declared \texttt{READ\_ONLY} or \texttt{EXTERNAL\_READ} can run side by side in one turn, but each one
+  still answers only the manager. Most importantly, a worker cannot start a
+  conversation. It only answers the tasks it is given.
 \end{itemize}
 
-\subsection{Explicit Communication: The In-Memory Communicator}\label{explicit-communication-the-in-memory-communicator}
+\subsection{Explicit Communication: The Message Channel Contract}\label{explicit-communication-the-message-channel-contract}
 
-The framework anticipates the need for more direct communication through
-its AbstractCommunicator interface.
+For direct messages between agents, fairlib ships the
+\texttt{AbstractCommunicator} contract. A backend implements it, so an
+in-process queue, a network bus or a pub/sub service can stand behind the same
+calls. Every member is async:
 
 \begin{itemize}
 \item
-  \textbf{How it Works}: The InMemoryCommunicator provides a baseline
-  implementation of this interface. It acts as a simple, single-process
-  message bus, using a Python dictionary to hold message queues for each
-  registered agent. An agent can use this communicator to directly send
-  a message to another agent's queue.
+  \textbf{aregister\_agent(agent\_id)} makes \texttt{agent\_id} a recipient.
+  Registering it again changes nothing.
 \item
-  \textbf{Strengths}: It allows for direct agent-to-agent messaging,
-  decoupling them from a central orchestrator. This is a step towards
-  greater autonomy.
+  \textbf{asend\_message(recipient\_agent\_id, message)} queues a message for a
+  registered recipient. A recipient that is not registered is refused with a
+  \texttt{FairlibError}.
 \item
-  \textbf{Limitations}: As its name implies, it only works for agents
-  running within the \textbf{same Python process}. It is not suitable
-  for distributed systems where agents may be running on different
-  machines or in different containerized environments.
-  It's a proof-of-concept for the interface, not a
-  scalable solution.
+  \textbf{areceive\_message(agent\_id)} returns the agent's oldest undelivered
+  message, or None when there is none. It never waits, and it delivers each
+  message at most once.
+\item
+  \textbf{abroadcast(message, sender\_id=...)} sends the message to every
+  registered agent except the sender. The sender need not be registered.
 \end{itemize}
+
+What travels is a \texttt{Message}, the same value type the session log stores:
+a role, a tuple of content blocks and a metadata mapping. The contract adds one
+convention. A sender that wants to be known puts its id in
+\texttt{metadata["sender\_id"]}. A communicator delivers that key but never
+routes on it, since the recipient is an argument. A delivered message holds the
+fields of the message sent, but it need not be the same object. A backend may
+serialize it with \texttt{Message.to\_dict} and rebuild it with
+\texttt{Message.from\_dict}.
+
+\texttt{InMemoryCommunicator} is the implementation fairlib ships. It keeps a
+Python dictionary that maps each registered id to a queue. Registering an id
+keeps any queue it already has. Sending appends to the recipient's queue, and
+an unregistered recipient raises \texttt{ConfigurationError}. Receiving takes
+the oldest entry. Broadcasting appends to every queue but the sender's.
+
+\begin{lstlisting}[language=Python]
+import asyncio
+
+from fairlib import InMemoryCommunicator, Message
+
+
+async def main() -> None:
+    mail = InMemoryCommunicator()
+    for agent_id in ("planner", "coder", "reviewer"):
+        await mail.aregister_agent(agent_id)
+
+    ready = Message.user("The draft is ready.",
+                         metadata={"sender_id": "coder"})
+    await mail.asend_message("reviewer", ready)
+    green = Message.user("The build is green.",
+                         metadata={"sender_id": "planner"})
+    await mail.abroadcast(green, sender_id="planner")
+
+    message = await mail.areceive_message("reviewer")
+    while message is not None:
+        sender = message.metadata["sender_id"]
+        print(f"{sender}: {message.text}")
+        message = await mail.areceive_message("reviewer")
+
+
+asyncio.run(main())
+\end{lstlisting}
+
+The reviewer reads the coder's note, then the planner's broadcast. The planner
+gets nothing back from its own broadcast.
+
+\begin{itemize}
+\item
+  \textbf{Strengths}: Any piece of code can address an agent directly, without
+  a manager in the middle.
+\item
+  \textbf{Limitations}: It works only for agents in the \textbf{same Python
+  process}. The queues live in the object, so nothing outlives it and nothing
+  reaches another machine or container. It is a baseline for the contract, not
+  a distributed backbone.
+\end{itemize}
+
+\subsection{Where a Communicator Plugs In}\label{ch10-where-a-communicator-plugs-in}
+
+One seam takes a communicator. It is the \texttt{communicator} argument of
+\texttt{build\_worker\_manager}. The build stamps it on every worker tool it
+reaches. A top-level worker tool posts its summary to
+\texttt{parent\_agent\_id}, which is \texttt{"manager"} by default. A nested
+worker tool posts to the name of the tool that delegates to it. It is opt-in:
+with no communicator, nothing is posted. At the start of each delegation, the
+worker tool registers the id it posts to and the worker's id. The worker's id
+is its declared \texttt{agent\_id}, else the tool name. When the worker
+answers, the tool posts the summary to that id with \texttt{asend\_message}.
+The summary is a role \texttt{"tool"} message named for the worker tool. Its
+metadata holds
+\texttt{sender\_id}, \texttt{worker\_name}, \texttt{delegation\_id},
+\texttt{parent\_agent\_id} and \texttt{ok}. The \texttt{ok} key is True
+unless the worker made tool calls and none of them succeeded. A delegation
+that fails posts nothing.
+
+\begin{lstlisting}[language=Python]
+from fairlib import (
+    ChatModel,
+    InMemoryCommunicator,
+    ReActPlanner,
+    SimpleAgent,
+    SimpleCalculatorTool,
+    ToolRegistry,
+    WorkerAgentTool,
+    build_worker_manager,
+)
+
+
+async def run_team(llm: ChatModel) -> None:
+    registry = ToolRegistry()
+    registry.register_tool(SimpleCalculatorTool())
+    analyst = SimpleAgent(
+        llm,
+        ReActPlanner(llm, registry),
+        role_description=(
+            "Analyst: works out one math question with a "
+            "calculator."
+        ),
+    )
+    analyst_tool = WorkerAgentTool(
+        analyst, name="analyst",
+        description=analyst.role_description,
+    )
+
+    mail = InMemoryCommunicator()
+    manager = build_worker_manager(
+        llm, [analyst_tool], communicator=mail,
+        parent_agent_id="manager",
+    )
+    print("Manager:", await manager.arun("What is 37 * 43?"))
+
+    summary = await mail.areceive_message("manager")
+    if summary is not None:
+        print(summary.role, summary.text)
+        for key, value in summary.metadata.items():
+            print(f"  {key}: {value}")
+\end{lstlisting}
+
+The post is a record for your own code. The manager's model reads the worker's
+answer as the tool's observation, never from the mailbox. \texttt{SimpleAgent}
+itself never reads a communicator. A registration or a post that fails is
+logged, and the delegation's result stands. The demo
+\texttt{demo\_custom\_communicator.py} in \texttt{demos/multi\_agent/} writes its
+own communicator, proves it, and passes it to this seam.
 
 \section{Blueprint for a Distributed Communication Backbone}\label{blueprint-for-a-distributed-communication-backbone}
 
-To enable scalable and truly autonomous multi-agent systems, we must
-evolve beyond the limitations of the in-memory approach. This requires
-an external, robust message broker to serve as the communication
-backbone. This blueprint outlines how to extend the FAIR framework to
-build such a system, using Redis as an example.
+fairlib ships no broker-backed communicator, no messaging tools and no agent
+that listens for mail. This section is a blueprint you build from the parts
+above. Scalable, more autonomous systems need an external message broker as
+the backbone. The example here uses Redis. Every piece plugs into a seam fairlib
+has: you implement \texttt{AbstractCommunicator}, you write tools and register
+them, and you call an agent's \texttt{arun}.
 
 \subsection{Implement a New AbstractCommunicator}\label{implement-a-new-abstractcommunicator}
 
-The first step is to create a new class, RedisCommunicator, that
-implements the AbstractCommunicator interface. Instead of using an
-in-memory dictionary, this class would connect to a Redis server and
-keep one Redis list per agent, since a list holds a message until it is
-read. All four members are async, and CommunicatorCase proves the class
-meets the contract.
+The first step is a new class, \texttt{RedisCommunicator}, that implements the
+communicator contract. It connects to a Redis server instead of keeping
+a dictionary. It keeps one Redis list per agent, since a list holds a message
+until it is read. All four members are async. Use an async Redis client, or run each blocking
+client call off the event loop with \texttt{asyncio.to\_thread}.
 
 \begin{itemize}
 \item
-  \textbf{aregister\_agent(agent\_id)}: This method would add the id to a
-  Redis set of recipients. Adding it again changes nothing, and any mail
-  waiting in the agent's list stays there.
+  \textbf{aregister\_agent(agent\_id)} adds the id to a Redis set of
+  recipients. Adding it again changes nothing, and any mail waiting in the
+  agent's list stays there.
 \item
-  \textbf{asend\_message(recipient\_agent\_id, message)}: This method
-  would not append to a local list but would instead RPUSH the message
-  onto a list named after the recipient (e.g.,
-  agent\_queue:\textless recipient\_agent\_id\textgreater). The
-  message object itself would be serialized (e.g., to a JSON string)
-  before being sent. A recipient outside the set is refused with a
-  FairlibError.
+  \textbf{asend\_message(recipient\_agent\_id, message)} refuses a recipient
+  outside the set with a \texttt{FairlibError}, such as
+  \texttt{ConfigurationError}. Otherwise it serializes the message with
+  \texttt{Message.to\_dict} and a JSON encoder. It then pushes the text onto
+  the end of the recipient's list (\texttt{RPUSH} onto a key such as
+  agent\_queue:\textless recipient\_agent\_id\textgreater).
 \item
-  \textbf{areceive\_message(agent\_id)}: This method would LPOP the
-  agent's list (agent\_queue:\textless agent\_id\textgreater) and rebuild
-  the message, answering the oldest undelivered one or None. It never
-  waits, so a caller that wants to wait for mail polls.
+  \textbf{areceive\_message(agent\_id)} pops the head of the agent's list
+  (\texttt{LPOP}) and rebuilds the message with \texttt{Message.from\_dict}. It
+  answers None when the list is empty. It never waits, so a caller that wants
+  to wait for mail polls.
 \item
-  \textbf{abroadcast(message, sender\_id=...)}: This method would RPUSH
-  the message onto the list of every id in the set except sender\_id,
-  which is passed explicitly and need not be registered.
+  \textbf{abroadcast(message, sender\_id=...)} pushes the message onto the list
+  of every id in the set except \texttt{sender\_id}. The sender is named
+  explicitly and need not be registered.
 \end{itemize}
 
-An agent never calls aregister\_agent itself: WorkerAgentTool registers
-the manager's id and the worker's id (its declared agent\_id, else the
-tool name) at the start of each delegation.
+Prove the class with the conformance suite before an agent depends on it.
+\texttt{CommunicatorCase} takes a \texttt{make} that returns a fresh
+communicator with no mail, once per check. A backend over a shared server
+scopes each one to its own channel, for example its own key prefix. The listing
+runs the suite over the shipped class. Put your own class in its place.
+
+\begin{lstlisting}[language=Python]
+from fairlib import (CommunicatorCase, InMemoryCommunicator,
+                     check_conformance)
+
+
+async def prove_communicator() -> None:
+    case = CommunicatorCase(make=InMemoryCommunicator)
+    report = await check_conformance(case)
+    print(report.render())
+\end{lstlisting}
+
+Then pass an instance as the \texttt{communicator} argument of
+\texttt{build\_worker\_manager}. Nothing else in fairlib changes.
 
 \subsection{Create Communication Tools}\label{create-communication-tools}
 
-For agents to use this new communication backbone autonomously, they
-need tools. As part of their ReAct loop, they must be able to decide to
-communicate. We would create tools like:
+To use the backbone on their own, agents need tools. In the ReAct loop, the
+model decides when to communicate. You write each tool as an
+\texttt{AbstractTool} that holds the communicator and the agent's own id, and
+you register it on the agent's \texttt{ToolRegistry}. Each tool needs:
 
 \begin{itemize}
 \item
-  \textbf{SendMessageTool}: An agent could use this tool to send a
-  direct message to another specific agent.
-
-  \begin{itemize}
-  \item
-    \textbf{Description}: "Sends a message to a specific agent. Input
-    must be a dictionary with
-    ' recipient\_id'and
-    ' message\_content'."
-  \item
-    \textbf{Action}: \{"tool\_name": "send\_message", "tool\_input":
-    \{"recipient\_id": "DataAnalyst\_Agent\_02", "message\_content":
-    "Here is the data you requested."\}\}
-  \end{itemize}
+  an \texttt{input\_schema}, a Pydantic model. A \texttt{SendMessageTool} takes
+  \texttt{recipient\_id} and \texttt{content} fields. A
+  \texttt{BroadcastMessageTool} takes \texttt{content} alone. fairlib renders
+  the tool catalog from the schema, so you write no tool description for the
+  prompt by hand.
 \item
-  \textbf{BroadcastMessageTool}: This tool would allow an agent to send
-  a message to all other agents in the network (or a specific group).
-
-  \begin{itemize}
-  \item
-    \textbf{Description}: "Broadcasts a message to all other agents in
-    the system."
-  \item
-    \textbf{Action}: \{"tool\_name": "broadcast\_message",
-    "tool\_input": "System-wide alert: Data processing is complete."\}
-  \end{itemize}
+  an \texttt{output\_schema}, a \texttt{ToolOutput} model that confirms the
+  delivery.
+\item
+  a \texttt{side\_effect} declaration. A message changes state outside the run,
+  so declare \texttt{EXTERNAL} for a networked broker. The executor then runs
+  the call on its own, never beside other calls.
+\item
+  an \texttt{acall} that builds a \texttt{Message} with the agent's id in
+  \texttt{metadata["sender\_id"]}, then calls \texttt{asend\_message} or
+  \texttt{abroadcast}. A refused recipient is a failed call. Raise
+  \texttt{ToolInvocationError} so the model reads the failure.
 \end{itemize}
 
-These tools would use the RedisCommunicator instance to send messages
-to the appropriate Redis lists.
+The model calls a tool with an object that matches the schema, for example
+\{"tool\_name": "send\_message", "tool\_input": \{"recipient\_id":
+"data\_analyst", "content": "Here is the data you requested."\}\}.
 
-\subsection{Build a CommunicatorAwareAgent}\label{build-a-communicatorawareagent}
+\subsection{Write a Listen Loop}\label{write-a-listen-loop}
 
-This new agent class represents the most significant evolution from the
-SimpleAgent. It would be designed from the ground up to be event-driven.
+An agent that reacts to mail needs no new agent class. It needs a loop that
+reads its mail and calls its \texttt{arun}. fairlib ships no such loop, so you
+write it. The loop polls \texttt{areceive\_message} and pauses while it answers
+None. Each message's text becomes the run's input. \texttt{arun} returns a
+str or a \texttt{NeedsInput}, so the loop replies only to a str. The answer
+goes back to the sender the message names.
+
+\begin{lstlisting}[language=Python]
+import asyncio
+
+from fairlib import (AbstractAgent, AbstractCommunicator,
+                     FairlibError, Message)
+
+
+async def listen(
+    agent: AbstractAgent, mail: AbstractCommunicator,
+    agent_id: str, rounds: int,
+) -> None:
+    await mail.aregister_agent(agent_id)
+    for _ in range(rounds):
+        message = await mail.areceive_message(agent_id)
+        if message is None:
+            await asyncio.sleep(1.0)
+            continue
+        try:
+            answer = await agent.arun(message.text)
+        except FairlibError as error:
+            print(f"{agent_id} skipped a message: {error}")
+            continue
+        sender = message.metadata.get("sender_id")
+        if isinstance(answer, str) and sender is not None:
+            reply = Message.user(
+                answer, metadata={"sender_id": agent_id}
+            )
+            await mail.asend_message(sender, reply)
+\end{lstlisting}
+
+With a listen loop and the messaging tools, agents are more than workers
+waiting for a manager. They listen, react and start conversations with each
+other, so no single manager carries every exchange. Two cautions come with
+that freedom:
 
 \begin{itemize}
 \item
-  \textbf{Main Listen Loop}: Instead of being passively called by an
-  orchestrator, a CommunicatorAwareAgent would have a primary listen
-  loop. This loop would poll areceive\_message for its agent id,
-  pausing between reads while it answers None.
+  Mail from another agent is model output, so treat it as untrusted input. It
+  reaches the agent as a user turn. Give the agent's executor a
+  \texttt{SecurityManager} built with an \texttt{input\_screen}. That screen
+  judges each user turn (Chapter 3). A rejected turn raises
+  \texttt{InvalidAgentInputError}, and the loop catches \texttt{FairlibError}
+  around \texttt{arun} to keep listening.
 \item
-  \textbf{Triggered Execution}: The arrival of a message would trigger
-  the agent's arun method. The content of the message
-  would serve as the user\_input for its reasoning cycle.
-\item
-  \textbf{True Autonomy}: This architecture fundamentally changes the
-  paradigm. Agents are no longer just workers waiting for a manager;
-  they are autonomous entities that can listen, react, and proactively
-  communicate with each other. This removes the manager
-  bottleneck and enables truly decentralized and scalable collaboration.
+  Agents that answer each other can answer forever. Bound the loop, as the
+  \texttt{rounds} argument does here, or stop on a message type you define.
 \end{itemize}
 
 \subsection{Standardized Message Format and Agent Discovery}\label{standardized-message-format-and-agent-discovery}
 
-For a distributed system to work, communication must be standardized.
+A distributed system works only when communication is standardized.
 
 \begin{itemize}
 \item
-  \textbf{Agent Directory Service}: How does an agent know who to talk
-  to? A simple implementation could involve a shared key in Redis where
-  agents register themselves upon startup, listing their agent\_id and
-  role\_description. This allows other agents to discover available
-  peers and their capabilities.
+  \textbf{Agent directory}: How does an agent know whom to talk to? The
+  communicator contract has no member that lists recipients, so discovery is
+  yours to build. A simple version keeps a shared key in Redis
+  where each agent records its id and its \texttt{role\_description} at
+  startup. Other agents read it to find peers and their skills.
 \item
-  \textbf{Standardized Message Structure}: Every message passed through
-  the communicator should have a clear, consistent structure, including:
-
-  \begin{itemize}
-  \item
-    \textbf{Headers}: Sender ID, Recipient ID (or broadcast flag),
-    Message ID, Timestamp, Message Type (e.g., "request", "response",
-    "alert").
-  \item
-    \textbf{Payload}: The actual content of the message, which could be
-    a simple string or a complex, serialized object.
-  \end{itemize}
+  \textbf{Message structure}: \texttt{Message} already carries the payload in
+  its content blocks and the headers in its metadata. The contract fixes one
+  header, \texttt{sender\_id}. The recipient is the send's argument, and a
+  broadcast is its own call. Any other header is a metadata key your team
+  agrees on, such as a message id, a timestamp or a message type (request,
+  response, alert). fairlib's own summary post uses \texttt{delegation\_id} as
+  its message id.
 \end{itemize}
 
-By building these components---a Redis-backed communicator,
-communication-enabling tools, and an event-driven agent class---we
-transform the FAIR framework from a system for building isolated agents
-into a platform for orchestrating a true "Internet of Agents."
+Together these parts make a broker-backed communicator, tools that let agents
+talk, and a loop that runs an agent on its mail. With them, a set of separate
+agents becomes a network of agents that work together.
 
 
 \section{Do Not Over-Distribute Too Early}\label{ch10-do-not-over-distribute}
 
-A common advanced-builder mistake is to move into distributed communication
-patterns before the local orchestration design is stable. FAIR supports larger
-communication ideas, but most projects should first prove the workflow inside
-one process with clear contracts and predictable message formats. Distribution
-is an optimization or scaling decision, not a substitute for clean design.
+A common advanced-builder mistake is to move to distributed communication
+before the local orchestration design is stable. fairlib's contract leaves room
+for a distributed backend, but most projects should first prove the workflow
+inside one process, with clear contracts and predictable message formats.
+Distribution is a scaling decision, not a substitute for clean design.

@@ -28,13 +28,13 @@ Each source's marker appears in prompt_block.
 
 A model cites a source by copying its marker verbatim, and the citation path finds
 exactly those characters in an answer, so a marker is a distinctive token: prose
-does not contain it by chance, and it is not a URL or a DOI. Only the [S<n>] family
+does not contain it by chance, and it is not a URL or a DOI. Only the [Sn] family
 has a grammar, so an invented [S9] is caught as not found, and an invented marker of
 another form is not seen.
 
 Retrieved text is untrusted data. prompt_block frames it as data, and a marker of
 another source written inside a passage is neutralized, so that passage cannot
-forge a citation. escape_grounding_delimiters does this for the [S<n>] family.
+forge a citation. escape_grounding_delimiters does this for the [Sn] family.
 
 Empty input gives a context with no sources and no raise. What cannot be built
 refuses with a FairlibError.

@@ -664,8 +664,8 @@ def test_shipped_tool_conforms(key, tmp_path, monkeypatch):
 def _shipped_tool_classes():
     """Every concrete AbstractTool subclass in the fairlib package, found on disk.
 
-    fairlib's subpackages are namespace packages, so the walk is by file, not
-    by pkgutil; a module that fails to import is a failure, not a gap.
+    modules/security/selftest_probes is a namespace package, so the walk is by file,
+    not by pkgutil; a module that fails to import is a failure, not a gap.
     """
     import importlib
 

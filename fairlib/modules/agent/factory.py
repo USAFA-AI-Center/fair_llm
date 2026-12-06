@@ -2,11 +2,10 @@
 """
 The agent factory: build agents from config files, and save them back.
 
-Prompts, model audit metadata, and agent construction share one wire format
-with fair_prompt_optimizer. The model section and resolved_settings are
-audit metadata for diffing and optimization provenance; load paths use the
-caller-supplied llm and do not reconstruct adapters from the saved model
-section.
+One config file holds the prompts, the model audit metadata and the agent's
+construction. The model section and resolved_settings are audit metadata for
+diffing and optimization provenance. A load uses the caller's llm and builds
+no adapter from the saved model section.
 """
 
 from __future__ import annotations

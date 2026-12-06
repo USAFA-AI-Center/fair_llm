@@ -1,0 +1,178 @@
+# The fairlib documentation site. Build it with: mkdocs build --strict
+# The pages live in docs/site and take their facts from the guide in docs/latex.
+site_name: fairlib
+site_description: A modular, provider-agnostic framework for building AI agents.
+repo_name: USAFA-AI-Center/fair_llm
+repo_url: https://github.com/USAFA-AI-Center/fair_llm
+edit_uri: ""
+docs_dir: docs/site
+
+theme:
+  name: material
+  logo: assets/fair-logo.png
+  favicon: assets/favicon.ico
+  icon:
+    repo: fontawesome/brands/github
+  # Inter comes from the Google Fonts stylesheet below; code uses system monospace.
+  font: false
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.indexes
+    - navigation.footer
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.code.annotate
+    - content.tabs.link
+
+extra_css:
+  - https://fonts.googleapis.com/css2?family=Inter:wght@400..700&display=fallback
+  - stylesheets/fair.css
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      title: On this page
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.snippets:
+      # A tutorial includes a demo file by its path from the repository root. ruff
+      # formats Python fences in Markdown, so the page wraps the include fence in
+      # <!-- fmt: off --> and <!-- fmt: on --> to keep the include line as written.
+      base_path: !relative $config_dir
+      check_paths: true
+
+# Under --strict, a broken link, an absolute link, a missing anchor or a page left out of the nav fails the build.
+validation:
+  nav:
+    omitted_files: warn
+    absolute_links: warn
+  links:
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+# The API reference pages come from docs/gen_reference.py, which reads fairlib.__all__.
+hooks:
+  - docs/gen_reference.py
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          options:
+            # fairlib docstrings are plain prose, with Google-style sections where a
+            # docstring has them.
+            docstring_style: google
+            show_source: false
+            members_order: source
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_signature_annotations: true
+            separate_signature: true
+            line_length: 88
+            heading_level: 2
+
+nav:
+  - Get started:
+      - Overview: index.md
+      - Install: get-started/install.md
+      - Quickstart: get-started/first-agent.md
+      - Provider keys: get-started/provider-keys.md
+  - Concepts:
+      - concepts/index.md
+      - The agent loop: concepts/agent-loop.md
+      - Planner: concepts/planner.md
+      - Prompts: concepts/prompts.md
+      - Tools: concepts/tools.md
+      - Models: concepts/models.md
+      - Memory: concepts/memory.md
+      - Events and errors: concepts/events.md
+      - Security: concepts/security.md
+  - How-to:
+      - how-to/index.md
+      - Add a tool: how-to/add-a-tool.md
+      - Swap a model: how-to/swap-a-model.md
+      - Tune the planner: how-to/tune-the-planner.md
+      - Use MCP tools: how-to/use-mcp-tools.md
+      - Give file access: how-to/give-file-access.md
+      - Add RAG: how-to/add-rag.md
+      - Manage memory: how-to/manage-memory.md
+      - Persist sessions: how-to/persist-sessions.md
+      - Subscribe to events: how-to/subscribe-to-events.md
+      - Validate and retry: how-to/validate-and-retry.md
+      - Track usage and cost: how-to/track-usage-and-cost.md
+      - Harden input: how-to/harden-input.md
+      - Build a team: how-to/build-a-team.md
+      - Grade with agents: how-to/grade-with-agents.md
+      - Evaluate an agent: how-to/evaluate-an-agent.md
+      - Run conformance: how-to/run-conformance.md
+  - Tutorials:
+      - tutorials/index.md
+      - Your first agent: tutorials/first-agent.md
+      - Custom tools: tutorials/custom-tools.md
+      - Models and adapters: tutorials/models.md
+      - Persistence: tutorials/persistence.md
+      - The planner: tutorials/planner.md
+      - Events and traces: tutorials/events.md
+      - Multi-agent teams: tutorials/multi-agent.md
+      - Memory: tutorials/memory.md
+      - Retrieval (RAG): tutorials/rag.md
+      - Reliability: tutorials/reliability.md
+      - Evaluation: tutorials/evaluation.md
+      - Usage and cost: tutorials/usage-telemetry.md
+      - Security: tutorials/security.md
+      - File tools: tutorials/file-tools.md
+      - MCP: tutorials/mcp.md
+      - Autograders: tutorials/autograders.md
+      - Conformance: tutorials/conformance.md
+  - API reference:
+      - reference/index.md
+      - reference/interfaces.md
+      - reference/agents.md
+      - reference/prompts.md
+      - reference/tools.md
+      - reference/models.md
+      - reference/usage.md
+      - reference/memory.md
+      - reference/sessions.md
+      - reference/events.md
+      - reference/errors.md
+      - reference/security.md
+      - reference/orchestration.md
+      - reference/types.md
+      - reference/configuration.md
+      - reference/conformance.md
+      - reference/evaluation.md
+      - reference/utilities.md

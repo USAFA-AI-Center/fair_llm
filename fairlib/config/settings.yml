@@ -1,5 +1,5 @@
 # -----------------------------------------------------------------------------
-# FAIR-LLM Framework Configuration
+# fairlib configuration
 # -----------------------------------------------------------------------------
 # This file is the single source of truth for all application settings.
 # It is loaded and validated by Pydantic schemas defined in `core/config_schemas.py`.

@@ -1728,7 +1728,7 @@ class TranscriptView:
 
     @property
     def messages(self) -> Tuple[Message, ...]:
-        """The view now."""
+        """The view's current messages."""
         return tuple(
             message for group in self._folded().groups for message in group.messages
         )

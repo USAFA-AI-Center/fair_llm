@@ -125,9 +125,9 @@ def _mkdir_private(path: Path) -> None:
 
 
 class FileJobStore(AbstractJobStore):
-    """Each job record as one JSON file, <root>/jobs/<job id>.json.
+    """Each job record as one JSON file in the root's jobs folder, named by its id.
 
-    Every call holds a flock at <root>/.jobs.lock across its read, compare and
+    Every call holds a flock on the root's .jobs.lock file across its read, compare and
     write, so add and swap are atomic across every process sharing the
     directory; a wait of 30 s for another process is refused with
     WorkQueueBusyError, nothing written. A write goes to a temporary file in

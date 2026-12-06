@@ -229,7 +229,7 @@ class CodeExecutionTool(RootedCodeTool):
     are: the test file is a path relative to it, and a path that leaves it,
     by a link included, is refused. The tool runs in the agent's process
     and reads every regular file of the root there, binary files included,
-    except the __pycache__ directories, as RunPythonTool does: a link out
+    except the bytecode cache directories, as RunPythonTool does: a link out
     of the root or to a directory, a broken link, a special file, an
     unreadable file and files past what one run may send are refused, typed
     and naming the path; nothing is skipped silently. The files reach the
@@ -239,7 +239,7 @@ class CodeExecutionTool(RootedCodeTool):
     fairlib's driver, code_drivers.run_tests, at that level on the manager's
     workspace, held to one BoundedRunEvent. The driver reads the level it
     runs at and refuses below it. It runs pytest on the test file as
-    python -m pytest <test_file> would from the root, so the test imports
+    python -m pytest does from the root, so the test imports
     the code under test by its own module name. The child is never granted
     the root, by design: pytest and the code under test work on copies in
     the child's own run directory, so the code cannot change the test file,

@@ -29,7 +29,8 @@ class MCPToolSource(ToolSource):
     """
     Connects to MCP servers and offers each tool they declare as an AbstractTool.
 
-    Usage:
+    To use it, add it to a registry and build an executor on that registry.
+
         registry.add_source(MCPToolSource([config]))
         executor = ToolExecutor(registry)
 

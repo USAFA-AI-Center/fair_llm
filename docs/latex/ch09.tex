@@ -3,255 +3,390 @@
 
 \section{A Common Confusion to Resolve Up Front}\label{ch09-common-confusion}
 
-Students often use the word \emph{memory} to mean too many different things at
-once. In FAIR, it helps to keep three ideas separate:
+Students often use the word \emph{memory} for too many things at once. In
+fairlib, keep three ideas separate. Each one has its own component:
 \begin{itemize}
-\item conversational history carried inside the active run,
-\item retrievable knowledge stored outside the immediate context window, and
-\item longer-lived user or task state that you may want to preserve across runs.
+\item the conversation of the current session, which the session log keeps,
+\item knowledge stored outside the context window, which a retriever searches, and
+\item facts kept across sessions, which a long-term memory holds.
 \end{itemize}
 
-This chapter becomes much easier once you stop treating all of those as one
-thing. The demos that ground this chapter best are the RAG examples, because
-they make the boundary between \emph{context in memory} and \emph{knowledge to
-retrieve} much easier to see.
+This chapter becomes much easier once you stop treating those as one thing.
+The RAG demos under demos/rag ground it best. They show the boundary between
+the conversation the model reads and the knowledge it retrieves.
 
+An agent's power is tied to its \emph{\textbf{memory}}. An agent with no
+memory answers each query in isolation. An agent that kept everything in its
+context would overflow the model's context window and pay for every token. A
+memory design decides three things: what the model reads, what it can search,
+and what it keeps for later.
 
-An agent's power is inextricably tied to its
-\emph{\textbf{memory}}. An agent with no memory is a purely reactive
-machine, answering each query in isolation. An agent with a perfect,
-infinite memory would be omniscient but computationally impractical. The
-art of agentic engineering lies in designing a memory architecture that
-is both powerful and practical, enabling an agent to learn, adapt, and
-recall information effectively without being overwhelmed by the sheer
-volume of data it encounters.
+This chapter covers each of those components. It starts with the context
+of a single conversation and moves to persistent, per-user knowledge. You will
+see how an agent chooses what to remember. The chapter ends with a blueprint
+for managed forgetting, which keeps a knowledge base relevant over time. You
+build that part from the delete calls fairlib ships.
 
-This chapter explores some of the memory architectures that transform a
-basic agent into a knowledgeable and stateful entity. We will dissect
-the different tiers of memory within the FAIR framework, moving from the
-simple, ephemeral context of a single conversation to the design of
-persistent, per-user knowledge bases. You will learn how to give your
-agents the ability to dynamically choose what to remember and even how
-to implement strategies for managed forgetting, a crucial capability for
-preventing knowledge bloat and maintaining relevance over time.
+\section{Conversation and Knowledge in fairlib}\label{ch09-conversation-and-knowledge}
 
-
-A newcomer-friendly way to read this chapter is to keep one question in mind:
-\emph{Am I trying to remember the conversation, or am I trying to retrieve
-knowledge?} Much confusion disappears once those two goals are separated.
-
-\section{The Two Tiers of Memory in FAIR}\label{the-two-tiers-of-memory-in-fair}
-
-The FAIR framework conceptualizes memory into two primary tiers, each
-serving a distinct purpose and corresponding to different modules within
-the codebase.
+This section covers the first two ideas: the conversation and the knowledge a
+retriever searches. Each serves a distinct purpose and lives in its own
+modules. The long-term memory comes later, under Dynamic Memory.
 
 \subsection{Short-Term Memory: The Conversational Context}\label{short-term-memory-the-conversational-context}
 
-This is the agent's working RAM, the ephemeral
-scratchpad that holds the immediate context of a single, ongoing
-conversation. It's what allows an agent to understand
-pronouns, follow a multi-step instruction, and remember what was said
-just a few turns ago.
+Short-term memory is the agent's working memory. It holds the context of the
+ongoing conversation. It lets an agent resolve pronouns, follow a multi-step
+instruction, and remember what was said a few turns ago.
 
 \begin{itemize}
 \item
-  \textbf{SessionLog (core/session\_log.py)}: Every agent keeps its
-  conversation in a session log, the records of the recent
-  back-and-forth, and the model reads its transcript, the view of that
-  log. With no compactor nothing is trimmed, which is perfect for most
-  single-task agents.
+  \textbf{SessionLog (core/session\_log.py)}: Every agent keeps its session in
+  a session log. The log stores records: each Message (user turns and
+  corrections), each ToolCallBatch, one Observation per call, and each
+  FinalAnswer. The model reads the transcript, a view of the log that the
+  planner renders. The log carries over from run to run until you reset it
+  with \texttt{await agent.session\_log.reset()}. With no compactor, the view
+  keeps every turn.
+\item
+  \textbf{Compactor (core/interfaces/compactor.py)}: A compactor decides what
+  the view reads in place of older turns. SimpleAgent takes one as
+  \texttt{compactor=} and asks it for one change once per step. The log records
+  the change as a Range record. The older records stay in the log, so the
+  view changes and the history does not.
 \item
   \textbf{WindowCompactor (modules/memory/compactors.py)}: The simplest
-  compactor keeps the view to the last few messages. Its fixed size means
-  it can lose context in very long conversations.
+  compactor. It keeps the view near \texttt{max\_size} messages (20 by
+  default) by dropping the oldest groups. It always keeps the current
+  request, every pinned group and the newest group. Whatever it drops, the
+  model stops reading.
 \item
-  \textbf{SummarizingCompactor (modules/memory/compactors.py)}: This is
-  a more advanced compactor designed to combat the context window
-  limitations of LLMs. When a conversation exceeds a certain length, it
-  uses an LLM to "compress" the older portion of the history into a
-  concise summary. The view then consists of the new summary and the
-  most recent few messages. This preserves the agent's core
-  instructions and recent context while preventing the prompt from
-  becoming excessively long and costly.
+  \textbf{SummarizingCompactor (modules/memory/compactors.py)}: This compactor
+  works around the model's context window. It takes the ChatModel that writes
+  its summaries. When the view holds more than \texttt{max\_history\_length}
+  messages (10 by default), the model summarizes the older groups. With
+  \texttt{max\_context\_tokens} set, a token estimate over that budget starts
+  a compaction too. The view then reads the summary, the request group, every
+  pinned group and the newest messages (\texttt{messages\_to\_keep\_at\_end},
+  4 by default). The system prompt is
+  not in the session log. The planner builds it on every call, so no compactor
+  drops the role or the tool catalog.
 \end{itemize}
 
-\subsection{Long-Term Memory: The Knowledge Library (RAG)}\label{long-term-memory-the-knowledge-library-rag}
+Two more pieces make compaction safe to rely on:
+\begin{itemize}
+\item
+  \textbf{Pinning}: A Message has an \texttt{importance} of \texttt{"normal"}
+  or \texttt{"pinned"}. A pinned message's group survives compaction verbatim.
+  The log keeps it whole after any change that spans it. Pin the facts the whole
+  session depends on, such as a hard constraint the user states once.
+\item
+  \textbf{MemorySummarizedEvent}: The log publishes one after each compaction
+  it records. The event names the compactor (\texttt{compactor\_id}), the
+  cause (\texttt{"trim"}, \texttt{"compaction"} or \texttt{"snip"}), the
+  messages the view stops reading (\texttt{dropped}) and the messages it
+  reads in their place (\texttt{messages}). When the compactor raises, or
+  the log refuses its change, the log records nothing and publishes
+  CompactionFailedEvent instead. Subscribe to these events. Do not
+  infer a compaction by counting messages.
+\end{itemize}
 
-This tier represents the agent's persistent knowledge,
-the library it can consult to answer questions, verify facts, and ground
-its responses in a source of truth. The FAIR framework implements this
-through a robust Retrieval-Augmented Generation (RAG) pipeline.
+The listings in this chapter are fragments. Each runs inside an async
+function. It uses the \texttt{llm}, \texttt{planner} and \texttt{registry}
+built as in Chapter 1.
+
+This agent pins a budget and reports each compaction:
+
+\begin{lstlisting}[language=Python]
+from fairlib import (
+    AgentEventBus, MemorySummarizedEvent, Message,
+    SimpleAgent, WindowCompactor,
+)
+
+def on_compaction(event: MemorySummarizedEvent) -> None:
+    print(f"{event.compactor_id} {event.cause}: "
+          f"{len(event.dropped)} messages leave the view")
+
+bus = AgentEventBus()
+bus.subscribe(MemorySummarizedEvent, on_compaction)
+agent = SimpleAgent(llm, planner, events=bus,
+                    compactor=WindowCompactor(max_size=6))
+
+budget = Message.user("My total budget is 900 USD.",
+                      importance="pinned")
+await agent.arun(budget)
+for question in questions:
+    await agent.arun(question)
+\end{lstlisting}
+
+Pass \texttt{SummarizingCompactor(llm)} in place of the window to keep a
+summary of what leaves the view. demos/memory/demo\_pinned\_messages.py runs
+that version against a real model.
+
+\subsection{Retrieval: The Knowledge Library (RAG)}\label{ch09-retrieval-knowledge-library}
+
+Retrieval holds the agent's knowledge. It is the library the agent consults to
+answer questions, verify facts, and ground its answers in a source. fairlib
+builds it as a Retrieval-Augmented Generation (RAG) pipeline. The pipeline is a
+chain of components, each behind its own interface:
 
 \begin{itemize}
 \item
-  \textbf{The RAG Pipeline}: This is not a single component but a system
-  of interconnected modules working in concert. It begins with an
-  \textbf{Embedder} (modules/memory/embedder.py), such as the
-  SentenceTransformerEmbedder, which converts text into numerical
-  vectors. These vectors are stored in a \textbf{VectorStore}. FAIR provides two
-  implementations: \texttt{FaissVectorStore}
-  (modules/memory/vector\_faiss.py) for persistent, production-grade
-  retrieval with optional GPU acceleration and cross-encoder re-ranking,
-  and \texttt{ChromaDBVectorStore} (modules/memory/vector\_chroma.py) for
-  simpler in-memory or lightly-persistent setups. When
-  a query is made, a \textbf{Retriever} (modules/memory/retriever.py)
-  uses the vector store to find the most semantically similar document
-  chunks. This entire process is exposed to the agent through a
-  dedicated tool, the \textbf{RAGQueryTool}
-  (modules/action/tools/rag\_tool.py), allowing the agent to
-  consciously decide when to access its long-term memory.
+  \textbf{Embedder}: An AbstractEmbedder turns text into vectors.
+  SentenceTransformerEmbedder (modules/memory/embedder.py) is the shipped one.
+  It loads its model, all-MiniLM-L6-v2 by default, when it is built. The
+  first build downloads the model from the Hugging Face Hub.
+\item
+  \textbf{Vector store}: An AbstractVectorStore embeds each Document with the
+  embedder it holds and stores both. A document's metadata maps each key to a
+  scalar, such as a source file name or a page number. fairlib ships three
+  stores:
+  \begin{itemize}
+  \item \texttt{InMemoryVectorStore} keeps its documents in the process. They
+    are lost when the process exits. It suits tests and learning.
+  \item \texttt{ChromaDBVectorStore} works over a chromadb client you pass.
+    The client decides where the data lives. A chromadb PersistentClient
+    keeps it on disk.
+  \item \texttt{FaissVectorStore} keeps a FAISS index in its
+    \texttt{index\_dir}. Each add writes index.faiss and mapping.json there.
+    A new store over the same directory reads them back with
+    \texttt{await store.load()}. \texttt{use\_gpu=True} asks for a GPU copy
+    of the index. With no GPU, the store searches on the CPU.
+  \end{itemize}
+\item
+  \textbf{Retriever}: An AbstractRetriever finds the relevant chunks for a
+  query. \texttt{SimpleRetriever(store)} runs the store's similarity search.
+  CrossEncoderRerankingRetriever wraps another retriever, its base. It fetches
+  \texttt{rerank\_k} candidates (20 by default) from the base. A cross-encoder
+  you pass re-orders them. It works over any store.
+\item
+  \textbf{RAGQueryTool (modules/action/tools/rag\_tool.py)}: This tool gives
+  the search to the agent. The model sees it in the catalog as
+  \texttt{search\_knowledge\_base} and decides when to call it. Each passage
+  it returns (\texttt{top\_k}, 2 by default) carries a marker such as [S1],
+  and the tool asks the model to cite a fact by its marker.
 \end{itemize}
+
+This builds a small knowledge base and gives it to an agent:
+
+\begin{lstlisting}[language=Python]
+from fairlib import (
+    Document, InMemoryVectorStore, RAGQueryTool,
+    SentenceTransformerEmbedder, SimpleRetriever,
+)
+
+store = InMemoryVectorStore(SentenceTransformerEmbedder())
+await store.aadd_documents([
+    Document("Cadets sign out at the CQ desk.",
+             {"source": "handbook.pdf", "page": 12}),
+])
+registry.register_tool(RAGQueryTool(SimpleRetriever(store)))
+\end{lstlisting}
+
+The agent can read this knowledge base, but it cannot add to it. Your
+application loads the documents. demos/rag/demo\_rag\_from\_documents.py runs a
+full pipeline against a real model.
 
 \section{Blueprint for an Advanced Memory Architecture}\label{blueprint-for-an-advanced-memory-architecture}
 
-The default memory systems are a good and practical start but have two
-key limitations for many real-world applications: they are
-\emph{\textbf{ephemeral}} (lost when the application restarts) and
-\emph{\textbf{global}} (all users interact with the same memory). To
-build a truly personalized, multi-user application, you must architect a
-more advanced memory system. Here is a blueprint for doing so.
+The defaults above have two limits for many real applications. They are
+\emph{\textbf{ephemeral}}: an agent's session log and an InMemoryVectorStore
+live in the process and are lost when it restarts. They are also
+\emph{\textbf{shared}}: one agent holds one session log, and one store answers
+everyone who searches it. A personalized, multi-user application needs memory
+that is persistent and scoped to each user. fairlib ships the parts for both,
+and the first two subsections below compose them. The last subsection, managed
+forgetting, is a blueprint you build.
 
 \subsection{Scoped and Persistent Memory: Giving Each User Their Own Brain}\label{scoped-and-persistent-memory-giving-each-user-their-own-brain}
 
-To create a system where each user has a unique conversational history
-and knowledge base, you must move from in-memory stores to persistent,
-uniquely identified ones.
+To give each user their own conversation and knowledge base, move from
+in-process memory to persistent stores, each named for one user.
 
 \begin{itemize}
 \item
-  \textbf{Persistent Short-Term Memory}: The agent keeps its
-  conversation in its session log, which lives in process unless it is
-  bound to a session store. fairlib ships two behind AbstractSessionStore,
-  FileSessionStore(directory) and SqliteSessionStore(path); a backend
-  such as Redis is one more implementation of that interface. Each user
-  gets a session id, and an agent built with
-  \texttt{session\_log=await SessionLog.open(store, session\_id)}
-  reopens that user's conversation where it ended.
+  \textbf{Persistent short-term memory}: A session log lives in the process
+  unless it is opened over a session store. fairlib ships two stores behind
+  AbstractSessionStore: \texttt{FileSessionStore(directory)} and
+  \texttt{SqliteSessionStore(path)}. A backend such as Redis is one more
+  implementation of that interface. Give each user a session id. An agent
+  built with \texttt{session\_log=log} over
+  \texttt{log = await SessionLog.open(store, session\_id)} reopens that
+  user's conversation where it ended.
 \item
-  \textbf{Persistent and Scoped Long-Term Memory}: The RAG pipeline can
-  be made persistent and multi-tenant by making a simple but critical
-  change in how you initialize the vector store. When using
-  ChromaDBVectorStore, instead of using a single, hardcoded collection
-  name, you can create a unique collection for each user or session.
+  \textbf{Persistent and scoped knowledge}: Give each user their own
+  collection or index. With ChromaDBVectorStore, name one collection per user
+  on a persistent client. With FaissVectorStore, give each user their own
+  index directory.
 \end{itemize}
 
-
 \begin{lstlisting}[language=Python]
-# --- Option A: ChromaDB (simpler, good for development) ---
+import chromadb
+from fairlib import (
+    ChromaDBVectorStore, FaissVectorStore, FileSessionStore,
+    RAGQueryTool, SentenceTransformerEmbedder, SessionLog,
+    SimpleAgent, SimpleRetriever,
+)
+
 user_id = "user_12345"
-user_specific_collection_name = f"user_knowledge_base_{user_id}"
 
-user_vector_store = ChromaDBVectorStore(
-    client=chromadb.PersistentClient(path="/path/to/persistent/db"),
-    collection_name=user_specific_collection_name,
-    embedder=SentenceTransformerEmbedder()
-)
+# The user's conversation, reopened where it ended.
+sessions = FileSessionStore("./data/sessions")
+log = await SessionLog.open(sessions, user_id)
 
-# --- Option B: FAISS (recommended for production workloads) ---
-# FaissVectorStore persists to disk and supports GPU acceleration.
-# Each user gets their own index directory.
-from fairlib.modules.memory.vector_faiss import FaissVectorStore
-from fairlib import SentenceTransformerEmbedder
-
-user_index_dir = f"./data/faiss_indexes/{user_id}"
-user_vector_store = FaissVectorStore(
+# Option A: ChromaDB. The client decides where the data
+# lives.
+chroma_store = ChromaDBVectorStore(
     embedder=SentenceTransformerEmbedder(),
-    index_dir=user_index_dir
+    client=chromadb.PersistentClient(path="./data/chroma"),
+    collection_name=f"user_knowledge_base_{user_id}",
 )
 
-# In both cases, the agent searches the store through a retriever
-from fairlib import RAGQueryTool, SimpleRetriever
-user_retriever = SimpleRetriever(user_vector_store)
-# The agent searches it through a RAGQueryTool
-rag_tool = RAGQueryTool(user_retriever)
+# Option B: FAISS. Each user gets their own index directory.
+faiss_store = FaissVectorStore(
+    embedder=SentenceTransformerEmbedder(),
+    index_dir=f"./data/faiss_indexes/{user_id}",
+)
+# load returns False while the directory holds no index.
+await faiss_store.load()
+
+retriever = SimpleRetriever(faiss_store)
+registry.register_tool(RAGQueryTool(retriever))
+agent = SimpleAgent(llm, planner, session_log=log)
 \end{lstlisting}
 
-
-This approach transforms the RAG system from a global knowledge
-base into a personal one, allowing an agent to be an expert on
-\emph{that specific user's} documents. For most production deployments,
-the FAISS path is preferred because it persists the index as files on
-disk, supports optional GPU acceleration, and integrates with
-cross-encoder re-ranking through \texttt{retriever\_rerank.py}.
+This turns the RAG system from a global knowledge base into a personal one.
+The agent becomes an expert on \emph{that specific user's} documents. Both
+stores keep their data on disk. Choose by what you run: ChromaDB is a database
+with its own client, and FAISS is a pair of files in a directory you manage.
+Re-ranking is a separate choice. CrossEncoderRerankingRetriever wraps the
+retriever of either store.
 
 \subsection{Dynamic Memory: Remember and Recall}\label{dynamic-memory-remember-and-recall}
 
-In a standard ReAct loop, an agent can only read from its long-term
-memory. AbstractLongTermMemory (core/interfaces/long\_term\_memory.py)
-lets it keep what it learns across sessions through three calls:
-remember(message), recall(query, top\_k) and forget(metadata\_filter).
-VectorLongTermMemory keeps each remembered message as one document in
-any vector store, and three shipped components call it:
+An agent that holds only RAGQueryTool can read its knowledge base but never
+add to it. A long-term memory lets the agent keep what it learns across
+sessions. AbstractLongTermMemory (core/interfaces/long\_term\_memory.py) has
+three abstract members: \texttt{remember(message)}, \texttt{recall(query, top\_k)} and
+\texttt{forget(metadata\_filter)}. A tool or a context provider calls it. No
+agent drives it directly.
+
+VectorLongTermMemory implements it over any vector store. It keeps each
+remembered message as one document. One store, or one collection, holds one
+person's memory, so give each user their own, as in the previous subsection.
+Three shipped components call the memory:
 
 \begin{itemize}
 \item
-  \textbf{RememberTool}: the model calls remember with one fact. The tool
-  stamps the run's id and taint on it, so memory.forget(\{"run\_id": ...\})
-  undoes what one run kept.
+  \textbf{RememberTool}: the model calls the \texttt{remember} tool with one
+  fact. The tool stamps the call's run id and taint on the fact as metadata,
+  so \texttt{memory.forget(\{"run\_id": ...\})} undoes what one run kept. It
+  declares a MUTATING side effect.
 \item
-  \textbf{RecallTool}: the model looks facts up when it decides to.
+  \textbf{RecallTool}: the model calls the \texttt{recall} tool when it
+  decides to look facts up.
 \item
-  \textbf{RecallContextProvider}: before every model request it recalls by
-  the request's text and adds what it finds, marked untrusted, so the
-  model reads it without asking.
+  \textbf{RecallContextProvider}: the model reads recalled facts without
+  asking. On every model request of a run, the provider recalls by the text
+  of the run's request, the user's input. It returns one message that lists
+  what it recalled under a header. The header says the facts were kept
+  earlier, may be out of date, and give way to the conversation. Like every
+  context provider's message, it joins the front of the run's request turn,
+  the user turn that holds the run's input. The session log never stores it.
+  The agent counts it as untrusted, so a run that recalls anything is tainted
+  from its first step.
 \end{itemize}
 
-The model learns the tools from the catalog fairlib generates from their
-schemas, so no prompt example is written by hand.
+The model learns the two tools from the catalog fairlib generates from their
+schemas, so you write no prompt example by hand.
 
 \begin{lstlisting}[language=Python]
-memory = VectorLongTermMemory(InMemoryVectorStore(SentenceTransformerEmbedder()))
+from fairlib import (
+    InMemoryVectorStore, RecallContextProvider, RecallTool,
+    RememberTool, SentenceTransformerEmbedder, SimpleAgent,
+    VectorLongTermMemory,
+)
+
+store = InMemoryVectorStore(SentenceTransformerEmbedder())
+memory = VectorLongTermMemory(store)
 registry.register_tool(RememberTool(memory))
 registry.register_tool(RecallTool(memory))
-agent = SimpleAgent(llm, planner, tool_executor=ToolExecutor(registry),
-                    context_providers=[RecallContextProvider(memory)])
+recall = RecallContextProvider(memory)
+agent = SimpleAgent(llm, planner, context_providers=[recall])
 \end{lstlisting}
 
-This gives the agent \emph{\textbf{agency over its own memory}},
-allowing it to build its knowledge over time. demos/memory/demo\_long\_term\_memory.py
-runs it against a real model.
+This gives the agent \emph{\textbf{agency over its own memory}}. It builds its
+knowledge over time. A recalled fact deserves its untrusted mark, since a
+model chose to keep it in an earlier run. fairlib ships no authorizer for
+this policy, so you write one. Implement Authorizer and pass it to
+\texttt{agent.arun(..., authorizers=[...])}. If it refuses mutating calls in
+a tainted run, it refuses RememberTool after a recall.
+demos/memory/demo\_long\_term\_memory.py runs RememberTool and
+RecallContextProvider against a real model. It uses no authorizer.
 
 \subsection{Managed Forgetting: Pruning and Time-Based Decay}\label{managed-forgetting-pruning-and-time-based-decay}
 
-An infinite memory is a liability. Old, irrelevant information can
-"pollute" RAG search results, leading to incorrect or outdated answers.
-A truly advanced memory system must have a strategy for forgetting.
+An infinite memory is a liability. Old, irrelevant information can pollute
+search results and lead to wrong or outdated answers. An advanced memory
+system needs a strategy for forgetting.
+
+fairlib ships the calls that forget. A vector store removes the documents
+whose metadata matches a filter with \texttt{adelete(metadata\_filter)}. A
+long-term memory does the same with \texttt{forget(metadata\_filter)}.
+\texttt{aclear()} empties a whole store. The forgetting policy is a blueprint
+you build on those calls.
 
 \begin{itemize}
 \item
-  \textbf{Adding Timestamps to Metadata}: The first step is to augment
-  the data you store. When adding documents to your VectorStore, include
-  a timestamp in the metadata dictionary.
+  \textbf{Adding dates to metadata}: First, stamp each document you store with
+  when it was written. A metadata filter matches by equality or by membership
+  in a list. It has no range comparison, such as ``older than'', so store a
+  coarse date key, such as the month, and delete by a list of old months.
 \item
-  \textbf{Implementing Pruning Logic}: With timestamps in place, you can
-  implement several forgetting strategies:
+  \textbf{Implementing pruning logic}: With dates in place, you can build
+  several forgetting strategies:
 
   \begin{itemize}
   \item
-    \textbf{Periodic Pruning}: A background process could run
-    periodically (e.g., once a day) to scan the vector store and delete
-    all documents with a timestamp older than a certain threshold (e.g.,
-    90 days).
+    \textbf{Periodic pruning}: A job you schedule, once a month for example,
+    deletes the months older than your threshold (90 days, say). It knows
+    those months because your application wrote them.
   \item
-    \textbf{Agent-Driven Forgetting}: You could create a ForgettingTool
-    that allows a privileged "admin" agent to manually trigger the
-    pruning of outdated information related to a specific topic.
+    \textbf{Agent-driven forgetting}: Write a forgetting tool that implements
+    AbstractTool and calls \texttt{memory.forget}. Declare its side effect
+    MUTATING and register it only on a privileged admin agent. RememberTool's
+    stamps already let it forget by run (\texttt{\{"run\_id": ...\}}) or every
+    fact an untrusted run kept (\texttt{\{"taint": "untrusted"\}}).
   \item
-    \textbf{LRU (Least Recently Used) Cache Logic}: For very large-scale
-    systems, you could build a more sophisticated memory manager that
-    tracks not just the creation timestamp but also the last-accessed
-    time of each document chunk. When the knowledge base reaches a
-    certain size, the system could automatically prune the chunks that
-    haven't been retrieved recently, ensuring that the
-    most relevant information is always the most accessible.
+    \textbf{Least-recently-used pruning}: For large systems, prune by last
+    access. Write a retriever that wraps another, as
+    CrossEncoderRerankingRetriever wraps its base, and record when it returns
+    each document. Key each document by an id you put in its metadata. A
+    vector store cannot change a stored document's metadata, so keep the
+    access times in your own table. When the knowledge base grows past your
+    limit, delete the ids no one has retrieved recently.
   \end{itemize}
 \end{itemize}
 
-Architecting these advanced memory systems will allow you to move beyond
-simple chatbots and create agents that have a genuine sense of history,
-identity, and evolving knowledge---the true hallmarks of an intelligent
-system.
+This is the periodic pruning step on any vector store:
+
+\begin{lstlisting}[language=Python]
+from fairlib import Document
+
+await store.aadd_documents([
+    Document("The range is closed for repairs.",
+             {"source": "notices", "month": "2026-11"}),
+])
+
+# A monthly job you schedule removes the months past your
+# threshold.
+removed = await store.adelete(
+    {"month": ["2026-07", "2026-08"]}
+)
+\end{lstlisting}
+
+These memory systems give agents a history and knowledge that changes over
+time.
 
 
 \section{RAG Is Not the Same Thing as Memory}\label{ch09-rag-not-memory}

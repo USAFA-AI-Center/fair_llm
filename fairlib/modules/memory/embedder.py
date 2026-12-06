@@ -33,24 +33,22 @@ else:
 
 
 class SentenceTransformerEmbedder(AbstractEmbedder):
-    """
-    A concrete implementation of AbstractEmbedder that uses the popular
-    'sentence-transformers' library to create high-quality text embeddings.
+    """An AbstractEmbedder backed by a sentence-transformers model.
 
-    This class is a wrapper around a SentenceTransformer model, making it
-    compatible with the FAIR-LLM framework's memory systems.
+    It needs the rag extra.
     """
 
     def __init__(self, model_name: str = "all-MiniLM-L6-v2"):
-        """
-        Initializes the embedder and loads the specified sentence-transformer model.
+        """Load the named model.
+
+        The model loads here, when the embedder is built. A model missing from
+        the local cache is downloaded from the Hugging Face Hub first.
 
         Args:
-            model_name: The name of the model to use from the Hugging Face Hub.
-                        The model will be downloaded automatically on first use.
+            model_name: The model's name on the Hugging Face Hub.
 
         Raises:
-            ImportError: If the 'sentence-transformers' library is not installed.
+            MissingExtraError: If sentence-transformers is not installed.
         """
         # Before attempting to use the library, check if it was successfully imported.
         if not SENTENCE_TRANSFORMERS_AVAILABLE:

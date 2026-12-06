@@ -1,57 +1,55 @@
-\section{Introduction: From Language Models to Autonomous Agents}\label{introduction-from-language-models-to-autonomous-agents}
+\chapter*{Introduction}\label{introduction-from-language-models-to-autonomous-agents}
+\addcontentsline{toc}{chapter}{Introduction}
 
 Large Language Models have changed what many developers expect from software.
 A program no longer has to be limited to fixed menus, rigid workflows, or
 hand-authored decision trees. With the right architecture, a model can help a
-system interpret a user's intent, reason through a task, choose a next step,
-and adapt as new information arrives. That shift is what makes agentic
-development worth learning.
+system read a user's intent, reason through a task, choose a next step, and
+adapt as new information arrives. That shift is what makes agentic development
+worth learning.
 
 An \textbf{agentic system} is more than a chatbot with a nice interface. It is a
 software system that combines language-model reasoning with memory, tool use,
-and control flow. A well-designed agent can inspect context, decide when it
-needs help from a calculator, a search system, a retriever, a database, or an
-external service, and then continue reasoning after it receives the result.
-That is a very different engineering problem from prompting a model once and
-printing the reply.
+and control flow. A well-designed agent reads its context and decides when it
+needs a tool: a calculator, a retriever, a database, or an external service.
+It then continues reasoning with the result. That is a different engineering
+problem from prompting a model once and printing the reply.
 
-This guide is about learning that engineering discipline in a practical way.
-Our focus is the \textbf{FAIR (Flexible, Agnostic, Interoperable, Reasoning)
-Framework}, a modular Python framework for building agentic applications. FAIR
-gives you reusable components for planning, prompting, memory, tool execution,
-retrieval, orchestration, and multi-agent collaboration. Just as important, it
-gives you a consistent mental model. Once you understand how the pieces fit
-together, you can move from a small single-agent demo to a grounded RAG system,
-a worker committee, or a more advanced planning architecture without starting
-over each time.
-
+This guide teaches that engineering discipline in a practical way. Its focus is
+\textbf{fairlib}, a modular Python framework for building agentic
+applications. It comes from the Falcon AI Research Lab (FAIR). You install it as
+the \texttt{fair-llm} package and import it as \texttt{fairlib}. fairlib gives you
+reusable components for planning, prompting, memory, tool execution, retrieval,
+orchestration, and multi-agent collaboration. Just as important, it gives you a
+consistent mental model. Once you understand how the pieces fit together, you
+can grow a small single-agent demo into a grounded RAG system, a worker
+committee, or an agent with a planner of your own, without starting over.
 
 Before going further, it helps to draw one sharp distinction. A \textbf{chatbot}
 is usually just a model wrapped in a conversational interface. An
 \textbf{agentic system} is a model wrapped in software structure. That structure
 includes an execution loop, tool selection, memory, prompt composition, and a
-way to observe the result of an action before deciding what to do next. In
-other words, the model supplies reasoning ability, but the surrounding software
-supplies discipline.
+way to observe the result of an action before deciding what to do next. The
+model supplies reasoning ability. The surrounding software supplies discipline.
 
 A simple example makes the difference clearer. Suppose a user asks,
-\emph{"Read these notes, find the important dates, calculate the schedule gaps,
-and give me a clean summary."} A plain model might produce a plausible answer
-from the text it sees at that moment. A true agentic system can instead ingest
-the notes, call a date-extraction or structured-output tool, perform exact
-calculations, store intermediate results, and then synthesize a final answer.
-That is the kind of system FAIR is designed to help you build.
+\emph{``Read these notes, find the important dates, calculate the schedule gaps,
+and give me a clean summary.''} A plain model might produce a plausible answer
+from the text it sees at that moment. An agentic system can instead load the
+notes, call a tool that extracts the dates, and call a calculator for the exact
+gaps. It keeps each result in its session log and then writes the summary. That
+is the kind of system fairlib helps you build.
 
 This document is written for students, newcomers to agentic development, and
 intermediate programmers who want more than a surface-level explanation. It
-does not assume that you already speak the language of planners, retrievers,
-vector stores, or agent orchestration. When a concept matters, the guide slows
-down and explains \emph{why} it matters, what role it plays, and how it appears
-in the FAIR code and demos. The goal is not merely to show you what classes to
-import. The goal is to help you build sound instincts about how agentic systems
-are actually put together.
+does not assume that you already know planners, retrievers, vector stores, or
+agent orchestration. When a concept matters, the guide slows down and explains
+\emph{why} it matters, what role it plays, and where it appears in the fairlib code
+and demos. The goal is not only to show you which classes to import. The goal
+is to help you build sound instincts about how agentic systems are put
+together.
 
-\section{What You Are Really Learning Here}\label{what-you-are-really-learning-here}
+\section*{What You Are Really Learning Here}\label{what-you-are-really-learning-here}
 
 As you work through this guide, you are learning several things at once:
 
@@ -68,25 +66,23 @@ As you work through this guide, you are learning several things at once:
   how to decide when a task calls for one agent, several specialized agents, or
   a different planning strategy altogether; and
 \item
-  how to connect FAIR to capabilities outside the local Python process,
-  including modern tool ecosystems such as \textbf{MCP (Model Context Protocol)}.
+  how to connect fairlib to capabilities outside the local Python process,
+  including tools served over the \textbf{MCP (Model Context Protocol)}.
 \end{itemize}
 
-That last point deserves special attention. FAIR tools are not limited to code
-that you write directly inside the framework. FAIR can also be used with
-MCP-backed tool servers, which means an agent can work with tools exposed by
-other services over transports such as \texttt{stdio} or \texttt{SSE}. In practice,
-that gives you a clean path from local, in-process tool classes to external
-capabilities such as filesystem access, web search, or domain-specific services
-running elsewhere. You will see both styles in this guide: traditional FAIR
-local tools and MCP-based tool access as demonstrated in the companion demos.
+That last point deserves special attention. fairlib tools are not limited to code
+that you write inside the framework. fairlib connects to MCP servers over three
+transports: stdio, SSE, and Streamable HTTP. An \texttt{MCPToolSource} passed to
+\texttt{ToolRegistry.add\_source} adds a server's tools to the agent's registry.
+That gives you a clean path from local tool classes to capabilities that run
+elsewhere, such as filesystem access or domain-specific services. You will see
+both styles in this guide: local fairlib tools, and MCP tools as the demos in
+\texttt{demos/mcp} use them.
 
-
-
-\section{A Useful Reading Strategy for New Builders}\label{a-useful-reading-strategy-for-new-builders}
+\section*{A Useful Reading Strategy for New Builders}\label{a-useful-reading-strategy-for-new-builders}
 
 If you are learning agentic systems for the first time, do not try to memorize
-all of FAIR at once. Instead, read the guide in layers.
+all of fairlib at once. Instead, read the guide in layers.
 
 \begin{enumerate}
 \item
@@ -97,18 +93,20 @@ all of FAIR at once. Instead, read the guide in layers.
   observation, and finally an answer.
 \item
   Then learn the \textbf{variants}: RAG, structured output, manager-worker
-  teams, MCP-backed tools, and application wrappers.
+  teams, and MCP tools.
 \item
-  Only after that should you worry about deeper architectural extension points,
-  advanced customization, or production hardening.
+  Only after that should you worry about deeper extension points, advanced
+  customization, or production hardening.
 \end{enumerate}
 
-That learning order mirrors the \texttt{demos/} folder of the fair\_llm
-source. Start with the smallest runnable
-agent. Then add more tools. Then add more structure. This guide is at its best
-when you keep a chapter open in one window and the matching demo script open in
-another.
-\section{How to Use This Guide}\label{how-to-use-this-guide}
+The \texttt{demos/} folder of the fair\_llm source groups its scripts by topic.
+Start in \texttt{demos/getting\_started}. Its
+\texttt{demo\_single\_agent\_calculator.py} is the smallest complete agent: one
+model, one calculator tool, and a chat loop. Then add more tools. Then add more
+structure. This guide works best when you keep a chapter open in one window and
+the matching demo script open in another.
+
+\section*{How to Use This Guide}\label{how-to-use-this-guide}
 
 There are at least three good ways to read this document.
 
@@ -118,14 +116,13 @@ There are at least three good ways to read this document.
   order. They establish the mental model you need before the deeper reference
   material makes sense.
 \item
-  \textbf{If you already write Python comfortably but are new to FAIR,} read
-  Chapters 1 and 2, then jump to Chapters 5, 6, and 11 with the demo scripts
-  open beside you.
+  \textbf{If you already write Python comfortably but are new to fairlib,} read
+  Chapters 1 and 2. Then install the package with Chapter 12, and read
+  Chapters 5, 6, and 11 with the demo scripts open beside you.
 \item
   \textbf{If you are extending the framework itself,} treat this guide as both
-  a tutorial and a reference. Read the chapter introductions for context, then
-  use the deeper chapters to understand the code organization and extension
-  points.
+  a tutorial and a reference. Read the chapter introductions for context. Then
+  use the deeper chapters to learn the code organization and extension points.
 \end{itemize}
 
 A useful way to stay oriented is to read with one of three lenses in mind.
@@ -142,86 +139,94 @@ A useful way to stay oriented is to read with one of three lenses in mind.
   what tradeoffs does that decomposition buy me later?''
 \end{itemize}
 
-You will get the most out of the guide if you pair it with the companion demo
-code. FAIR is easiest to learn when you move back and forth between explanation
-and example. Read a section, find the corresponding demo, and look for the same
-pattern in real code. Then change something small. Rename a role. Add one tool.
-Swap one adapter. That tiny act of modification is usually the moment when the
-framework stops feeling like someone else's architecture and starts feeling like
-something you can actually build with.
+You will get the most out of the guide if you pair it with the demo code. fairlib
+is easiest to learn when you move back and forth between explanation and
+example. Read a section, find the matching demo, and look for the same pattern
+in real code. Then change something small. Rename a role. Add one tool. Swap
+one adapter. That small change is usually the moment when the framework stops
+feeling like someone else's architecture and starts feeling like something you
+can build with.
 
-You do not need to memorize every class or every file. You do need to become
-comfortable recognizing the recurring architectural shapes: planner plus
-registry plus executor plus memory, a retriever behind a knowledge tool, a
-manager delegating to workers, a schema driving structured output, or a
-registry being expanded with MCP tools.
+You do not need to memorize every class or every file. You do need to recognize
+the recurring shapes: planner plus registry plus executor plus memory, a
+retriever behind a knowledge tool, a manager delegating to workers, a schema
+checking an agent's answer, or a registry extended with MCP tools.
 
-\section{A Roadmap Toward Understanding}\label{a-roadmap-toward-understanding}
+\section*{A Roadmap Toward Understanding}\label{a-roadmap-toward-understanding}
 
-This guide is organized to move from foundational ideas to increasingly capable
-architectures. The chapters are meant to build confidence as you go. Early
-chapters explain what FAIR is doing. Later chapters show you how to extend it,
-inspect it, and make more deliberate architectural choices.
+This guide moves from foundational ideas to more capable architectures. Early
+chapters explain what fairlib does. Later chapters show you how to extend it,
+inspect it, and make deliberate architectural choices. Some later chapters are
+blueprints: designs you would build yourself on the seams fairlib ships.
 
 Here is the path we will follow:
 
 \begin{itemize}
 \item
   \textbf{Chapter 1: The FAIR Agentic Framework Explained:}
-  an approachable overview of what an agent is, why a framework helps, and how
-  FAIR organizes the major moving parts.
+  what an agent is, why a framework helps, and how fairlib organizes the major
+  moving parts.
 \item
-  \textbf{Chapter 2: Under the Hood -- How a FAIR Agent Thinks and Acts:}
-  a close look at the core reasoning loop, including how the planner, memory,
-  prompt builder, and executor cooperate during a run.
+  \textbf{Chapter 2: Under the Hood - How a fairlib Agent Thinks and Acts:}
+  the core loop of a run, and how the planner, prompt builder, executor, and
+  session log cooperate in it.
 \item
-  \textbf{Chapter 3: Advanced Capabilities -- From Single Agents to Collaborative Systems:}
-  practical patterns for multi-agent teamwork, RAG, structured output, and
-  secure execution-minded design.
+  \textbf{Chapter 3: Advanced Capabilities - From Single Agents to Collaborative Systems:}
+  multi-agent teamwork, RAG, structured output checked by a validator, and
+  practical security.
 \item
-  \textbf{Chapter 4: The Expert's Guide -- Building a Self-Diagnosing Agent:}
-  an advanced case study that pushes the framework toward reflective and
-  diagnostic workflows.
+  \textbf{Chapter 4: The Expert's Guide - Building a Self-Diagnosing Agent:}
+  a blueprint for a committee of agents that diagnoses failures. It separates
+  what fairlib gives you from what you would still build. It builds on
+  \texttt{WorkerAgentTool} and \texttt{build\_worker\_manager}.
 \item
   \textbf{Chapter 5: Core Framework Modules (A Deep Dive):}
-  a guided walk through the codebase so that directories and files stop feeling
-  abstract and begin to feel navigable.
+  a guided walk through the codebase, so that its directories and files become
+  easy to navigate.
 \item
-  \textbf{Chapter 6: The Prompt Engineering Workbench -- Advanced Techniques:}
-  a detailed look at how prompts are composed in FAIR and how to shape behavior
-  with stronger prompt construction.
+  \textbf{Chapter 6: The Prompt Engineering Workbench - Advanced Techniques:}
+  how fairlib composes prompts and how to shape behavior through them.
 \item
-  \textbf{Chapter 7: The Architect's Room -- Advanced Planning and Orchestration:}
-  a study of when the default ReAct loop is enough and when a more deliberate
-  planning architecture is the better choice.
+  \textbf{Chapter 7: The Architect's Room - Advanced Planning and Orchestration:}
+  when the ReAct loop is enough and when a plan-and-execute design fits better.
+  fairlib ships one planner, \texttt{ReActPlanner}. A plan-and-execute design is
+  a blueprint: a plan generator you write, with each step run through
+  \texttt{ToolExecutor}.
 \item
-  \textbf{Chapter 8: The Crucible -- Pre-Execution Plan Validation:}
-  a pattern for validating plans before execution, especially when the cost of a
-  poor plan is high.
+  \textbf{Chapter 8: The Crucible - Pre-Execution Plan Validation:}
+  a blueprint for having a critic review a plan before it runs. fairlib ships no
+  critic agent. The critic fits the validator that \texttt{SimpleAgent.arun}
+  accepts. An agent writes the plan as its final answer. The validator rejects
+  it with feedback before anything runs it.
 \item
-  \textbf{Chapter 9: The Agent's Mind -- Architecting Advanced Memory Systems:}
-  deeper memory design, including short-term history, longer-lived retrieval,
-  and strategies for managing context over time.
+  \textbf{Chapter 9: The Agent's Mind - Architecting Advanced Memory Systems:}
+  how an agent keeps context: the session log and its compactors for the
+  current conversation, and long-term memory behind its own contract.
 \item
-  \textbf{Chapter 10: The Network -- Architecting Agent Communication:}
-  communication models for coordinated agents, from simple orchestration to more
-  distributed messaging ideas.
+  \textbf{Chapter 10: The Network - Architecting Agent Communication:}
+  how agents pass messages. fairlib ships the \texttt{AbstractCommunicator}
+  contract and the in-process \texttt{InMemoryCommunicator}. A distributed
+  backbone is a blueprint you would build behind that contract.
 \item
-  \textbf{Chapter 11: The Agent's Toolkit:}
-  how to build tools well, how to describe them so planners use them correctly,
-  and how FAIR-style local tools compare with MCP-enabled tool ecosystems.
+  \textbf{Chapter 11: The Agent's Toolkit: Building and Integrating Tools:}
+  how to build tools well, how their schemas describe them to the planner, and
+  how local tools compare with MCP tools.
 \item
-  \textbf{Chapter 12: The Horizon -- Present Power and Future Potential:}
-  a synthesis of where FAIR is already strong and where it can continue to
-  mature as a more operational framework.
+  \textbf{Chapter 12: Installing fairlib and Running the Demos:}
+  how to install the package and run the demos in a sensible order.
 \item
-  \textbf{Addendum: The Agent's Cognitive Data Pipeline:}
-  a technical walkthrough of how information moves among the \texttt{SimpleAgent},
-  planner, prompt builder, memory, and model during execution.
+  \textbf{Chapter 13: The Horizon - Present Power and Future Potential:}
+  what fairlib ships, what a deployment adds, and where the framework can
+  grow next.
+\item
+  \textbf{Chapter 14, the Addendum: The Agent's Cognitive Data Pipeline:}
+  how information moves among the \texttt{SimpleAgent}, planner, prompt
+  builder, model, tool executor, and session log during a run, and how to
+  debug a run from its events and traces.
 \end{itemize}
 
 Whether you are building your first tool-using assistant, studying how agentic
-systems are composed, or preparing to architect larger multi-agent workflows,
-this guide is meant to give you both confidence and traction. FAIR is not just
-a place to experiment. It is a place to learn good architectural habits while
-you experiment.
+systems are composed, or preparing larger multi-agent workflows, this guide
+aims to give you both confidence and traction. fairlib is not just a place to
+experiment. It is a place to learn good architectural habits while you
+experiment.

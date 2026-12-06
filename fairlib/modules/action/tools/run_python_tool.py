@@ -141,8 +141,8 @@ class RunPythonTool(RootedCodeTool):
     are: the file to run is a path relative to it, and a path that leaves
     it, by a link included, is refused. The tool runs in the agent's
     process and reads every regular file of the root there, binary files
-    included, except the __pycache__ directories, which hold the
-    interpreter's bytecode cache. A link out of the root or to a directory,
+    included, except the directories that hold the interpreter's
+    bytecode cache. A link out of the root or to a directory,
     a broken link, a special file, an unreadable file and files past what
     one run may send are refused, typed and naming the path; nothing is
     skipped silently. The files reach the child through the call's

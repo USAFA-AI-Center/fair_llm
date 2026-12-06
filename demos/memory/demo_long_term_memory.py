@@ -9,8 +9,8 @@ Overview:
     it finds to the model request. In the first run the user states a fact
     and the model keeps it. The session is then reset, so the second run's
     view holds nothing of the first, yet the provider puts the fact in front
-    of the model and the answer names it. Last, the demo forgets the fact
-    the first run kept, by the run id RememberTool stamped on it.
+    of the model and the answer names it. Last, the demo forgets what each
+    run kept, by the run id RememberTool stamped on it.
 
 Teaches:
     - AbstractLongTermMemory: remember(message), recall(query, top_k) and
@@ -26,11 +26,11 @@ You will see:
     The first question and the agent's reply, then what the memory holds:
     the fact with the run_id and taint it was stamped with. Then the reset
     view, empty, the second question, the recalled fact as the model read
-    it, and an answer that names ci-7. Last, forget removes the fact the
-    first run kept and a recall finds nothing.
+    it, and an answer that names ci-7. Last, forget removes what each run
+    kept and a recall finds nothing.
 
 Prerequisites:
-    - Packages: pip install "fair-llm[local]"
+    - Packages: pip install "fair-llm[local,rag]"
     - Hardware: a GPU with about 16 GB
     - Model: qwen25-7b; set FAIR_LLM_DEMO_MODEL to override
 
@@ -111,6 +111,7 @@ async def main() -> None:
     print(f"\nYou: {question}")
     print(f"Agent: {await agent.arun(question)}")
 
+    kept = await memory.recall("build server")
     for run_id in {message.metadata["run_id"] for message in kept}:
         removed = await memory.forget({"run_id": run_id})
         print(f"\nforget(run_id={run_id}) removed {removed} fact(s).")

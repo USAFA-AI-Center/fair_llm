@@ -48,7 +48,7 @@ class CitationVerifier:
     ) -> CitationReport:
         """Check extracted citations against the injected allowed set.
 
-        The context's markers are read from the text verbatim, and the [S<n>]
+        The context's markers are read from the text verbatim, and the [Sn]
         family by its grammar, as extract_citations does. Any citation that
         resolves to an injected source is verified when no lookup is configured
         (marker or locator alike). When a lookup is

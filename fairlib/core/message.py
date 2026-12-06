@@ -92,11 +92,16 @@ def quoted_tool_name(tool_name: str) -> str:
 def observation_text(tool_name: str, text: str) -> str:
     """The block one tool result reaches the model in.
 
-    The block is <observation tool="NAME"> on its own line, the result text,
-    and </observation> on its own line, so the model sees where the tool's
-    output starts and ends. Any </observation in the text is written with a
-    backslash before its slash, so a result cannot close its block early. The
-    name is written as quoted_tool_name writes it.
+    The block is the opening line, the result text and the closing line:
+
+        <observation tool="NAME">
+        the result text
+        </observation>
+
+    The lines show the model where the tool's output starts and ends. Any
+    </observation in the text is written with a backslash before its slash,
+    so a result cannot close its block early. NAME is written as
+    quoted_tool_name writes it.
     """
     name = quoted_tool_name(tool_name)
     body = exact_str(text).replace(_OBSERVATION_CLOSE, _NEUTRALIZED_CLOSE)
@@ -368,8 +373,8 @@ class ToolResultBlock:
         )
 
 
-# One piece of a message's content.
 Block = Union[TextBlock, MediaBlock, ThinkingBlock, ToolCallBlock, ToolResultBlock]
+"""One piece of a message's content."""
 
 _BLOCK_TYPES = (TextBlock, MediaBlock, ThinkingBlock, ToolCallBlock, ToolResultBlock)
 
@@ -845,7 +850,7 @@ class Message:
         Raises:
             ConfigurationError: When data is not a Mapping or cannot be read,
                 role is missing or not a str, content is missing or not a list
-                of blocks to_dict wrote (see _block_from_dict), provenance names
+                of blocks to_dict wrote, provenance names
                 no Provenance member, or a retired key is present.
         """
         if not exact_isinstance(data, Mapping):

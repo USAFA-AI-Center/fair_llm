@@ -234,7 +234,7 @@ class Verdict:
 
 @dataclass(frozen=True)
 class ResponseRepeatEvent(FairlibEvent):
-    """Fired when two consecutive validator-retry responses exceed the similarity threshold.
+    """Fired when the similarity of two consecutive validator-retry responses is at or above the threshold.
 
     Detection only; the loop continues. previous and current carry verbatim
     model output and may be sensitive.
@@ -914,14 +914,14 @@ class BoundedRunEvent(FairlibEvent):
     ManagedWorkspace that holds a bus emits exactly one per call of exec or
     run_entry_point, on every outcome from the point the call has a level and
     bounds to name; a call with no level and bounds that cannot be computed
-    emit nothing.
+    emits nothing.
     The event names the entry point and never carries its arguments or its
     result.
 
     Attributes:
-        entry_point: The package.module:function string the run named, or
-            exec:<argv0> for a ManagedWorkspace.exec, argv0 cut to 200
-            characters.
+        entry_point: The package.module:function string the run named. For a
+            ManagedWorkspace.exec it is exec: followed by the program name, the
+            name cut to 200 characters.
         required: The isolation level the caller required of the run.
         achieved: The level the run reached, which satisfies required. A
             COMPLETED or RAISED run always names it; a BOUND_TRIPPED run
@@ -1205,7 +1205,9 @@ class ToolCallPostEvent(FairlibEvent):
             authorizer rewrote it, the rewritten arguments when one did, and
             the model's input for a call that did not run.
         succeeded: True iff the tool returned without raising.
-        observation: The result text the log's commit wraps for the next planner step.
+        observation: The result text the executor returned for the call. The
+            input screen, a post-tool hook and the action verifier run after
+            this event, and each can change the text the session log commits.
         call_index: The call's position within the turn's batch, matching the pre event.
         error: The typed ToolInvocationError when succeeded is False; None otherwise.
         paused: True when the call waits for a person's input

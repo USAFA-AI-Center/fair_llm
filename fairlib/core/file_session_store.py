@@ -41,7 +41,7 @@ _SUFFIX = ".json"
 
 
 class FileSessionStore(AbstractSessionStore):
-    """Each session's records in one JSON file, <directory>/<session id>.json.
+    """Each session's records in one JSON file in the directory, named by its id.
 
     The file holds the list of the records' to_dict() documents in position
     order, and every write (an append, a fork, a drop, a delete) rewrites the
@@ -50,7 +50,7 @@ class FileSessionStore(AbstractSessionStore):
     document whole, and the directory is fsynced once the lock is released.
     Each write therefore costs the whole session, so an append is O(n) in the
     records held: for a long session, SqliteSessionStore is the store. The
-    writers of one directory serialize on a flock at <directory>/.sessions.lock,
+    writers of one directory serialize on a flock on its .sessions.lock file,
     held across read, compare and rename; a wait of 10 s for another process
     is refused with ConfigurationError, nothing written. A read takes no lock,
     since the rename is atomic. A session id is 1 to 128 characters of A-Z,

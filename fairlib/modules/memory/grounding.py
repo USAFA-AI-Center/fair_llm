@@ -28,7 +28,7 @@ _CITE_ONLY_INSTRUCTION = (
 async def numbered_sources(
     documents: Sequence[Document], start_index: int = 1
 ) -> GroundedContext:
-    """Number documents as [S<n>] from start_index and return a cite-only block.
+    """Number documents as [Sn] from start_index and return a cite-only block.
 
     Raises:
         ConfigurationError: When start_index is below 1, or an item of documents

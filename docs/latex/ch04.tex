@@ -2,44 +2,33 @@
 
 \section{Why This Chapter Needs a Different Tone}\label{ch04-why-different-tone}
 
-Earlier chapters are grounded in demos you can run right now. This chapter is a
-little different. Its job is to take the patterns you have already seen and
-show how they can be combined into a richer, more ambitious design. In that
-sense, this chapter is best read as a \textbf{design blueprint} for an advanced
-project rather than as a promise that every component already exists as a
-finished, public demo.
+Earlier chapters are grounded in demos you can run. This chapter is a
+little different. It takes the patterns you have already seen and combines
+them into a larger design. Read it as a \textbf{design blueprint} for an
+advanced project. fairlib ships no self-diagnosing agent and no demo of one.
+Each section names what fairlib ships for a part of the design and what you
+would write yourself.
 
-That distinction matters for learners. A good framework guide should do more
-than describe what is already implemented. It should also help students and
-moderate-to-advanced builders imagine what a serious semester project, lab
-extension, or research prototype could look like when built on top of the same
-core primitives.
+A good framework guide should also help builders imagine a serious semester
+project, lab extension, or research prototype built on the same core
+primitives.
 
-The patterns used here are not hypothetical in the abstract. They are grounded
-in capabilities already visible elsewhere in FAIR:
+The patterns used here are not hypothetical. Shipped demos show each of them.
+The two autograders live in \texttt{demos/autograders/}.
 \begin{itemize}
-\item the committee pattern from
-  \texttt{demo\_committee\_of\_agents\_coding\_autograder.py} and
-  \texttt{demo\_committee\_of\_agents\_essay\_autograder.py},
-\item the manager-worker orchestration pattern from
-  \texttt{demo\_worker\_fanout.py}, and
-\item the interoperability pattern from
-  \texttt{mcp/demo\_multi\_agent\_research\_team.py}.
+\item \texttt{demo\_committee\_of\_agents\_coding\_autograder.py} shows the
+  committee pattern grading code, and
+  \texttt{demo\_committee\_of\_agents\_essay\_autograder.py} shows it grading
+  essays,
+\item \texttt{demos/multi\_agent/demo\_worker\_fanout.py} shows the
+  manager-worker pattern, and
+\item \texttt{demos/mcp/demo\_multi\_agent\_research\_team.py} shows a worker
+  whose tools come from an MCP server.
 \end{itemize}
-
-
-One of the easiest ways to enjoy this chapter is to read it less as a promise of
-a finished product and more as a serious design exercise. For a student, that
-means asking, \emph{Could I build a smaller version of this in a semester?} For
-a more advanced reader, it means asking, \emph{Which FAIR components already give
-me most of the skeleton, and where would I still need new policy, evaluation,
-or persistence layers?}
 
 \section{The Real Lesson of a Self-Diagnosing System}\label{ch04-real-lesson}
 
-A self-diagnosing agent is interesting not merely because it sounds clever. It
-is interesting because it forces you to combine several important agentic
-engineering ideas at once:
+A self-diagnosing agent combines several agentic engineering ideas:
 \begin{itemize}
 \item task decomposition,
 \item tool-constrained specialization,
@@ -48,19 +37,18 @@ engineering ideas at once:
 \item synthesis of intermediate findings into a human-usable report.
 \end{itemize}
 
-That combination is exactly what makes the idea pedagogically valuable. It
-teaches students that sophisticated agentic systems are usually not built by
-creating one enormous \emph{super agent}. They are built by designing a system
-where different parts of the work are separated cleanly and then reassembled
-through orchestration.
+A sophisticated agentic system is usually not one enormous \emph{super
+agent}. It separates the parts of the work cleanly and reassembles them through
+orchestration.
 
 \section{A Better Grounding Point: Start from the Autograder Committees}\label{ch04-grounding-point}
 
 The most realistic starting point for understanding this chapter is the
-committee-of-agents autograder demos. Those demos already show a practical FAIR
-pattern in which a manager coordinates specialized workers, each with a focused
-responsibility. The leap from \emph{grading artifacts} to \emph{diagnosing
-artifacts} is conceptually smaller than it first appears.
+committee-of-agents autograder demos. In each, a manager built by
+\texttt{build\_worker\_manager} delegates to worker agents, each wrapped in a
+\texttt{WorkerAgentTool} and each with one focused job. The leap from
+\emph{grading artifacts} to \emph{diagnosing artifacts} is smaller than it
+first appears.
 
 In both cases, the system needs to:
 \begin{enumerate}
@@ -71,128 +59,153 @@ In both cases, the system needs to:
 \item return a final explanation that a human can actually use.
 \end{enumerate}
 
-That is why this chapter belongs in the guide. It shows learners how to move
-from FAIR as a demo framework to FAIR as a design framework.
-
 \section{Architectural Blueprint: A Committee of Diagnosticians}\label{ch04-architectural-blueprint}
 
-A credible diagnosis pipeline is usually not one action. It is a staged
-investigation. A strong design would therefore use a manager plus several
-specialized workers.
+A credible diagnosis is usually not one action. It is a staged
+investigation. A strong design therefore uses a manager plus several
+specialized workers. Each role below names the fairlib piece it would use.
 
 \begin{itemize}
 \item
-  \textbf{Diagnosis Manager.} This orchestrator receives the original bug report
-  or failure description and decides which specialist should act next.
+  \textbf{Diagnosis Manager.} This agent receives the bug report or failure
+  description and decides which specialist acts next. Build it with
+  \texttt{build\_worker\_manager}.
 \item
   \textbf{Context Reader.} This worker reads source files, configuration files,
-  prompt definitions, or logs and surfaces the most relevant evidence.
+  prompts, or logs and surfaces the most relevant evidence. Give it the
+  read-only file tools \texttt{ReadFileTool}, \texttt{GrepTool} and
+  \texttt{GlobTool}.
 \item
-  \textbf{Hypothesis Builder.} This worker proposes likely causes, ideally in a
-  structured form that can be tested.
+  \textbf{Hypothesis Builder.} This role proposes likely causes in a
+  structured form that can be tested. Write it as a tool that returns your
+  hypothesis model, as the next section shows.
 \item
-  \textbf{Test or Reproduction Worker.} This worker attempts to generate a
-  minimal reproduction, test case, or targeted execution step.
+  \textbf{Test or Reproduction Worker.} This worker writes a minimal
+  reproduction or test case. \texttt{WriteFileTool} creates the file in its
+  root folder.
 \item
-  \textbf{Execution Worker.} This worker runs the reproduction or validation
-  step inside a constrained execution environment.
+  \textbf{Execution Worker.} This worker runs the reproduction in an isolated
+  child with \texttt{CodeExecutionTool} or \texttt{RunPythonTool}.
 \item
-  \textbf{Report Synthesizer.} This worker produces the final diagnosis,
-  including evidence, confidence, and recommended next actions.
+  \textbf{Report Synthesizer.} This role produces the final diagnosis,
+  including evidence, confidence, and recommended next actions. It can be the
+  manager's final answer, held to a report schema by a validator on its
+  \texttt{arun}.
 \end{itemize}
 
-Notice how naturally this maps onto FAIR's current strengths. The manager-worker
-skeleton already exists. Specialized prompts already exist. Tool registries and
-execution paths already exist. The missing pieces are mostly in the domain tools
-and the orchestration policy, not in the core idea.
+Each worker is a \texttt{SimpleAgent} wrapped in a \texttt{WorkerAgentTool}, as
+in the autograders. The manager-worker skeleton, a role for each agent, and
+most of the tools exist. What you write is the domain tools fairlib lacks and the
+orchestration policy: the manager's role and the order of its steps.
 
-\section{What FAIR Already Gives You for This Design}\label{ch04-what-fair-already-gives-you}
+\section{What fairlib Already Gives You for This Design}\label{ch04-what-fair-already-gives-you}
 
 The framework already provides several pieces you would reuse directly:
 \begin{itemize}
 \item
-  \texttt{SimpleAgent} as the main reasoning loop for both manager and workers.
+  \texttt{SimpleAgent} as the reasoning loop for both manager and workers.
 \item
-  \texttt{WorkerAgentTool} and \texttt{build\_worker\_manager} as the natural
-  starting point for a coordinated specialist team.
+  \texttt{WorkerAgentTool} and \texttt{build\_worker\_manager} as the
+  starting point for a team of specialists.
 \item
-  \texttt{CodeExecutionTool}, which runs code against pytest tests in an
-  isolated child, \texttt{RunPythonTool}, which runs a script in one, and
-  \texttt{ShellTool}, which runs shell commands in one, for testing or
-  reproduction workflows.
+  \texttt{CodeExecutionTool}, which runs a pytest test file against the code of
+  its root folder in an isolated child. \texttt{RunPythonTool} runs a Python
+  file as a script in one, and \texttt{ShellTool} runs a shell command in one.
 \item
-  PromptBuilder customization for tightly scoped worker identities and output
-  contracts.
+  A \texttt{RoleDefinition} on each agent's \texttt{PromptBuilder}, which gives
+  each worker a narrow role.
 \item
-  Structured-output patterns from \texttt{demo\_arun\_validator.py} for
-  machine-readable hypotheses, findings, or diagnosis summaries.
+  Two places that hold an output to a structure. A tool returns an instance
+  of its \texttt{output\_schema}, a Pydantic model that subclasses
+  \texttt{ToolOutput}. \texttt{GradeCodeFromRubricTool} has the model write a
+  grade and returns a \texttt{GradeResult} holding the validated
+  \texttt{FinalGrade}. The validator that \texttt{SimpleAgent.arun} accepts
+  holds a final answer to a schema. The demo
+  \texttt{demo\_arun\_validator.py} in \texttt{demos/reliability/} shows it.
 \end{itemize}
 
 That last point is especially important. A self-diagnosing system becomes far
-more useful when intermediate outputs are structured. For example, a hypothesis
-worker could emit fields such as \texttt{suspected\_component},
-\texttt{failure\_mode}, \texttt{confidence}, and
-\texttt{recommended\_validation}. Once outputs look like that, the manager can
-reason over them more reliably than it could over free-form prose alone.
+more useful when intermediate outputs are structured. For example, you would
+write a \texttt{ToolOutput} model for a hypothesis with fields such as
+\texttt{suspected\_component}, \texttt{failure\_mode}, \texttt{confidence}, and
+\texttt{recommended\_validation}. Make the hypothesis step a tool whose
+\texttt{output\_schema} is that model. Register it on the manager beside its
+worker tools, as the coding autograder registers
+\texttt{GradeCodeFromRubricTool}. The manager then reads every
+hypothesis as the same JSON shape. A worker's answer has no such check.
+\texttt{WorkerAgentTool} calls the worker's \texttt{arun} with the task text
+and no validator. The manager reads the answer as the \texttt{summary} text of a
+\texttt{WorkerSummaryResult}.
 
 \section{What You Would Still Need to Build}\label{ch04-what-you-still-need}
 
-This design also exposes the gap between a strong framework and a finished
-product. A serious implementation would still need additional engineering such
-as:
+This design also exposes the gap between a framework and a finished
+product. A serious implementation would still need its own work:
 \begin{itemize}
 \item
-  a secure file-reading or repository-inspection tool,
+  a scratch copy of the project for the file and code tools to be rooted at,
 \item
-  capability grants and wall-clock budgets chosen for its execution tools
-  (the isolated child is fairlib's; what it may reach is the application's),
+  the capability grants (a \texttt{CapabilityBag}) and the
+  \texttt{wall\_seconds} of \texttt{CodeExecutionTool} and
+  \texttt{RunPythonTool}. The bag grants the tools, paths, hosts and models the
+  agent may use,
 \item
-  logging and artifact capture,
+  the artifacts the diagnosis keeps. The autograders file each review from a
+  \texttt{ToolCallPostEvent} subscriber, and \texttt{TraceRecorder} records a
+  run from its event bus,
 \item
-  stricter schema validation for findings and reports, and
+  the Pydantic models for findings and reports, and
 \item
-  possibly retrieval over code or documentation if the target project is large.
+  possibly an index of the code or documentation, searched with
+  \texttt{RAGQueryTool}, if the target project is large.
 \end{itemize}
 
-That is not a weakness in the framework. It is exactly how advanced systems are
-normally built. The framework gives you the reusable orchestration and cognitive
-patterns; the application layer supplies the domain-specific tools and safety
-controls.
+The framework gives you the reusable orchestration patterns. The application
+supplies the domain tools and the grants.
 
 \section{A More Realistic Tool Story}\label{ch04-more-realistic-tool-story}
 
-The older way to describe a chapter like this is to invent a long list of
-specialized tools. A more useful way is to separate tool categories by purpose.
+A long list of invented, specialized tools is not the useful way to plan this
+system. A more useful way is to separate tool categories by purpose.
 
 \begin{itemize}
 \item
   \textbf{Inspection tools:} read files, prompts, logs, configs, or test
-  artifacts.
+  artifacts. fairlib ships \texttt{ReadFileTool}, \texttt{ListDirTool},
+  \texttt{GlobTool} and \texttt{GrepTool}.
 \item
   \textbf{Grounding tools:} retrieve documentation, design notes, or prior issue
-  summaries.
+  summaries. fairlib ships \texttt{RAGQueryTool}.
 \item
   \textbf{Validation tools:} run code, compare outputs, or check a hypothesis.
+  fairlib ships \texttt{CodeExecutionTool}, \texttt{RunPythonTool} and
+  \texttt{ShellTool}.
 \item
   \textbf{Reporting tools:} package results into structured summaries or final
-  reports.
+  reports. You write these as tools with an \texttt{output\_schema}.
 \end{itemize}
 
-That framing helps both beginners and stronger programmers. It teaches that tool
-selection is less about novelty and more about matching each tool to one stage
-of a broader workflow.
+This framing matches each tool to one stage of the workflow.
 
 \section{Security and Realism}\label{ch04-security-and-realism}
 
-Any chapter about diagnosis and code execution has to say this plainly: a
-self-diagnosing system becomes much more realistic once it can execute or test
-code, and much more dangerous if that execution is not sandboxed. FAIR's
-\texttt{CodeExecutionTool}, \texttt{RunPythonTool} and \texttt{ShellTool} run code in a child the
-kernel confines with Landlock and seccomp on Linux, and refuse to run anywhere
-that confinement is unavailable. That is one kernel's boundary, not the last
-word in safe execution: the grade the code runner reports is not tamper-proof,
-and where a stronger boundary is needed the agent itself belongs in a
-container or microVM.
+A self-diagnosing system becomes much more realistic once it can execute or
+test code, and much more dangerous if that execution is not sandboxed. fairlib's
+\texttt{CodeExecutionTool}, \texttt{RunPythonTool} and \texttt{ShellTool}
+declare \texttt{exec\_isolation = IsolationLevel.ISOLATED}. They run only
+through a \texttt{ToolExecutor} whose \texttt{SecurityManager} has a workspace
+that reaches that level. With no security manager, the call fails as a
+\texttt{ToolInvocationError} of kind \texttt{REFUSED} whose cause is a
+\texttt{SandboxUnavailableError}. The model reads that the call was refused,
+and the run goes on. With a security manager whose workspace cannot reach the
+level, the tool is refused when the run starts. The
+\texttt{SandboxUnavailableError} then ends the run, and no model reads it. On
+\texttt{LocalWorkspace} the isolated child runs on Linux x86\_64 with Landlock
+ABI 4 or later and seccomp, which confine it. That is one kernel's boundary,
+not the last word in safe execution. The grade from \texttt{CodeExecutionTool}
+is what the confined run reports, not a tamper-proof one. fairlib ships no
+container or microVM backend. Where a stronger boundary is needed, write one as
+an \texttt{AbstractWorkspace} and pass it to the \texttt{SecurityManager}.
 
 For students, that is actually a valuable lesson. Agentic capability and safety
 usually grow together. The moment your agent can act on the world in more
@@ -200,34 +213,29 @@ powerful ways, design discipline matters more, not less.
 
 \section{How a Student Could Build This as a Real Project}\label{ch04-student-project}
 
-A very workable student path would be:
+A student project could follow these steps:
 \begin{enumerate}
 \item
   start from the coding autograder committee demo,
 \item
-  replace the grading rubric with a structured diagnosis rubric,
+  replace the grading tool (\texttt{GradeCodeFromRubricTool}) with your
+  hypothesis tool,
 \item
-  add one repository-inspection or file-reading tool,
+  give a context reader \texttt{ReadFileTool} and \texttt{GrepTool}, rooted at a
+  scratch copy of the project,
 \item
-  add a constrained reproduction worker using a sandboxed execution path,
+  add a reproduction worker whose executor holds a \texttt{SecurityManager}, as
+  the demo's code\_runner does, and
 \item
-  require each worker to emit structured outputs, and
-\item
-  finish with a report synthesizer that explains both findings and uncertainty.
+  finish with a report that explains both findings and uncertainty, held to
+  its schema by a validator on the manager's \texttt{arun}.
 \end{enumerate}
 
-That progression keeps the project grounded in existing FAIR patterns while
+That progression keeps the project grounded in existing fairlib patterns while
 still giving students room to build something genuinely new.
 
-\section{Why This Chapter Belongs in the Guide}\label{ch04-why-belongs}
+\section{The Lesson of This Chapter}\label{ch04-lesson}
 
-This chapter works best when seen as a bridge. Earlier chapters explain how FAIR
-works. Later chapters explain specific architectural subsystems in more depth.
-This chapter shows what happens when those pieces are combined into a larger,
-more ambitious system design.
-
-In that sense, the deeper lesson is not really \emph{how to build a
-self-diagnosing agent}. The deeper lesson is \emph{how to think like an agentic
-systems designer}: decompose the problem, constrain each worker, validate
-intermediate outputs, and let the final behavior emerge from a clear
-orchestration plan rather than from one overloaded prompt.
+The lesson of this chapter is how to think like an agentic systems designer:
+decompose the problem, constrain each worker, validate intermediate outputs,
+and write a clear orchestration plan.

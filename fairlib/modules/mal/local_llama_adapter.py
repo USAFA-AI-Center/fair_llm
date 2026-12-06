@@ -388,9 +388,10 @@ class OllamaAdapter(AbstractModelAdapter):
     async def settle(self) -> None:
         """Read the server's verbose /api/show reply for this model, once.
 
-        The reply settles whether the served model renders a paired tool turn (see
-        _declares_tool_results) and its control-token vocabulary (see
-        _show_vocabulary); both are kept for the adapter's life. The reply is parsed
+        The reply settles two facts, and both are kept for the adapter's life. One
+        is whether the served model renders a paired tool turn: its capabilities
+        name "tools" and its template renders a tool-role turn and the assistant's
+        tool calls. The other is its control-token vocabulary. The reply is parsed
         off the event loop. A failed read is not kept, so the next call reads again;
         two first calls at once may both read, which costs only time.
 
@@ -418,7 +419,10 @@ class OllamaAdapter(AbstractModelAdapter):
     def control_token_texts(self) -> frozenset[str]:
         """The served model's control-token texts, as its verbose /api/show reply names them.
 
-        See _show_vocabulary for the rule.
+        They are the model's control tokens and the added tokens its template
+        names. Every added token counts when the server formats the model with a
+        built-in renderer, or when the template names no control token. A
+        whitespace-only token never counts.
 
         Raises:
             ConfigurationError: Until settle has read them; they are never guessed.

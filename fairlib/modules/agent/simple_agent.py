@@ -949,7 +949,9 @@ class SimpleAgent(AbstractAgent):
     def role_description(self) -> str:
         """The agent's description of itself, shown to a manager for a worker.
 
-        A value the agent holds wins; otherwise it is _default_role_description.
+        A value the agent holds wins. Otherwise it is the role_definition the
+        planner's prompt capture reports, or "A helpful AI assistant." when
+        the planner has none.
         """
         if self._role_description is not None:
             return self._role_description
@@ -1086,7 +1088,7 @@ class SimpleAgent(AbstractAgent):
                 rejection. Default 2 (total: 1 original + 2 corrective).
                 Ignored, and not validated, when validator is None and on a
                 resumed run.
-            similarity_threshold: Threshold (0.0 to 1.0) above which
+            similarity_threshold: Threshold (0.0 to 1.0) at or above which
                 consecutive responses are considered near-duplicates.
                 Default 0.95 catches near-identical output without
                 false-positives on genuine variation. Uses
@@ -1204,12 +1206,12 @@ class SimpleAgent(AbstractAgent):
                 attempt_count.
             ValidatorError: when the consumer-supplied validator itself
                 raises a non-FairlibError exception, which ends the retry
-                loop. Original exception preserved on __cause__. A validator
+                loop. The original exception is its cause. A validator
                 that raises a FairlibError subtype propagates unwrapped.
             ActionVerificationError: when the consumer-supplied action
                 verifier itself raises a non-FairlibError exception, or
-                returns a malformed VerificationResult. Original
-                exception preserved on __cause__ when wrapping. A
+                returns a malformed VerificationResult. The original
+                exception is its cause when it wraps one. A
                 verifier that raises a FairlibError subtype propagates
                 unwrapped. Aborts the run without further steps.
             LifecycleHookError: when a lifecycle hook raises a

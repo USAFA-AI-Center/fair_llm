@@ -44,17 +44,12 @@ _REMOVAL_BATCH = 1000
 
 class ChromaDBVectorStore(AbstractVectorStore):
     """
-    A full-featured vector store implementation backed by ChromaDB.
+    A vector store backed by ChromaDB.
 
-    ChromaDB is a high-performance, open-source vector database that supports
-    similarity search, filtering, and more. This implementation uses ChromaDB's
-    native Python client.
-
-    Typical usage in a RAG pipeline:
-        - Embed incoming documents
-        - Add them to ChromaDB
-        - At query time, embed the query
-        - Run similarity search against stored vectors
+    ChromaDB is an open-source vector database with similarity search and
+    metadata filters. This store uses ChromaDB's Python client. In a RAG
+    pipeline it embeds the documents it adds and keeps them in ChromaDB. At
+    query time it embeds the query and searches the stored vectors.
     """
 
     def __init__(

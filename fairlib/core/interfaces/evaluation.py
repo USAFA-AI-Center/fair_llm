@@ -37,7 +37,7 @@ Checker = Callable[[CheckContext], Awaitable[CheckResult]]
 """An async callable that decides one run's success after the run ends.
 
 The agent never sees it. It reads the final answer, the run's workspace and the
-run's trace from its CheckContext and returns a CheckResult. It must not stop on
+run's trace from its CheckContext and returns a CheckResult. It must not hang on
 what the workspace holds. The workspace is untrusted when the checker reads it:
 the agent's tools wrote it, so a checked path may have become a link, a directory
 or a pipe. It reads files through CheckContext.read_text, and such a path reads as

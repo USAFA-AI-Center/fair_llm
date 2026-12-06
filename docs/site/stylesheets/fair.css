@@ -1,0 +1,602 @@
+/* The fairlib site theme: Material variables set from the FAIR lab tracker tokens.
+   Change a color in the token blocks, not in a rule. */
+
+/* Light scheme: the tracker tokens. */
+:root,
+[data-md-color-scheme="default"] {
+  --fair-navy: #002554;
+  --fair-navy-900: #001836;
+  --fair-blue: #003594;
+  --fair-silver: #a7a8aa;
+  --fair-ink: #0e1c30;
+  --fair-muted: #45556a;
+  --fair-bg: #eceff3;
+  --fair-surface: #ffffff;
+  --fair-border: #c3ccd8;
+  --fair-border-strong: #8e9cb0;
+  --fair-focus: #1f6feb;
+  --fair-hover-bg: #dfe7f4;
+  --fair-badge-bg: #edf1f6;
+  --fair-badge-ink: #495e78;
+
+  --fair-header-bg: var(--fair-surface);
+  --fair-header-fg: var(--fair-ink);
+  --fair-header-border: #dbe2ec;
+  --fair-tab-fg: var(--fair-muted);
+  --fair-tab-active: var(--fair-navy);
+  --fair-tab-underline: var(--fair-blue);
+  --fair-search-bg: var(--fair-bg);
+  --fair-card-bg: var(--fair-surface);
+  --fair-card-border: var(--fair-border);
+  --fair-logo-plate: transparent;
+  --fair-header-focus: var(--fair-focus);
+
+  /* The tracker's content tabbar, table and .code-box colors. */
+  --fair-tabbar-border: #d1dce9;
+  --fair-tabbar-underline: var(--fair-blue);
+  --fair-tabbar-hover-underline: var(--fair-silver);
+  --fair-th-bg: #f1f2f3;
+  --fair-th-ink: #3d4a5c;
+  --fair-td-border: #e4e9f0;
+  --fair-row-hover: #f3f6fb;
+  --fair-code-bg: #f3f6fa;
+  --fair-code-ink: #304c6d;
+  --fair-code-border: #d9e1ec;
+
+  /* The tracker's .notice colors. */
+  --fair-info-bg: #edf4ff;
+  --fair-info-border: #c9dbf0;
+  --fair-info-ink: #244971;
+  --fair-success-bg: #edf7f2;
+  --fair-success-border: #b8dccb;
+  --fair-success-ink: #236448;
+  --fair-warning-bg: #fff7e7;
+  --fair-warning-border: #e8cd94;
+  --fair-warning-ink: #775316;
+
+  --md-primary-fg-color: var(--fair-blue);
+  --md-primary-fg-color--light: #1f4fa8;
+  --md-primary-fg-color--dark: var(--fair-navy);
+  --md-primary-bg-color: #ffffff;
+  --md-primary-bg-color--light: #ffffffb3;
+  --md-accent-fg-color: var(--fair-navy-900);
+  --md-accent-fg-color--transparent: #0018361a;
+  --md-accent-bg-color: #ffffff;
+
+  --md-default-bg-color: var(--fair-surface);
+  --md-default-fg-color: var(--fair-ink);
+  --md-default-fg-color--light: var(--fair-muted);
+  --md-default-fg-color--lighter: var(--fair-border-strong);
+  --md-default-fg-color--lightest: #c3ccd866;
+  --md-typeset-color: var(--fair-ink);
+  --md-typeset-a-color: var(--fair-blue);
+  --md-code-fg-color: var(--fair-code-ink);
+  --md-code-bg-color: var(--fair-code-bg);
+  --md-code-hl-color: #1f6feb;
+  --md-code-hl-color--light: #1f6feb1a;
+  --md-footer-bg-color: var(--fair-navy);
+  --md-footer-bg-color--dark: var(--fair-navy-900);
+  --md-footer-fg-color: #ffffff;
+  --md-footer-fg-color--light: #ffffffc7;
+  --md-footer-fg-color--lighter: #ffffffa3;
+
+  /* Inter for text; code takes the tracker's system monospace stack. */
+  --md-text-font: "Inter";
+  --md-code-font: ui-monospace;
+}
+
+/* Dark scheme: navy-900 built from the same tokens. */
+[data-md-color-scheme="slate"] {
+  --md-hue: 215;
+  --fair-ink: #e6ebf2;
+  --fair-muted: #b9c4d3;
+  --fair-bg: #00122b;
+  --fair-surface: #001836;
+  --fair-border: #2d4565;
+  --fair-focus: #8fb8ff;
+  --fair-hover-bg: #0b2d5c;
+  --fair-badge-bg: var(--fair-hover-bg);
+  --fair-badge-ink: var(--fair-muted);
+
+  --fair-header-bg: var(--fair-navy);
+  --fair-header-fg: #ffffff;
+  --fair-header-border: var(--fair-silver);
+  --fair-tab-fg: #c9d3e0;
+  --fair-tab-active: #ffffff;
+  --fair-tab-underline: var(--fair-silver);
+  --fair-search-bg: #ffffff1f;
+  --fair-card-bg: var(--fair-navy);
+  --fair-card-border: #2d4565;
+  --fair-logo-plate: #ffffff;
+  --fair-header-focus: #ffffff;
+
+  --fair-tabbar-border: var(--fair-border);
+  --fair-tabbar-underline: #8fb8ff;
+  --fair-th-bg: var(--fair-bg);
+  --fair-th-ink: var(--fair-muted);
+  --fair-td-border: var(--fair-border);
+  --fair-row-hover: var(--fair-navy);
+  --fair-code-bg: var(--fair-navy);
+  --fair-code-ink: #dbe4f0;
+  --fair-code-border: var(--fair-border);
+
+  --fair-info-bg: #0b2a55;
+  --fair-info-border: #2d4f80;
+  --fair-info-ink: #d5e0f2;
+  --fair-success-bg: #0c3328;
+  --fair-success-border: #2f6b55;
+  --fair-success-ink: #c4ead8;
+  --fair-warning-bg: #3a2e10;
+  --fair-warning-border: #7a6020;
+  --fair-warning-ink: #f3dca4;
+
+  --md-primary-fg-color: var(--fair-navy);
+  --md-primary-fg-color--light: #16386b;
+  --md-primary-fg-color--dark: var(--fair-navy-900);
+  --md-accent-fg-color: #8fb8ff;
+  --md-accent-fg-color--transparent: #8fb8ff1f;
+  --md-accent-bg-color: var(--fair-navy-900);
+
+  --md-default-bg-color: var(--fair-surface);
+  --md-default-bg-color--light: #001836b3;
+  --md-default-bg-color--lighter: #0018364d;
+  --md-default-bg-color--lightest: #0018361a;
+  --md-default-fg-color: var(--fair-ink);
+  --md-default-fg-color--light: var(--fair-muted);
+  --md-default-fg-color--lighter: #8e9cb0;
+  --md-default-fg-color--lightest: #8e9cb03d;
+  --md-typeset-color: var(--fair-ink);
+  --md-typeset-a-color: #9cc0ff;
+  --md-code-fg-color: var(--fair-code-ink);
+  --md-code-bg-color: var(--fair-code-bg);
+  --md-code-hl-color: #8fb8ff;
+  --md-code-hl-color--light: #8fb8ff26;
+  --md-footer-bg-color: var(--fair-navy);
+  --md-footer-bg-color--dark: #00122b;
+}
+
+/* The tracker's focus ring. Material draws its own rings in the accent color, so a focused
+   element takes the focus color as its accent. */
+:focus-visible,
+.focus-visible {
+  --md-accent-fg-color: var(--fair-focus);
+  outline: 3px solid var(--fair-focus);
+  outline-offset: 2px;
+}
+
+/* The header and the tabs bar take the header's ring color. */
+.md-header,
+.md-tabs {
+  --fair-focus: var(--fair-header-focus);
+}
+
+/* Header: white in light mode, navy in dark mode, as the tracker draws them. */
+.md-header {
+  background-color: var(--fair-header-bg);
+  color: var(--fair-header-fg);
+  border-bottom: 1px solid var(--fair-header-border);
+  box-shadow: none;
+}
+
+.md-header--shadow {
+  box-shadow: 0 2px 10px #00183626;
+}
+
+/* The logo shows at every width, after the menu button on a narrow screen. */
+.md-header__button.md-logo {
+  display: inline-block;
+  padding: 0.2rem;
+}
+
+.md-header__button[for="__drawer"] {
+  order: -1;
+}
+
+.md-header__button.md-logo img {
+  height: 1.8rem;
+  padding: 0.1rem 0.25rem;
+  background-color: var(--fair-logo-plate);
+  border-radius: 7px;
+}
+
+.md-header__title {
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+
+.md-search__form {
+  background-color: var(--fair-search-bg);
+  border: 1px solid var(--fair-header-border);
+  border-radius: 7px;
+}
+
+.md-search__form:hover {
+  background-color: var(--fair-hover-bg);
+}
+
+.md-search__input,
+.md-search__input::placeholder,
+.md-search__input + .md-search__icon {
+  color: var(--fair-header-fg);
+}
+
+[data-md-toggle="search"]:checked ~ .md-header .md-search__form {
+  border-radius: 7px 7px 0 0;
+}
+
+/* Tabs: tracker tabbar, with a 3px underline on the active tab. */
+.md-tabs {
+  background-color: var(--fair-header-bg);
+  color: var(--fair-tab-fg);
+  border-bottom: 1px solid var(--fair-header-border);
+}
+
+.md-tabs__item {
+  height: 2.6rem;
+}
+
+.md-tabs__link {
+  margin-top: 0.7rem;
+  font-weight: 600;
+  opacity: 1;
+}
+
+.md-tabs__link:hover {
+  color: var(--fair-tab-active);
+}
+
+.md-tabs__item--active {
+  box-shadow: inset 0 -3px 0 var(--fair-tab-underline);
+}
+
+.md-tabs__item--active .md-tabs__link {
+  color: var(--fair-tab-active);
+}
+
+/* Content. */
+.md-typeset h1 {
+  color: var(--fair-ink);
+  font-weight: 650;
+  letter-spacing: -0.8px;
+}
+
+.md-typeset h2,
+.md-typeset h3 {
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+
+.md-typeset pre > code,
+.md-typeset .highlight {
+  border-radius: 7px;
+}
+
+.md-typeset :not(pre) > code {
+  border-radius: 4px;
+}
+
+/* Code blocks: the tracker's .code-box. The right padding scrolls a line's end clear of the copy button. */
+.md-typeset pre > code {
+  padding: 18px 44px 18px 18px;
+  border: 1px solid var(--fair-code-border);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.md-typeset .highlight span.filename {
+  border: 1px solid var(--fair-code-border);
+  border-bottom-color: var(--md-default-fg-color--lightest);
+  border-radius: 7px 7px 0 0;
+}
+
+.md-typeset .highlight span.filename + pre > code,
+.md-typeset .tabbed-block > .highlight:first-child pre > code {
+  border-top: none;
+}
+
+.md-typeset .tabbed-set {
+  border: 1px solid var(--fair-border);
+  border-radius: 8px;
+  padding: 0 0.6rem;
+}
+
+/* The copy button reads in both schemes. Its plate is opaque, so a long line scrolls beneath it. */
+.md-code__button {
+  color: var(--fair-muted);
+}
+
+/* The plate sits in the corner inside the border and covers the first line, so no code shows
+   beside or under it. Its height is the code box's top padding plus one line. */
+.md-code__nav,
+:hover > .md-code__nav {
+  top: 1px;
+  right: 1px;
+  height: calc(18px + 1.7 * 12px);
+  border-radius: 0 6px;
+  background-color: var(--fair-code-bg);
+}
+
+/* Content tabs: the tracker's .tabbar. Each tab draws its own underline. */
+.md-typeset .tabbed-labels {
+  --md-default-fg-color: var(--fair-tab-active);
+  gap: 25px;
+  border-bottom: 1px solid var(--fair-tabbar-border);
+  box-shadow: none;
+}
+
+.js .md-typeset .tabbed-labels::before {
+  display: none;
+}
+
+/* A keyboard-focused tab set takes the tracker's focus ring. */
+.md-typeset .tabbed-set:has(> input.focus-visible) {
+  outline: 3px solid var(--fair-focus);
+  outline-offset: 2px;
+}
+
+.md-typeset .tabbed-labels > label {
+  padding: 12px 4px;
+  font-size: 14px;
+  font-weight: 600;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+}
+
+/* Material pads the link inside each label; the link covers the label's padding instead. */
+.md-typeset .tabbed-labels > label > a {
+  margin: -12px -4px;
+  padding: 12px 4px;
+}
+
+.md-typeset .tabbed-labels > label:hover {
+  border-bottom-color: var(--fair-tabbar-hover-underline);
+}
+
+/* The checked tab. CSS reaches it only by position; eight cover every page. */
+.md-typeset .tabbed-set :is(
+  input:nth-child(1):checked ~ .tabbed-labels > :nth-child(1),
+  input:nth-child(2):checked ~ .tabbed-labels > :nth-child(2),
+  input:nth-child(3):checked ~ .tabbed-labels > :nth-child(3),
+  input:nth-child(4):checked ~ .tabbed-labels > :nth-child(4),
+  input:nth-child(5):checked ~ .tabbed-labels > :nth-child(5),
+  input:nth-child(6):checked ~ .tabbed-labels > :nth-child(6),
+  input:nth-child(7):checked ~ .tabbed-labels > :nth-child(7),
+  input:nth-child(8):checked ~ .tabbed-labels > :nth-child(8)
+) {
+  border-bottom-color: var(--fair-tabbar-underline);
+}
+
+.md-typeset .tabbed-set :is(
+  input:nth-child(1):checked ~ .tabbed-labels > :nth-child(1),
+  input:nth-child(2):checked ~ .tabbed-labels > :nth-child(2),
+  input:nth-child(3):checked ~ .tabbed-labels > :nth-child(3),
+  input:nth-child(4):checked ~ .tabbed-labels > :nth-child(4),
+  input:nth-child(5):checked ~ .tabbed-labels > :nth-child(5),
+  input:nth-child(6):checked ~ .tabbed-labels > :nth-child(6),
+  input:nth-child(7):checked ~ .tabbed-labels > :nth-child(7),
+  input:nth-child(8):checked ~ .tabbed-labels > :nth-child(8)
+):hover {
+  border-bottom-color: var(--fair-tab-active);
+}
+
+/* Tables: the tracker's th and td. */
+.md-typeset table:not([class]) {
+  font-size: 14px;
+  border-collapse: collapse;
+  border: 1px solid var(--fair-border);
+  border-radius: 10px;
+  background-color: var(--fair-surface);
+}
+
+.md-typeset table:not([class]) th {
+  padding: 11px 22px;
+  background-color: var(--fair-th-bg);
+  color: var(--fair-th-ink);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* Cells stay top-aligned, unlike the tracker's middle, so a cell of several lines reads from its top. */
+.md-typeset table:not([class]) td {
+  padding: 18px 22px;
+  border-top: 1px solid var(--fair-td-border);
+}
+
+/* A name in a cell stays whole; a wide table scrolls instead. */
+.md-typeset table:not([class]) td code {
+  white-space: nowrap;
+}
+
+.md-typeset table:not([class]) tbody tr:hover {
+  background-color: var(--fair-row-hover);
+  box-shadow: none;
+}
+
+.md-nav__link--active,
+.md-nav__item .md-nav__link--active {
+  color: var(--md-typeset-a-color);
+  font-weight: 600;
+}
+
+/* Landing cards: the tracker's .surface. */
+.md-typeset .grid.cards > ul > li {
+  background-color: var(--fair-card-bg);
+  border: 1px solid var(--fair-card-border);
+  border-radius: 10px;
+  padding: 23px 25px;
+}
+
+.md-typeset .grid.cards > ul > li:hover {
+  border-color: var(--md-typeset-a-color);
+  box-shadow: none;
+}
+
+.md-typeset .grid.cards > ul > li > hr {
+  border-color: var(--fair-card-border);
+}
+
+/* Admonitions: the tracker's .notice colors. */
+.md-typeset .admonition,
+.md-typeset details {
+  --fair-n-bg: var(--fair-info-bg);
+  --fair-n-border: var(--fair-info-border);
+  --fair-n-ink: var(--fair-info-ink);
+  background-color: var(--fair-n-bg);
+  border: 1px solid var(--fair-n-border);
+  border-radius: 8px;
+  box-shadow: none;
+  color: var(--fair-n-ink);
+  font-size: 0.7rem;
+  padding: 0 19px;
+}
+
+/* Material colors each typed block's border and focus ring; the notice border and no ring win. */
+.md-typeset :is(.admonition, details)[class] {
+  border-color: var(--fair-n-border);
+}
+
+.md-typeset :is(.admonition, details)[class]:focus-within {
+  box-shadow: none;
+}
+
+.md-typeset :is(.admonition, details).tip {
+  --fair-n-bg: var(--fair-success-bg);
+  --fair-n-border: var(--fair-success-border);
+  --fair-n-ink: var(--fair-success-ink);
+}
+
+.md-typeset :is(.admonition, details).warning {
+  --fair-n-bg: var(--fair-warning-bg);
+  --fair-n-border: var(--fair-warning-border);
+  --fair-n-ink: var(--fair-warning-ink);
+}
+
+.md-typeset .admonition-title,
+.md-typeset summary {
+  background-color: transparent !important;
+  border: none;
+  color: var(--fair-n-ink);
+  font-weight: 650;
+}
+
+/* The tracker's .notice spacing: 16px above the title, 2px between the title and the text. */
+[dir] .md-typeset .admonition-title,
+[dir] .md-typeset summary {
+  margin: 0 -19px;
+  padding: 16px 19px 2px 50px;
+}
+
+[dir] .md-typeset summary {
+  padding-right: 47px;
+}
+
+[dir] .md-typeset details:not([open]) > summary {
+  padding-bottom: 16px;
+}
+
+[dir] .md-typeset :is(.admonition-title, summary)::before {
+  top: 17px;
+  left: 19px;
+}
+
+[dir] .md-typeset summary::after {
+  top: 17px;
+  right: 19px;
+}
+
+.md-typeset :is(.admonition-title, summary) + * {
+  margin-top: 0;
+}
+
+html .md-typeset :is(.admonition, details) > :last-child {
+  margin-bottom: 16px;
+}
+
+/* The icon and the chevron draw in the notice ink, not Material's color for each type. */
+.md-typeset .admonition-title::before,
+.md-typeset summary::before,
+.md-typeset summary::after {
+  background-color: var(--fair-n-ink) !important;
+}
+
+/* Inline code and links take the notice ink; a code block keeps the .code-box ink. */
+.md-typeset .admonition :is(a, :not(pre) > code),
+.md-typeset details :is(a, :not(pre) > code) {
+  color: inherit;
+}
+
+.md-typeset :is(.admonition, details) :not(pre) > code {
+  background-color: transparent;
+}
+
+.md-typeset .admonition a,
+.md-typeset details a {
+  text-decoration: underline;
+}
+
+/* The annotation marker and the heading link draw in the muted ink, which reads on the page. */
+.md-annotation__index::after {
+  background-color: var(--fair-muted);
+}
+
+.md-typeset .headerlink {
+  color: var(--fair-muted);
+}
+
+/* API reference: a quiet rule between members. */
+.doc-object > .doc-heading {
+  border-top: 1px solid var(--fair-border);
+  padding-top: 0.6rem;
+}
+
+/* Symbol chips and labels: the tracker's .badge, in the brand blue and the badge gray. */
+.md-typeset code.doc-symbol {
+  color: var(--fair-info-ink);
+  background-color: var(--fair-info-bg);
+  border-radius: 5px;
+}
+
+.md-typeset .doc-label code {
+  padding: 3px 8px;
+  border-radius: 5px;
+  background-color: var(--fair-badge-bg);
+  color: var(--fair-badge-ink);
+  font: 600 12px var(--md-text-font-family);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+/* Phone width. The header keeps the logo and drops the title text. Material bleeds tab labels,
+   tab controls and code blocks to the screen edge: tabs stay inside the bordered set, and a bled
+   code block drops its side borders. Table cells take the tracker's narrow padding. */
+@media screen and (max-width: 44.984375em) {
+  .md-header__title {
+    visibility: hidden;
+  }
+
+  [dir] .md-content__inner > .tabbed-set .tabbed-labels {
+    max-width: 100%;
+    margin: 0;
+    padding-inline: 0;
+  }
+
+  [dir] .md-content__inner > .tabbed-set .tabbed-labels ~ .tabbed-control {
+    margin-inline: 0;
+    padding-inline: 0;
+  }
+
+  .md-content__inner > .highlight pre > code {
+    border-inline-width: 0;
+  }
+
+  .md-content__inner > .highlight .md-code__nav {
+    right: 0;
+  }
+
+  .md-typeset table:not([class]) :is(td, th) {
+    padding-inline: 15px;
+  }
+}

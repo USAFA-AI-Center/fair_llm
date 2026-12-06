@@ -865,9 +865,14 @@ class DocumentProcessor:
         chunk it came from. A file that yields no text gives an empty list.
 
         Raises:
-            FileNotFoundError, PermissionError, IsADirectoryError,
-                DocumentProcessingError, MissingExtraError: As
-                extract_segments raises them.
+            FileNotFoundError: If the file does not exist.
+            PermissionError: If the file cannot be opened for reading.
+            IsADirectoryError: If the path names a folder.
+            DocumentProcessingError: If the file's extension is not a document
+                extension, or the file or one of its parts cannot be extracted,
+                as extract_segments raises it.
+            MissingExtraError: If the file's extractor needs an optional extra
+                that is not installed.
         """
         documents: List[Document] = []
 

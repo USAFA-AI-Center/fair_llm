@@ -142,7 +142,11 @@ EXTRAS = {
     "code",
     "all",
     "test",
+    "docs",
 }
+
+# The tooling extras: the test suite and the documentation site, not backends.
+TOOLING_EXTRAS = {"test", "docs"}
 
 # The only upper bounds: next-major caps on the provider SDKs and transformers,
 # mcp below the 2.x line the suite fails on, and the majors of the two packages
@@ -254,7 +258,7 @@ def test_the_extras_are_the_ruled_ones() -> None:
 
 
 def test_all_installs_every_backend_extra() -> None:
-    backends = EXTRAS - {"all", "test", "huggingface"}
+    backends = EXTRAS - TOOLING_EXTRAS - {"all", "huggingface"}
     everything = set().union(*(_extra_closure(extra) for extra in backends))
     assert _extra_closure("all") == everything
 
@@ -295,7 +299,7 @@ def test_every_requirement_has_a_floor() -> None:
 def test_the_upper_caps_are_exactly_the_ruled_ones() -> None:
     caps = {}
     for extra, requirement in _requirements():
-        if extra == "test":
+        if extra in TOOLING_EXTRAS:
             continue
         for spec in _specifier(requirement):
             if spec.operator in ("<", "<=", "~=", "!="):
@@ -306,7 +310,7 @@ def test_the_upper_caps_are_exactly_the_ruled_ones() -> None:
 def test_the_floors_are_the_proven_ones() -> None:
     floors = {}
     for extra, requirement in _requirements():
-        if extra == "test":
+        if extra in TOOLING_EXTRAS:
             continue
         for spec in _specifier(requirement):
             if spec.operator == ">=":
