@@ -8,6 +8,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ## [Unreleased]
 
+### Fixed
+- The lock pins `filelock` 4.3.3, which fixes the 30 known vulnerabilities pip-audit reports in 4.2.11. `filelock` is a transitive dependency; no public API changes.
+
 ## [1.1.0] - 2026-12-07
 
 `fairlib.__all__` and every public signature are unchanged since 1.0.0, and `core/interfaces/` changes in docstrings only. The new `code` and `docs` extras are additions. No migration is needed.
