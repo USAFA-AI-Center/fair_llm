@@ -1639,7 +1639,14 @@ class TestEveryOsFailureIsTyped:
 
     @pytest.mark.parametrize("error", [ProcessLookupError, PermissionError])
     def test_a_group_that_is_already_gone_is_not_an_error(self, monkeypatch, error):
+        real = os.killpg
+
         def gone(pgid: int, number: int) -> None:
+            # The launcher's watcher stays in the group until the kill, so
+            # the kill really happens and the group is gone before the error.
+            if number != 0:
+                real(pgid, number)
+                assert _wait_group_gone(pgid) == []
             raise error()
 
         monkeypatch.setattr(os, "killpg", gone)
