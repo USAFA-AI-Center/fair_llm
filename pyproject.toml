@@ -9,7 +9,7 @@ authors = [
 license = "MIT"
 description = "fairlib: a Python library for building AI agents, with provider-agnostic model adapters, typed tools, ReAct planning, RAG and MCP (Falcon AI Research Lab, USAFA AI Center)"
 readme = "README.md"
-version = "1.0.0"
+version = "1.1.0"
 requires-python = ">=3.11"
 license-files = ["LICENSE.md"]
 classifiers = [

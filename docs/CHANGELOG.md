@@ -8,6 +8,10 @@ project follows Semantic Versioning 2.0.0 as
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
+`fairlib.__all__` and every public signature are unchanged since 1.0.0, and `core/interfaces/` changes in docstrings only. The new `code` and `docs` extras are additions. No migration is needed.
+
 ### Added
 - The `docs` extra installs the tools that build the documentation site: `mkdocs`, `mkdocs-material`, `mkdocstrings` with its Python handler, and `ruff`, which formats the API reference's signatures. `mkdocs build` reads `mkdocs.yml` at the repository root. `all` does not include it.
 - The site's API reference covers every name in `fairlib.__all__`, one page per topic. `docs/gen_reference.py`, a MkDocs hook, lists the public names on the pages during the build, and mkdocstrings renders their docstrings.
@@ -15,7 +19,7 @@ project follows Semantic Versioning 2.0.0 as
 
 ### Changed
 - Every package under `fairlib/` except `fairlib/config` and `modules/security/selftest_probes` holds an `__init__.py`, so each is a regular package. The wheel holds each `__init__.py`.
-- The README and the package description introduce fairlib 1.0.0. PyPI shows the README as the package's page.
+- The README and the package description introduce fairlib. PyPI shows the README as the package's page.
 - `CodeExecutionTool` without pytest installed still builds, and its first call raises `ConfigurationError` naming `pip install "fair-llm[code]"`.
 - The README quickstart and the demos build a `SimpleAgent` with no `tool_executor=` when the executor would only wrap the planner's registry; the agent builds that executor itself. `AgentFactory` describes a worker that has no `description` by the worker's `role_description`, which is never None. No behavior changes.
 
