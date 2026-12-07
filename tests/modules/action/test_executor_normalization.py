@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import collections
 import dataclasses
+import gc
 import json
+import sys
 from typing import Annotated, Any, Deque, Dict, List, Literal, Optional, Tuple, Union
 
 import pytest
@@ -555,15 +557,18 @@ def _chain(depth: int) -> dict:
 
 def test_a_deep_programmatic_input_is_refused_typed_under_a_small_recursion_limit():
     """A recursion limit below the depth is a typed refusal, never a raw RecursionError."""
-    import sys
-
     given = _chain(150)
-    limit = sys.getrecursionlimit()
+    limit, collecting = sys.getrecursionlimit(), gc.isenabled()
+    # A collection under the lowered limit would run finalizers left by other
+    # tests on too little stack, so collection waits until the limit is back.
+    gc.disable()
     sys.setrecursionlimit(120)
     try:
         error = _refused(_Node, given)
     finally:
         sys.setrecursionlimit(limit)
+        if collecting:
+            gc.enable()
     assert "cannot be read as a tool input" in str(error)
     assert "'child.child." in str(_refused(_Node, given))
 
