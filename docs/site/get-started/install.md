@@ -112,6 +112,7 @@ Name them beside it, as in `pip install -e ".[all,test,docs]"`.
 
 When a feature needs an extra you did not install, fairlib raises `MissingExtraError`.
 The error names the extra to install.
+`CodeExecutionTool` is the exception: it builds without pytest, and its first call raises `ConfigurationError` naming `pip install "fair-llm[code]"`.
 For example, `OpenAIAdapter` without the `openai` extra raises:
 
 ```text

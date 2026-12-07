@@ -151,6 +151,9 @@ need in brackets, for example \texttt{pip install "fair-llm[local,rag]"}.
 
 When a feature needs an extra you did not install, fairlib raises
 \texttt{MissingExtraError}. The error names the extra to install.
+\texttt{CodeExecutionTool} is the exception: it builds without pytest, and
+its first call raises \texttt{ConfigurationError} naming
+\texttt{pip install "fair-llm[code]"}.
 
 \subsection{Full Demo Environment Setup}
 

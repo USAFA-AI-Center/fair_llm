@@ -16,7 +16,7 @@ project follows Semantic Versioning 2.0.0 as
 ### Changed
 - Every package under `fairlib/` except `fairlib/config` and `modules/security/selftest_probes` holds an `__init__.py`, so each is a regular package. The wheel holds each `__init__.py`.
 - The README and the package description introduce fairlib 1.0.0. PyPI shows the README as the package's page.
-- `CodeExecutionTool` without pytest installed raises `MissingExtraError(extra="code", package="pytest")` when it is built. Migration: install `fair-llm[code]`; code that caught `ConfigurationError` from the tool's first call for a missing pytest catches `MissingExtraError` at construction.
+- `CodeExecutionTool` without pytest installed still builds, and its first call raises `ConfigurationError` naming `pip install "fair-llm[code]"`.
 - The README quickstart and the demos build a `SimpleAgent` with no `tool_executor=` when the executor would only wrap the planner's registry; the agent builds that executor itself. `AgentFactory` describes a worker that has no `description` by the worker's `role_description`, which is never None. No behavior changes.
 
 ## [1.0.0] - 2026-11-17

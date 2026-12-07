@@ -14,7 +14,6 @@ exit code, the counts and the report, which become a CodeTestReport here.
 """
 
 import importlib.util
-from pathlib import Path
 from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, Field, model_validator
@@ -22,7 +21,6 @@ from pydantic_core import PydanticCustomError
 
 from fairlib.core.errors import ConfigurationError, ResourceBoundExceededError
 from fairlib.core.limits import bounded
-from fairlib.core.optional_deps import missing_extra_error
 from fairlib.core.sandbox import Bound, BoundedResult
 from fairlib.core.types import ToolCallContext, ToolOutput
 from fairlib.modules.action.tools._rooted import (
@@ -247,7 +245,8 @@ class CodeExecutionTool(RootedCodeTool):
     or its workspace cannot reach that level, the workspace refuses the call
     with SandboxUnavailableError. The tool needs pytest in the agent's
     environment, and the child imports it from there. pytest comes with the
-    code extra: pip install "fair-llm[code]".
+    code extra: pip install "fair-llm[code]". Without it the tool still
+    builds, and its first call raises ConfigurationError naming the extra.
 
     wall_seconds is required and greater than 0, a deliberate exception to
     fairlib's limits being off by default, for the code-running tools only:
@@ -308,21 +307,6 @@ class CodeExecutionTool(RootedCodeTool):
     input_schema = CodeExecutionInput
     output_schema = CodeTestReport
 
-    def __init__(self, root: "str | Path | None", wall_seconds: float) -> None:
-        """Confine the tool to root and bound each run by wall_seconds.
-
-        Raises:
-            ConfigurationError: root is missing or not a directory, or
-                wall_seconds is not a number greater than 0 and finite.
-            MissingExtraError: pytest is not installed; it comes with the
-                code extra.
-        """
-        if importlib.util.find_spec("pytest") is None:
-            missing_extra_error(
-                extra="code", purpose="CodeExecutionTool", package="pytest"
-            )
-        super().__init__(root, wall_seconds)
-
     async def acall(
         self, tool_input: CodeExecutionInput, context: ToolCallContext
     ) -> ToolOutput:
@@ -332,7 +316,8 @@ class CodeExecutionTool(RootedCodeTool):
             SandboxUnavailableError: The call's workspace holds no backend,
                 as with no security manager bound, it cannot run a child at
                 the isolated level, or its result reports a weaker level.
-            ConfigurationError: The driver reported that it could not set
+            ConfigurationError: pytest is not installed (it comes with the
+                code extra), or the driver reported that it could not set
                 the run up in the child.
             ToolInvocationError: The test file is missing, outside the
                 root or not a regular file, or a file of the root cannot be
@@ -343,6 +328,11 @@ class CodeExecutionTool(RootedCodeTool):
                 raised anywhere in the driver, a test or the collection
                 included.
         """
+        if importlib.util.find_spec("pytest") is None:
+            raise ConfigurationError(
+                f"{self.name} runs the tests with pytest, which is not installed "
+                'in this environment: pip install "fair-llm[code]".'
+            )
         test_file, files = await self._case_files(tool_input.test_file)
         try:
             result = await context.workspace.run_entry_point(

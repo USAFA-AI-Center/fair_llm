@@ -38,7 +38,7 @@ Use a virtual environment.
 
 #### Use fairlib in a project
 
-The base install is what fairlib's core imports: `httpx`, `pydantic` and `pyyaml`. It runs the agent loop, the planner, the security manager and every shipped tool except two: `AdvancedCalculusTool` needs the `math` extra, and `CodeExecutionTool` needs the `code` extra. Of the model adapters, it runs `OllamaAdapter` and `LoadBalancerAdapter`. Every other backend is an extra. A feature whose extra is not installed raises `MissingExtraError` when it is imported or constructed. The error's `extra` field names the extra to install.
+The base install is what fairlib's core imports: `httpx`, `pydantic` and `pyyaml`. It runs the agent loop, the planner, the security manager and every shipped tool except two: `AdvancedCalculusTool` needs the `math` extra, and `CodeExecutionTool` needs the `code` extra. Of the model adapters, it runs `OllamaAdapter` and `LoadBalancerAdapter`. Every other backend is an extra. A feature whose extra is not installed raises `MissingExtraError` when it is imported or constructed. The error's `extra` field names the extra to install. `CodeExecutionTool` is the exception: it builds without pytest, and its first call raises `ConfigurationError` naming `pip install "fair-llm[code]"`.
 
 ```bash
 pip install fair-llm                  # the base: Ollama, the load balancer, the agent loop
