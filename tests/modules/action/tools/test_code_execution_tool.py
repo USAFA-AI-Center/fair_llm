@@ -45,7 +45,6 @@ from fairlib.core.event_bus import AgentEventBus
 from fairlib.core.events import BoundedRunEvent
 from fairlib.core.managed_workspace import ManagedWorkspace
 from fairlib.core.message import Action
-from fairlib.core.optional_deps import MissingExtraError
 from fairlib.core.sandbox import (
     Bound,
     BoundedResult,
@@ -491,7 +490,7 @@ def test_no_manager_through_the_executor_is_a_tool_failure(case):
     assert isinstance(caught.value.__cause__, SandboxUnavailableError)
 
 
-def test_pytest_missing_names_the_code_extra_when_built(monkeypatch, case):
+def _hide_pytest(monkeypatch: pytest.MonkeyPatch) -> None:
     real = importlib.util.find_spec
 
     def find_spec(name: str, *args: Any, **kwargs: Any) -> Any:
@@ -500,9 +499,21 @@ def test_pytest_missing_names_the_code_extra_when_built(monkeypatch, case):
         return real(name, *args, **kwargs)
 
     monkeypatch.setattr(importlib.util, "find_spec", find_spec)
-    with pytest.raises(MissingExtraError, match=re.escape("fair-llm[code]")) as caught:
-        CodeExecutionTool(case, wall_seconds=WALL)
-    assert (caught.value.extra, caught.value.package) == ("code", "pytest")
+
+
+def test_pytest_missing_still_builds_the_tool(monkeypatch, case):
+    _hide_pytest(monkeypatch)
+    tool = CodeExecutionTool(case, wall_seconds=WALL)
+    assert tool.name == "run_code_with_tests"
+
+
+def test_pytest_missing_names_the_code_extra_on_first_use(monkeypatch):
+    _hide_pytest(monkeypatch)
+    driver = _FakeDriver(result=_result(_driver_value()))
+    with pytest.raises(ConfigurationError, match=re.escape("fair-llm[code]")) as caught:
+        _call(driver, GOOD_ADD)
+    assert not isinstance(caught.value, ImportError)
+    assert driver.calls == []
 
 
 # The grade mapping, in-process.
