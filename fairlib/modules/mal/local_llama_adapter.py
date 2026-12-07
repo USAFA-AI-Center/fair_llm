@@ -145,6 +145,24 @@ def _ollama_options(options: Mapping[str, Any]) -> Dict[str, Any]:
     return mapped
 
 
+def _checked_think(value: object) -> object:
+    """The think value the endpoint takes: True, False, or a level name.
+
+    The string off is refused in any letter case. False is the value that asks for
+    no thinking.
+
+    Raises:
+        ConfigurationError: Naming the option, never its value.
+    """
+    if type(value) is bool or (type(value) is str and value and value.lower() != "off"):
+        return value
+    raise ConfigurationError(
+        "OllamaAdapter refuses the think option: its value is true, false, or a "
+        "level name such as low. To turn thinking off, write false. For a thinking "
+        "model that cannot turn it off, write a level name."
+    )
+
+
 def _turn(message: Message) -> Dict[str, Any]:
     """One message on the wire: its role, its text, and its tool calls and images if any.
 
@@ -314,11 +332,14 @@ class OllamaAdapter(AbstractModelAdapter):
     Pass it to ChatModel: ChatModel(OllamaAdapter("llama3"), options={"num_predict":
     512}). A call's response_schema is sent as the request's top-level format field,
     in the grammar schema dialect (fairlib.modules.mal.schema_dialects), and the
-    server constrains the reply to it; every other option is sent under options.
+    server constrains the reply to it. The think option is sent as the top-level
+    think field: True, False, or a level name such as low. False turns thinking off
+    on a model that can turn it off. For a thinking model that cannot, such as
+    gpt-oss, set a level such as low. Every other option is sent under options.
     """
 
-    # Ollama's own context size and output budget.
-    provider_option_names = frozenset({"num_ctx", "num_predict"})
+    # Ollama's own context size, output budget and thinking control.
+    provider_option_names = frozenset({"num_ctx", "num_predict", "think"})
     provider_option_aliases = MappingProxyType({"num_predict": "max_tokens"})
 
     def __init__(
@@ -451,13 +472,18 @@ class OllamaAdapter(AbstractModelAdapter):
         Raises:
             ConfigurationError: When an option cannot be written as JSON; the body goes
                 to the endpoint as JSON, so this is a wiring error the caller fixes.
+                Also when think is not True, False or a level name.
         """
+        options = _ollama_options(request.options)
+        think = options.pop("think", None)
         body: Dict[str, Any] = {
             "model": self.model_name,
             "messages": [_turn(message) for message in request.messages],
             "stream": stream,
-            "options": _ollama_options(request.options),
+            "options": options,
         }
+        if think is not None:
+            body["think"] = _checked_think(think)
         if request.response_schema is not None:
             body["format"] = prepared_schema(request.response_schema, GRAMMAR).schema
         return PreparedRequest(

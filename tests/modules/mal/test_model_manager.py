@@ -484,6 +484,14 @@ def test_unset_packaged_api_keys_are_not_forwarded():
     assert "api_key" not in calls[0]
 
 
+def test_an_ollama_row_builds_with_the_think_option():
+    row = ModelSettings(
+        provider="ollama", model_name="qwen3:14b", kwargs={"options": {"think": False}}
+    )
+    model = ModelManager(_settings({"tutor": row})).get_model("tutor")
+    assert _held_options(model) == {"think": False}
+
+
 @pytest.mark.parametrize("options", [7, "abc", []])
 def test_rejects_non_mapping_adapter_options(options):
     manager = ModelManager(
