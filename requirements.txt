@@ -38,7 +38,7 @@ durationpy==0.10
 et-xmlfile==2.0.0
 execnet==2.1.2
 faiss-cpu==1.15.1
-filelock==4.2.11
+filelock==4.3.3
 flatbuffers==25.2.10
 fonttools==4.63.0
 frozenlist==1.7.0
