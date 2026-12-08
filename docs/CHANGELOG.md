@@ -8,6 +8,9 @@ project follows Semantic Versioning 2.0.0 as
 
 ## [Unreleased]
 
+### Added
+- `OllamaAdapter` accepts the provider option `think`, on a settings row (`kwargs.options.think`), at construction and per call. It is sent as the top-level `think` field of `/api/chat`: `true`, `false`, or a level name such as `"low"`. `false` turns thinking off on a model that can turn it off; for a thinking model that cannot, such as gpt-oss, set a level such as `"low"`. Unset or `None`, the request is unchanged. Any other value, a blank string and a string that spells a boolean or a null (`"true"`, `"false"`, `"yes"`, `"no"`, `"on"`, `"off"`, `"none"`, `"null"`; any letter case, spaces around it ignored) are refused with `ConfigurationError` before the chat request. Thinking text stays out of the reply's text. Every other adapter refuses `think` as an option it does not accept. `demos/models/demo_ollama_adapter.py` asks its first question again with `think=False` and prints each reply's completion tokens.
+
 ### Fixed
 - The lock pins `filelock` 4.3.3, which fixes the 30 known vulnerabilities pip-audit reports in 4.2.11. `filelock` is a transitive dependency; no public API changes.
 

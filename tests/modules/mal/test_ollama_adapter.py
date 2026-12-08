@@ -43,6 +43,7 @@ from tests.modules.mal.adapter_access import (
     breaker_registry_of,
     use_client,
 )
+from tests.modules.mal.test_stop_option_per_adapter import _ADAPTERS
 
 # ---------------------------------------------------------------------------
 # Helper to build a mock adapter
@@ -1939,11 +1940,15 @@ def test_capture_yields_the_servers_render_first_with_at_most_one_token():
         )
     )
     payload = _prepared(
-        adapter, Message.user("hi"), capture=True, options={"num_ctx": 9}
+        adapter,
+        Message.user("hi"),
+        capture=True,
+        options={"num_ctx": 9, "think": False},
     ).payload
     events = _collected(adapter, payload)
     assert events[0] == RenderedPrompt("<rendered>")
     assert renders[0]["options"] == {"num_ctx": 9, "num_predict": 1}
+    assert renders[0]["think"] is chats[0]["think"] is False
     assert renders[0]["stream"] is False
     assert "_debug_render_only" not in chats[0]
     assert chats[0]["options"] == {"num_ctx": 9}
@@ -2007,6 +2012,75 @@ def test_capture_through_a_chat_model_publishes_the_render_and_else_the_payload(
         model.bind_event_bus(bus)
         _ask(model)
         assert expected in requests[0].rendered
+
+
+# The think option.
+
+
+@pytest.mark.parametrize("think", [False, True, "low", "high"])
+def test_think_is_sent_at_the_body_top_level_and_not_under_options(think):
+    body = _payload(_model(), [Message.user("hi")], think=think)
+    assert body["think"] == think and type(body["think"]) is type(think)
+    assert "think" not in body["options"]
+
+
+@pytest.mark.parametrize("options", [{}, {"think": None}], ids=["unset", "none"])
+def test_a_call_with_no_think_sends_the_body_without_the_field(options):
+    assert _payload(_model(), [Message.user("hi")], **options) == {
+        "model": "llama3",
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": False,
+        "options": {},
+    }
+
+
+@pytest.mark.parametrize(
+    "think",
+    ["true", "false", "yes", "no", "on", "off", "none", "null"]
+    + ["OFF", "False", " no ", "NULL", "", " ", 0, 1, 2.5, ["low"]],
+)
+def test_a_think_value_the_server_does_not_take_is_refused_before_the_chat_post(think):
+    adapter, client = _show_adapter(_ALL_SIGNALS)
+    refusal = (
+        "think option.*boolean true or false.*write false"
+        ".*cannot turn it off, write a level name"
+    )
+    with pytest.raises(ConfigurationError, match=refusal) as caught:
+        asyncio.run(adapter.ainvoke([Message.user("hi")], think=think))
+    assert repr(think) not in str(caught.value)
+    assert _chats(client) == []
+
+
+def test_a_calls_think_outranks_the_construction_option():
+    model = _model(options={"think": False})
+    assert _payload(model, [Message.user("hi")])["think"] is False
+    assert _payload(model, [Message.user("hi")], think="low")["think"] == "low"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_thinking_text_reaches_no_text_delta_and_no_reply(stream):
+    thought = {"message": {"thinking": "pondering", "content": ""}}
+    answer = {"message": {"thinking": "pondering", "content": "4"}, "done": True}
+
+    def serve(request):
+        if stream:
+            return httpx.Response(200, content=_stream_frames(thought, answer))
+        return httpx.Response(200, json=answer)
+
+    adapter = _serving(OllamaAdapter("llama3"), serve)
+    events = _collected(
+        adapter, _prepared(adapter, Message.user("hi"), stream=stream).payload
+    )
+    assert [event.text for event in events if type(event) is TextDelta] == ["4"]
+    assert "pondering" not in repr(events)
+
+
+@pytest.mark.parametrize("name", sorted(set(_ADAPTERS) - {"ollama"}))
+def test_think_is_refused_by_every_other_adapter(name):
+    adapter, sent = _ADAPTERS[name]()
+    with pytest.raises(ConfigurationError, match="does not accept"):
+        asyncio.run(adapter.ainvoke([Message.user("hi")], think=False))
+    assert not sent()
 
 
 # What it declares.
