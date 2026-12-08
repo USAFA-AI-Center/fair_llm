@@ -294,7 +294,7 @@ fairlib/
 | `../fair_prompt_optimizer/requirements.txt` | `-e ../fair_llm` editable; auto-tracks, no action needed |
 | `CLAUDE.md` (this file, the table above) | self-reference; update after the version is cut |
 
-  Stale pins are technical debt; do not introduce them - with one deliberate exception during v1.0.0 stabilization (below). The current version on disk is `1.1.0`, the stable public contract (see `pyproject.toml` and the `[1.1.0]` entry of `docs/CHANGELOG.md`). The "same merge window" pin rule above is SUSPENDED for the consumers until v1.0.0: dependent-repo pins are intentionally stale at `fair-llm==0.3.3` and are NOT flipped per intermediate bump (intermediate 0.6.x cuts do NOT change them). The tutor and web UI are frozen against fairlib and migrate ONCE against the stable v1.0.0 public contract; `fair_prompt_optimizer` likewise migrates post-1.0. Resume same-merge-window pin updates after v1.0.0 is cut.
+  Stale pins are technical debt; do not introduce them - with one deliberate exception during v1.0.0 stabilization (below). The current version on disk is `1.2.0`, the stable public contract (see `pyproject.toml` and the `[1.2.0]` entry of `docs/CHANGELOG.md`). The "same merge window" pin rule above is SUSPENDED for the consumers until v1.0.0: dependent-repo pins are intentionally stale at `fair-llm==0.3.3` and are NOT flipped per intermediate bump (intermediate 0.6.x cuts do NOT change them). The tutor and web UI are frozen against fairlib and migrate ONCE against the stable v1.0.0 public contract; `fair_prompt_optimizer` likewise migrates post-1.0. Resume same-merge-window pin updates after v1.0.0 is cut.
 
 **Style and tooling:**
 
