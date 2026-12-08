@@ -2034,10 +2034,17 @@ def test_a_call_with_no_think_sends_the_body_without_the_field(options):
     }
 
 
-@pytest.mark.parametrize("think", ["off", "OFF", "", 0, 1, 2.5, ["low"]])
+@pytest.mark.parametrize(
+    "think",
+    ["true", "false", "yes", "no", "on", "off", "none", "null"]
+    + ["OFF", "False", " no ", "NULL", "", " ", 0, 1, 2.5, ["low"]],
+)
 def test_a_think_value_the_server_does_not_take_is_refused_before_the_chat_post(think):
     adapter, client = _show_adapter(_ALL_SIGNALS)
-    refusal = "think option.*write false.*cannot turn it off, write a level name"
+    refusal = (
+        "think option.*boolean true or false.*write false"
+        ".*cannot turn it off, write a level name"
+    )
     with pytest.raises(ConfigurationError, match=refusal) as caught:
         asyncio.run(adapter.ainvoke([Message.user("hi")], think=think))
     assert repr(think) not in str(caught.value)

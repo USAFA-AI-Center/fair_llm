@@ -145,21 +145,31 @@ def _ollama_options(options: Mapping[str, Any]) -> Dict[str, Any]:
     return mapped
 
 
+# Strings that are not a level name: a blank string, or a boolean or null spelled
+# as text. The server takes any string, and one it does not know leaves the model
+# thinking.
+_NOT_A_THINK_LEVEL = frozenset(
+    {"", "true", "false", "yes", "no", "on", "off", "none", "null"}
+)
+
+
 def _checked_think(value: object) -> object:
     """The think value the endpoint takes: True, False, or a level name.
 
-    The string off is refused in any letter case. False is the value that asks for
-    no thinking.
+    A string in _NOT_A_THINK_LEVEL is refused, in any letter case and with the
+    spaces around it ignored.
 
     Raises:
         ConfigurationError: Naming the option, never its value.
     """
-    if type(value) is bool or (type(value) is str and value and value.lower() != "off"):
+    if type(value) is bool or (
+        type(value) is str and value.strip().casefold() not in _NOT_A_THINK_LEVEL
+    ):
         return value
     raise ConfigurationError(
-        "OllamaAdapter refuses the think option: its value is true, false, or a "
-        "level name such as low. To turn thinking off, write false. For a thinking "
-        "model that cannot turn it off, write a level name."
+        "OllamaAdapter refuses the think option: its value is the boolean true or "
+        "false, or a level name such as low. To turn thinking off, write false. For a "
+        "thinking model that cannot turn it off, write a level name."
     )
 
 
