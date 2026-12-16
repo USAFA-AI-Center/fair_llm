@@ -2,11 +2,15 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## Status: legacy record
+
+This repo is a legacy record. fairlib was retired as the lab's agent framework on 2026-12-16 (the user: "we are no longer using fairlib"). It is not the backbone of agent inference; that runs on the usafa.ai Reasoning Hub (`~/CLAUDE.md`). The lab's future is the three usafa.ai products (Reasoning Hub, Knowledge Base, Forge), and the Reasoning Hub is the most important product. Do no new work here unless the user names this repo for it. The rules below govern only changes made inside this repo. They bind no other repo, and a rule that reaches outside it (the pin checklist under Backwards compatibility) applies only when the user names the other repo.
+
 ## Project Overview
 
-fair_llm is the core framework (fairlib) for the USAFA Falcon AI Research (FAIR) Lab. It provides a modular, multi-agent AI framework with provider-agnostic LLM adapters, ReAct planning, RAG-backed memory, tool execution, and MCP support.
+fair_llm is fairlib, the agent framework the USAFA Falcon AI Research (FAIR) Lab built. It provides a modular, multi-agent AI framework with provider-agnostic LLM adapters, ReAct planning, RAG-backed memory, tool execution, and MCP support.
 
-This is the **MOST IMPORTANT** product in the workspace. Downstream consumers (`fair_llm_tutor`, `fair_prompt_optimizer`, `fair_llm_tutor_web_ui`) succeed or fail based on the quality of the abstractions here. The bar is "perfect."
+Its consumers (`fair_llm_tutor`, `fair_prompt_optimizer`, `fair_llm_tutor_web_ui`) are legacy records too. A change inside this repo is still held to the bar "perfect."
 
 ## Design Principles (binding)
 
